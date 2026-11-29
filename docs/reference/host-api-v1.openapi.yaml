@@ -1663,6 +1663,18 @@ components:
         audio_output_available:
           type: boolean
           description: Whether the target sink is available. False while the RT5616 port waits for a connection, including when PulseAudio temporarily selects another default.
+        mpv_applied:
+          type: boolean
+          description: In managed PulseAudio mode, whether the current player's volume and requested mute state were confirmed on the current program route.
+        application_status:
+          type: string
+          enum: [pending, applied, failed]
+        application_error:
+          type: string
+          nullable: true
+        preferences_saved:
+          type: boolean
+          description: Whether the Host has persistent preference storage and its latest preferences are saved.
     AudioResponse:
       allOf:
         - $ref: "#/components/schemas/SuccessEnvelope"
@@ -1700,7 +1712,15 @@ components:
           type: boolean
         mpv_applied:
           type: boolean
-          description: Whether the running mpv accepted the volume or mute command over IPC.
+          description: Whether the change was applied at response time. Managed PulseAudio writes report pending until GET /api/v1/audio confirms the current route and readback.
+        application_status:
+          type: string
+          enum: [pending, applied, failed]
+        application_error:
+          type: string
+          nullable: true
+        preferences_saved:
+          type: boolean
     AudioSetResponse:
       allOf:
         - $ref: "#/components/schemas/SuccessEnvelope"

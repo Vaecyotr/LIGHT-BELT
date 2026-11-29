@@ -38,6 +38,8 @@ class PulseAudioRouter:
         self._watch_process = None
         self._watch_callback = None
         self._generation = 0
+        self._program_topology_revision = 0
+        self._route_graph_revision = 0
         self._flow_generations: dict[tuple[str, int], int] = {}
         self._flow_generation_counter = itertools.count(1)
 
@@ -50,13 +52,23 @@ class PulseAudioRouter:
         """Return the observed lifecycle generation of one PA stream index."""
         return self._flow_generations.get((kind, index), 0)
 
+    @property
+    def program_topology_revision(self) -> int:
+        return self._program_topology_revision
+
     def _observe_event(self, event: str) -> None:
         match = re.search(
-            r"Event '(new|remove|change)' on (sink-input|source-output) #(\d+)",
+            r"Event '(new|remove|change)' on (sink-input|source-output|source|sink|server|module|card) #(\d+)",
             event,
         )
         if match:
             action, kind, index = match.groups()
+            if kind in {"sink-input", "sink", "server"}:
+                self._program_topology_revision += 1
+            if kind in {"sink-input", "source-output", "source", "module", "server"}:
+                self._route_graph_revision += 1
+            if kind not in {"sink-input", "source-output", "source", "card"}:
+                return
             key = (kind, int(index))
             if action == "new":
                 self._flow_generations[key] = next(self._flow_generation_counter)
@@ -84,6 +96,9 @@ class PulseAudioRouter:
     async def stop_monitor(self) -> None:
         task, self._watch_task = self._watch_task, None
         process, self._watch_process = self._watch_process, None
+        if task is not None or process is not None:
+            self._generation += 1
+            self._flow_generations.clear()
         if process is not None and process.returncode is None:
             process.terminate()
         if task is not None and task is not asyncio.current_task():
@@ -174,9 +189,9 @@ class PulseAudioRouter:
         return stdout.decode(errors="replace")
 
     async def open(self, source: str, sink: str, *, device_id: str) -> dict[str, Any]:
-        await self.assert_exclusive_policy()
         if self._module_id is not None:
             await self.close()
+        await self.assert_no_phone_route()
         args = [
             "load-module",
             "module-loopback",
@@ -258,6 +273,17 @@ class PulseAudioRouter:
             "volume_positive": pulse_volume_positive(matches[0]),
         }
 
+    async def loopback_capture(self, route: dict[str, Any]) -> dict[str, Any] | None:
+        sources = json.loads(await self._runner("--format=json", "list", "sources"))
+        source = next((row for row in sources if row["name"] == route["source"]), None)
+        if source is None:
+            return None
+        outputs = json.loads(await self._runner("--format=json", "list", "source-outputs"))
+        captures = [row for row in outputs if str(row.get("owner_module")) == route["module_id"]]
+        if len(captures) != 1 or str(captures[0].get("source")) != str(source["index"]):
+            return None
+        return captures[0]
+
     async def recover_owned(
         self, valid_sources: set[str], valid_sinks: set[str]
     ) -> dict[str, Any] | None:
@@ -309,15 +335,66 @@ class PulseAudioRouter:
         route["verified"] = True
         self._module_id = route["module_id"]
         self._route = route
-        details = await self.route_details(route["module_id"])
+        try:
+            details = await self.route_details(route["module_id"])
+        except BackendUnavailable:
+            await self.close()
+            return None
         route.update(details)
         route["monitor_source"] = f"{route['sink']}.monitor"
         return dict(route)
 
-    async def assert_no_phone_route(self) -> None:
-        await self.assert_exclusive_policy(require_clear=True)
+    async def assert_no_phone_route(self, *, ignore_owned: bool = False) -> None:
+        """Check the capture-to-playback graph for competing Bluetooth output."""
+        revision = (self.generation, self._route_graph_revision)
+        sources = json.loads(await self._runner("--format=json", "list", "sources"))
+        source_outputs = json.loads(
+            await self._runner("--format=json", "list", "source-outputs")
+        )
+        modules = await self._runner("list", "short", "modules")
+        inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
+        if (self.generation, self._route_graph_revision) != revision:
+            raise BackendUnavailable("PulseAudio route graph changed during inspection")
+        if any(not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+               for rows in (sources, source_outputs, inputs)) or any("index" not in row for row in sources):
+            raise BackendUnavailable("PulseAudio returned a malformed route graph")
+
+        module_names = {fields[0]: fields[1] for line in modules.splitlines()
+                        if len(fields := line.split("\t", 2)) >= 2}
+        source_by_index = {str(row["index"]): row for row in sources}
+        owned = self._route if ignore_owned and self._route and self._module_matches(modules, self._route) else None
+        for stream in inputs:
+            owner = str(stream.get("owner_module", ""))
+            if owned and owner == owned["module_id"]:
+                continue
+            props = stream.get("properties", {})
+            module = module_names.get(owner)
+            loopback = module == "module-loopback" or stream.get("driver") == "module-loopback.c"
+            if props.get(self.route_property):
+                raise AudioPolicyConflict("an owned Bluetooth playback stream still exists")
+            client = stream.get("client")
+            captures = [
+                row for row in source_outputs if (
+                    owner in module_names and str(row.get("owner_module", "")) == owner
+                    or type(client) is int and 0 <= client < 2**32 - 1 and row.get("client") == client
+                )
+            ]
+            if loopback and not captures:
+                raise AudioPolicyConflict("a playback loopback has no classifiable capture")
+            for capture in captures:
+                source = source_by_index.get(str(capture.get("source")))
+                if not source:
+                    raise AudioPolicyConflict("a playback stream's capture source is unknown")
+                source_props = source.get("properties", {})
+                if (str(source.get("name", "")).lower().startswith("bluez_source.")
+                        or source_props.get("device.api") in {"bluez", "bluez5"}
+                        or source_props.get("device.bus") == "bluetooth"):
+                    raise AudioPolicyConflict("a Bluetooth capture is connected to a playback stream")
 
     async def assert_exclusive_policy(self, *, require_clear: bool = False) -> None:
+        if require_clear:
+            await self.assert_no_phone_route()
+            return
         modules = await self._runner("list", "short", "modules")
         policies = 0
         for line in modules.splitlines():
@@ -346,8 +423,6 @@ class PulseAudioRouter:
                 owned = f"{self.route_property}=" in options.get("sink_input_properties", "")
                 if source.lower().startswith("bluez_source.") and not owned:
                     raise AudioPolicyConflict("foreign Bluetooth loopback is active")
-                if require_clear and (owned or not source.startswith(("alsa_input.", "alsa_output."))):
-                    raise AudioPolicyConflict("a Bluetooth or unclassified loopback may still be active")
         if policies != 1:
             raise AudioPolicyConflict(
                 "expected one native Bluetooth policy with automatic routing disabled"

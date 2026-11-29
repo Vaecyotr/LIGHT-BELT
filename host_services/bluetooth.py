@@ -13,6 +13,8 @@ _log = logging.getLogger(__name__)
 RT5616_SINK_PREFIX = "alsa_output.platform-rt5616"
 AUDIO_SINK_STATES = {"IDLE", "RUNNING", "SUSPENDED"}
 UNAVAILABLE_PORT_STATES = {"no", "not available"}
+_ROUTE_SETTLE_SECONDS = 2.0
+_ROUTE_STABLE_SECONDS = 8.0
 
 
 def audio_output_waiting_for_port(output: dict | None) -> bool:
@@ -156,7 +158,10 @@ class AudioSystem:
         self._admission_known = False
         self._pause_delay = pause_delay
         self._release_deadline = None
-        self._failed_route: tuple[str, float, str] | None = None
+        self._failed_route = None
+        self._route_fault_since = None
+        self._route_healthy_since = None
+        self._route_repair_probes = 0
         self._gate = None
         self._software_state = "initializing"
         self._software_reason: str | None = None
@@ -274,10 +279,7 @@ class AudioSystem:
             except Exception:
                 _log.exception("Unable to clean up failed audio startup")
             try:
-                if policy_fault:
-                    await self._gate_program(True)
-                else:
-                    await self._restore_program_if_clear()
+                await self._restore_program_if_clear()
             except (OSError, RuntimeError) as gate_error:
                 _log.warning("Unable to reconcile program mute after audio startup failure: %s", gate_error)
             return False
@@ -361,9 +363,16 @@ class AudioSystem:
             pending_count=len(self._pending),
         )
         self._snapshot.update(
-            bluetooth={key: val for key, val in facts.items() if key not in (
-                "program_stream", "program_stream_error", "program_pcm",
-            )},
+            bluetooth={
+                key: val for key, val in facts.items() if key not in (
+                    "devices", "program_stream", "program_stream_error", "program_pcm",
+                    "program_observed_at", "program_pa_generation", "program_pa_cookie", "route_generation",
+                )
+            } | {"devices": [
+                {key: val for key, val in device.items()
+                 if key not in {"transport_identity", "transport_volume", "source_identity"}}
+                for device in facts.get("devices", [])
+            ]},
             audio_output_available=bool(facts.get("audio_output_available")),
             audio_output=facts.get("audio_output", {"available": False}),
             program_stream=facts.get("program_stream"),
@@ -479,17 +488,58 @@ class AudioSystem:
                     self._release_timer = asyncio.create_task(self._check_after(left))
                 return
         self._release_deadline = None
+        route_signature = self._route_attempt_signature(facts, target_id) if target_id else None
         if self._route is not None and target_id == self._route.get("device"):
+            route_ok = True
+            inspect_route = getattr(self.backend, "speaker_route_healthy", None)
+            if inspect_route is not None:
+                try:
+                    route_ok = bool(await inspect_route(self._route))
+                except (BackendUnavailable, OSError, TimeoutError, ValueError):
+                    route_ok = False
+            now = asyncio.get_running_loop().time()
             await self._gate_program(True)
-            self._selected = None
-            self._route_recovery_hold = False
-            self._route_recovery_device = None
-            self._snapshot["speaker"] = {
-                "device": target_id, "status": "routed", "route": self._route,
-            }
-            return
+            if route_ok:
+                self._route_fault_since = None
+                if self._route_healthy_since is None:
+                    self._route_healthy_since = now
+                if now - self._route_healthy_since >= _ROUTE_STABLE_SECONDS:
+                    self._route_repair_probes = 0
+                self._selected = None
+                self._route_recovery_hold = False
+                self._route_recovery_device = None
+                self._snapshot["speaker"] = {
+                    "device": target_id, "status": "routed", "route": self._route,
+                }
+                self._snapshot["digital_target"] = facts.get("digital_target") or self._route.get("digital_target")
+                return
+            self._route_healthy_since = None
+            self._snapshot.update(
+                speaker={"device": target_id, "status": "waiting", "route": None},
+                digital_target=None,
+            )
+            if self._route_fault_since is None:
+                self._route_fault_since = now
+            if now - self._route_fault_since < _ROUTE_SETTLE_SECONDS:
+                return
+            if self._route_repair_probes == 0:
+                self._route_repair_probes = 1
+                repair = getattr(self.backend, "repair_speaker_route", None)
+                if repair is not None and await repair(self._route):
+                    self._route_fault_since = now
+                    return
+            await self._close_route_locked()
+            self._route_fault_since = None
+            if self._route_repair_probes >= 2:
+                await self._speaker_fault(target_id, "Bluetooth output remained unhealthy after recovery",
+                                          failed_signature=route_signature)
+                return
+            self._route_repair_probes = 2
+            self._selected = target_id
         if target_id is None:
             self._failed_route = None
+            self._route_fault_since = self._route_healthy_since = None
+            self._route_repair_probes = 0
             self._route_recovery_hold = False
             self._route_recovery_device = None
             if self._route is not None:
@@ -497,8 +547,16 @@ class AudioSystem:
                 await self._gate_program(True)
                 await self._close_route_locked()
             confirm = getattr(self.backend, "assert_no_phone_route", None)
-            if confirm is not None and self._gate is not False:
-                await confirm()
+            if confirm is not None:
+                try:
+                    await confirm()
+                except (BackendUnavailable, OSError, TimeoutError, ValueError):
+                    await self._gate_program(True)
+                    self._snapshot["speaker"] = {
+                        "device": self._selected, "status": "fault", "route": None,
+                        "reason": "PulseAudio could not confirm an uncontested output",
+                    }
+                    return
             await self._gate_program(False)
             self._snapshot["speaker"] = {
                 "device": self._selected,
@@ -506,26 +564,32 @@ class AudioSystem:
                 "route": None,
             }
             return
-        if self._failed_route and self._failed_route[0] == target_id:
-            _, retry_at, reason = self._failed_route
-            if asyncio.get_running_loop().time() < retry_at:
-                await self._restore_program_if_clear()
-                self._snapshot["speaker"] = {
-                    "device": target_id, "status": "fault", "route": None, "reason": reason,
-                }
+        if self._failed_route:
+            failed_signature, reason = self._failed_route
+            if route_signature == failed_signature:
+                await self._speaker_fault(target_id, reason)
                 return
-        waiting_for_port = audio_output_waiting_for_port(facts.get("audio_output"))
-        switching_route = self._route is not None or not waiting_for_port
-        if switching_route:
-            await self._revoke_lighting_source()
-        await self._gate_program(True, verify=switching_route)
-        await self._close_route_locked()
-        if waiting_for_port:
-            self._snapshot.update(
-                speaker={"device": target_id, "status": "waiting", "route": None},
-                digital_target=None,
-            )
+            self._failed_route = None
+            self._route_repair_probes = 0
+        if audio_output_waiting_for_port(facts.get("audio_output")):
+            if self._route is not None:
+                await self._gate_program(True)
+                await self._close_route_locked()
+            await self._restore_program_if_clear()
+            self._snapshot["speaker"] = {"device": target_id, "status": "waiting", "route": None}
             return
+        preflight = getattr(self.backend, "preflight_speaker_route", None)
+        if preflight is not None:
+            try:
+                await preflight(target_id)
+            except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
+                await self._speaker_fault(target_id, str(exc))
+                return
+        await self._revoke_lighting_source()
+        await self._gate_program(True, verify=True)
+        if self._route is not None:
+            self._route_repair_probes = 0
+        await self._close_route_locked()
         try:
             route = await self.backend.set_speaker_route(target_id)
             if not route or not route.get("verified"):
@@ -534,31 +598,41 @@ class AudioSystem:
             route["device"] = target_id
             self._route = route
             self._failed_route = None
+            self._route_fault_since = self._route_healthy_since = None
             self._selected = None
             self._route_recovery_hold = False
             self._route_recovery_device = None
-            self._snapshot["speaker"] = {
-                "device": target_id,
-                "status": "routed",
-                "route": route,
-            }
-            self._snapshot["digital_target"] = route.get("digital_target")
+            inspect_route = getattr(self.backend, "speaker_route_healthy", None)
+            healthy = inspect_route is None or await inspect_route(route)
+            self._snapshot["speaker"] = {"device": target_id, "status": "routed" if healthy else "waiting",
+                                         "route": route if healthy else None}
+            self._snapshot["digital_target"] = route.get("digital_target") if healthy else None
         except Exception as exc:
-            self._route = None
             reason = str(exc)
-            self._failed_route = (target_id, asyncio.get_running_loop().time() + 5, reason)
-            self._snapshot["speaker"] = {
-                "device": target_id,
-                "status": "fault",
-                "route": None,
-                "reason": reason,
-            }
-            self._snapshot["digital_target"] = None
             try:
-                await self._restore_program_if_clear()
+                await self._close_route_locked()
+                await self._speaker_fault(target_id, reason, failed_signature=route_signature)
             finally:
                 await self.notify()
             raise BackendUnavailable(reason) from exc
+
+    async def _speaker_fault(self, device, reason, *, failed_signature=None):
+        if failed_signature is not None:
+            self._failed_route = (failed_signature, reason)
+        await self._restore_program_if_clear()
+        self._snapshot["speaker"] = {"device": device, "status": "fault", "route": None, "reason": reason}
+
+    @staticmethod
+    def _route_attempt_signature(facts: dict[str, Any], target_id: str) -> tuple[Any, ...]:
+        device = next((item for item in facts.get("devices", []) if item.get("id") == target_id), {})
+        output = facts.get("audio_output") or {}
+        return (
+            target_id, device.get("connected"), device.get("transport_state"),
+            device.get("transport_identity"), device.get("source_available"), device.get("source_identity"),
+            output.get("available"),
+            output.get("sink"), output.get("index"), output.get("active_port"),
+            facts.get("route_generation"),
+        )
 
     def _occupied(self, facts):
         connected = {d["id"] for d in facts["devices"] if d.get("connected")}
@@ -718,6 +792,7 @@ class AudioSystem:
                 )
             self._selected = device_id
             self._failed_route = None
+            self._route_repair_probes = 0
             if device_id != self._route_recovery_device:
                 self._route_recovery_hold = False
                 self._route_recovery_device = None

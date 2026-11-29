@@ -19,5 +19,5 @@ def audio_set(body: AudioSetRequest, request: Request):
     if err == "INVALID_ARGUMENT":
         return invalid_argument(request, "at least one of volume or muted is required")
     if err:
-        return error(request, err, f"audio_set failed: {err}")
+        return error(request, err, f"audio_set failed: {err}", details=data)
     return ok(request, data)

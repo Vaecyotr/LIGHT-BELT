@@ -241,6 +241,8 @@ def test_audio_output_observation_reports_missing_sink_without_bluez_failure():
                 return RT5616
             if args == ("--format=json", "list", "sinks"):
                 return json.dumps([])
+            if args == ("--format=json", "list", "cards"):
+                return json.dumps([])
             raise AssertionError(args)
 
         backend = LinuxBluezBackend(bus=object(), router=PulseAudioRouter(runner=pactl))
@@ -345,6 +347,155 @@ def test_missing_rt5616_sink_retries_profile_on_card_return_or_pulse_restart():
         await router._invalidate_observation()
         await backend._audio_output_observation()
         assert calls.count(select_profile) == 3
+
+    asyncio.run(run())
+
+
+def test_profile_command_is_not_success_until_sink_is_published(monkeypatch):
+    async def run():
+        now = 10.0
+        calls = []
+
+        async def pactl(*args):
+            calls.append(args)
+            if args == ("get-default-sink",):
+                return "auto_null"
+            if args == ("--format=json", "list", "sinks"):
+                return json.dumps([{"name": "auto_null", "index": 1, "state": "IDLE"}])
+            if args == ("--format=json", "list", "cards"):
+                return json.dumps([{
+                    "name": "alsa_card.platform-rt5616", "index": 3,
+                    "properties": {"alsa.card_name": "rt5616"},
+                    "active_profile": "output", "profiles": {
+                        "output": {"available": True, "sinks": 1, "sources": 0, "priority": 5},
+                        "off": {"available": True, "sinks": 0, "sources": 0, "priority": 0},
+                    },
+                }])
+            if args == ("set-card-profile", "alsa_card.platform-rt5616", "output"):
+                return ""  # pactl success does not mean PulseAudio published a sink.
+            if args == ("set-card-profile", "alsa_card.platform-rt5616", "off"):
+                return ""
+            raise AssertionError(args)
+
+        monkeypatch.setattr("host_services.bluez_backend.time.monotonic", lambda: now)
+        backend = LinuxBluezBackend(bus=object(), router=PulseAudioRouter(runner=pactl))
+        select_profile = ("set-card-profile", "alsa_card.platform-rt5616", "output")
+        await backend._audio_output_observation()
+        assert select_profile not in calls
+        for attempt in range(3):
+            now += 2.1
+            await backend._audio_output_observation()
+            assert calls.count(select_profile) == attempt + 1
+            assert calls.count(("set-card-profile", "alsa_card.platform-rt5616", "off")) == attempt + 1
+        now += 2.1
+        exhausted = await backend._audio_output_observation()
+        assert exhausted["available"] is False
+        assert "three profile recovery attempts" in exhausted["reason"]
+        assert calls.count(select_profile) == 3
+
+        # A server generation change is an actual recovery trigger.
+        await backend.router._invalidate_observation()
+        await backend._audio_output_observation()
+        assert calls.count(select_profile) == 3
+        now += 2.1
+        await backend._audio_output_observation()
+        assert calls.count(select_profile) == 4
+
+    asyncio.run(run())
+
+
+def test_published_sink_during_profile_grace_avoids_cycle(monkeypatch):
+    async def run():
+        sink = "alsa_output.platform-rt5616.stereo"
+        now, published = 10.0, False
+
+        async def pactl(*args):
+            if args == ("--format=json", "list", "sinks"):
+                return json.dumps([{"name": sink, "index": 4, "state": "IDLE"}] if published else [])
+            if args == ("--format=json", "list", "cards"):
+                return json.dumps([{
+                    "name": "alsa_card.platform-rt5616", "index": 9, "active_profile": "output",
+                    "profiles": {"output": {"available": True, "sinks": 1}},
+                }])
+            raise AssertionError(args)
+
+        monkeypatch.setattr("host_services.bluez_backend.time.monotonic", lambda: now)
+        backend = LinuxBluezBackend(bus=object(), sink=sink, router=PulseAudioRouter(runner=pactl))
+        assert (await backend._audio_output_observation())["available"] is False
+        now, published = 11.9, True
+        assert (await backend._audio_output_observation())["available"] is True
+        assert backend._profile_attempted is None
+
+    asyncio.run(run())
+
+
+def test_read_only_audio_observation_does_not_select_profile_or_default():
+    async def run():
+        calls = []
+        async def pactl(*args):
+            calls.append(args)
+            if args == ("get-default-sink",):
+                return "auto_null"
+            if args == ("--format=json", "list", "sinks"):
+                return json.dumps([{"name": "auto_null", "index": 1, "state": "IDLE"}])
+            raise AssertionError(args)
+
+        backend = LinuxBluezBackend(bus=object(), router=PulseAudioRouter(runner=pactl))
+        result = await backend._audio_output_observation(converge=False)
+        assert result["available"] is False
+        assert result["reason"] == "RT5616 audio output sink is absent"
+        assert calls == [("get-default-sink",), ("--format=json", "list", "sinks")]
+        assert backend._profile_attempted is None
+        assert backend._audio_infrastructure_error is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("fault", "healthy"), [
+    ("healthy", True),
+    ("corked-output", False),
+    ("corked-capture", False),
+    ("lost-capture", False),
+    ("lost-port", False),
+    ("muted", False),
+    ("zero-history", False),
+    ("phone-volume-zero", True),
+])
+def test_phone_route_health_distinguishes_user_silence_and_output_faults(monkeypatch, fault, healthy):
+    async def run():
+        calls = []
+
+        async def runner(*args):
+            calls.append(args)
+            return ""
+
+        async def details(_module):
+            return {"sink_index": 4, "sink_input_index": 8, "corked": fault == "corked-output",
+                    "muted": fault == "muted", "volume_positive": fault not in {"zero-history", "phone-volume-zero"}}
+
+        async def output(*, converge):
+            assert converge is False
+            return {"available": fault != "lost-port", "sink": "rt5616", "index": 4}
+
+        async def capture(_route):
+            return None if fault == "lost-capture" else {"corked": fault == "corked-capture"}
+
+        backend = LinuxBluezBackend(bus=object(), router=PulseAudioRouter(runner=runner))
+        monkeypatch.setattr(backend, "_audio_output_observation", output)
+        monkeypatch.setattr(backend, "_device_snapshot", lambda: [
+            {"id": "a", "transport_volume": 0 if fault == "phone-volume-zero" else 42},
+        ])
+        monkeypatch.setattr(backend.router, "route_details", details)
+        monkeypatch.setattr(backend.router, "loopback_capture", capture)
+        route = {"device": "a", "sink": "rt5616", "module_id": "9"}
+        assert await backend.speaker_route_healthy(route) is healthy
+        if fault in {"muted", "zero-history", "phone-volume-zero"}:
+            assert await backend.repair_speaker_route(route) is (fault != "phone-volume-zero")
+            assert calls == {
+                "muted": [("set-sink-input-mute", "8", "0")],
+                "zero-history": [("set-sink-input-volume", "8", "100%")],
+                "phone-volume-zero": [],
+            }[fault]
 
     asyncio.run(run())
 

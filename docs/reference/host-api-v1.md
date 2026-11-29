@@ -1064,7 +1064,11 @@ Response JSON 示例：
     "volume": 0.6,
     "muted": false,
     "transition_ms": 0,
-    "accepted": true
+    "accepted": true,
+    "mpv_applied": false,
+    "application_status": "pending",
+    "application_error": null,
+    "preferences_saved": true
   }
 }
 ```
@@ -1077,11 +1081,15 @@ Response 字段解释：
 | `muted` | 是 | boolean | 已接受的静音状态。 |
 | `transition_ms` | 是 | number | 已接受的过渡时间，单位毫秒。 |
 | `accepted` | 是 | boolean | 命令是否已接受。 |
-| `mpv_applied` | 是 | boolean | 本次 `mpv` IPC 写入是否成功。没有运行中的播放器时先保存偏好。 |
+| `mpv_applied` | 是 | boolean | 设置返回时是否已应用。托管 PulseAudio 模式由媒体观察器确认当前节目、路由和读回，POST 接受后先返回 `false`。 |
+| `application_status` | 托管模式 | string | `pending` 等待播放器、路由或蓝牙释放，`applied` 表示当前节目音量及用户请求的静音状态均已确认，`failed` 表示应用失败。GET `/api/v1/audio` 返回当前状态。 |
+| `application_error` | 托管模式 | string 或 null | 最近一次应用失败的原因。成功观察后清除。 |
+| `preferences_saved` | 托管模式 | boolean | Host 的持久设置存储已启用且最新设置已保存。 |
 
 可能的 `error.code`：
 
 - `INVALID_ARGUMENT`（`volume` 与 `muted` 均未提交时返回）
+- `MPV_UNAVAILABLE`（偏好已接受，播放器 IPC 失败。托管模式从 `error.details` 读取应用和保存结果，之后使用 GET 查询恢复状态）
 - `INTERNAL_ERROR`
 
 ### GET /api/v1/scenes

@@ -189,9 +189,30 @@ def _update_readiness() -> None:
 async def _poll_media_health():
     from . import engine_adapter
 
+    system = engine_adapter._audio_system
+    backend = getattr(system, "backend", None)
+    observe_program = getattr(backend, "program_audio_facts", None)
+
+    def probe():
+        # The media worker holds Host locks. Run the read-only pactl probe
+        # there so the main event loop never has to wait for those locks.
+        async def read():
+            return await asyncio.wait_for(observe_program(converge=False), 4)
+
+        try:
+            return asyncio.run(read())
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            return {}
+
+    def observe():
+        if engine_adapter.MANAGED_PULSE_AUDIO and observe_program is not None:
+            engine_adapter.observe_media(probe_program_audio=probe)
+        else:
+            engine_adapter.observe_media()
+
     while True:
         try:
-            await _run_in_thread(engine_adapter.observe_media)
+            await _run_in_thread(observe)
         except Exception:
             _log.exception("Media observation failed")
         _update_readiness()

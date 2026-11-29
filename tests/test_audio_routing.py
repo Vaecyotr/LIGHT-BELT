@@ -165,6 +165,43 @@ def test_failed_route_open_keeps_program_gated_and_never_claims_routed():
     asyncio.run(_failed_route_open_keeps_program_gated_and_never_claims_routed())
 
 
+def test_unhealthy_existing_bluetooth_route_recovers_once_then_releases_program(monkeypatch):
+    monkeypatch.setattr("host_services.bluetooth._ROUTE_SETTLE_SECONDS", 0)
+
+    class UnhealthyBackend(Backend):
+        healthy = True
+
+        async def speaker_route_healthy(self, _route):
+            return self.healthy
+
+        async def assert_no_phone_route(self):
+            if self.calls and self.calls[-1][0] == "open":
+                raise BackendUnavailable("Bluetooth playback still exists")
+
+    async def exercise():
+        backend = UnhealthyBackend()
+        backend.speaker_active = {"a": True, "b": False}
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        await system.start()
+        try:
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            backend.healthy = False
+            await backend.callbacks()
+            assert backend.calls[-2:] == [("close",), ("open", "a")]
+            assert gates[-1] is True
+            assert system.snapshot()["speaker"]["status"] == "waiting"
+            for _ in range(4):
+                await backend.callbacks()
+            assert backend.calls == [("open", "a"), ("close",), ("open", "a"), ("close",)]
+            assert gates[-1] is False
+            assert system.snapshot()["speaker"]["status"] == "fault"
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
 def test_one_shot_manual_choice_releases_to_still_streaming_peer_on_pause():
     async def exercise():
         backend = Backend()
@@ -204,6 +241,15 @@ async def _failed_route_open_keeps_program_gated_and_never_claims_routed():
 
     assert system.snapshot()["speaker"]["status"] == "fault"
     assert events == [True, False, True]
+    await backend.callbacks()
+    assert backend.calls == [("open", "a")]
+    assert events == [True, False, True]
+    backend.devices[0]["source_available"] = False
+    await backend.callbacks()
+    backend.devices[0]["source_available"] = True
+    with pytest.raises(BackendUnavailable, match="open failed"):
+        await system.set_speaker("a")
+    assert backend.calls == [("open", "a"), ("open", "a")]
 
 
 def test_pulse_router_requires_exact_module_readback_before_reporting_success():
@@ -215,6 +261,14 @@ async def _pulse_router_requires_exact_module_readback_before_reporting_success(
 
     async def pactl(*args):
         calls.append(args)
+        if args == ("--format=json", "list", "sources"):
+            return "[]"
+        if args == ("--format=json", "list", "source-outputs"):
+            return "[]"
+        if args == ("--format=json", "list", "sinks"):
+            return "[]"
+        if args == ("--format=json", "list", "sink-inputs"):
+            return "[]"
         if args[:1] == ("load-module",):
             return "42\n"
         if args[:3] == ("list", "short", "modules"):
@@ -312,6 +366,14 @@ async def _pulse_router_rejects_wrong_readback_and_unloads_partial_module():
 
     async def pactl(*args):
         calls.append(args)
+        if args == ("--format=json", "list", "sources"):
+            return "[]"
+        if args == ("--format=json", "list", "source-outputs"):
+            return "[]"
+        if args == ("--format=json", "list", "sinks"):
+            return "[]"
+        if args == ("--format=json", "list", "sink-inputs"):
+            return "[]"
         if args[:1] == ("load-module",):
             return "42\n"
         if args[:3] == ("list", "short", "modules"):
@@ -335,9 +397,16 @@ async def _pulse_router_rejects_wrong_readback_and_unloads_partial_module():
 def test_selected_monitor_index_is_integer_and_actual_sink_is_verified():
     async def run():
         stream_sink = [2]
+        loaded = False
 
         async def pactl(*args):
+            nonlocal loaded
+            if args == ("--format=json", "list", "sources"):
+                return '[{"name":"bt_A","index":3}]'
+            if args == ("--format=json", "list", "source-outputs"):
+                return "[]"
             if args[0] == "load-module":
+                loaded = True
                 return "42"
             if args == ("list", "short", "modules"):
                 return (
@@ -349,7 +418,7 @@ def test_selected_monitor_index_is_integer_and_actual_sink_is_verified():
                 return '[{"name":"rt5616","index":2,"monitor_source":"rt5616.monitor"}]'
             if args == ("--format=json", "list", "sink-inputs"):
                 return json.dumps(
-                    [{"owner_module": 42, "index": 7, "sink": stream_sink[0]}]
+                    [{"owner_module": 42, "index": 7, "sink": stream_sink[0]}] if loaded else []
                 )
             raise AssertionError(args)
 
@@ -470,12 +539,84 @@ def test_missing_bluez_at_start_can_release_program_with_live_pulse_proof():
 ])
 def test_pulse_requires_absence_of_competing_loopback_to_release_program(loopback, blocked):
     async def runner(*args):
-        assert args == ("list", "short", "modules")
-        return "2\tmodule-bluetooth-policy\ta2dp_source=false\n" + loopback
+        if args == ("--format=json", "list", "sources"):
+            return '[{"name":"alsa_input.mic","index":1},{"name":"bluez_source.A.a2dp_source","index":2}]'
+        if args == ("--format=json", "list", "source-outputs"):
+            if "source=alsa_input.mic" in loopback:
+                return '[{"owner_module":3,"source":1}]'
+            if "source=bluez_source." in loopback:
+                return '[{"owner_module":3,"source":2}]'
+            return '[]'
+        if args == ("list", "short", "modules"):
+            if not loopback:
+                return ""
+            return "3\tmodule-loopback\t" + loopback.partition("\tmodule-loopback\t")[2]
+        if args == ("--format=json", "list", "sinks"):
+            return '[{"name":"speakers","index":4}]'
+        if args == ("--format=json", "list", "sink-inputs"):
+            return '[{"owner_module":3,"sink":4}]' if loopback else '[]'
+        raise AssertionError(args)
 
     router = PulseAudioRouter(runner=runner)
     if blocked:
-        with pytest.raises(BackendUnavailable, match="loopback"):
+        with pytest.raises(BackendUnavailable):
             asyncio.run(router.assert_no_phone_route())
     else:
         asyncio.run(router.assert_no_phone_route())
+
+
+def test_preflight_rechecks_prerequisite_without_periodically_gating_program():
+    class RecoveringBackend(Backend):
+        ready = False
+
+        async def preflight_speaker_route(self, _device):
+            if not self.ready:
+                raise BackendUnavailable("target output is unavailable")
+
+        async def assert_no_phone_route(self):
+            pass
+
+    async def run():
+        backend = RecoveringBackend()
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        await system.start()
+        try:
+            assert gates == [True, False]
+            for _ in range(5):
+                await backend.callbacks()
+            assert not backend.calls
+            assert gates == [True, False]
+            backend.ready = True
+            await backend.callbacks()
+            assert backend.calls == [("open", "a")]
+            assert gates == [True, False, True]
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
+def test_phone_recording_without_playback_is_safe_even_with_invalid_bluetooth_policy():
+    async def runner(*args):
+        return {
+            ("list", "short", "modules"): "3\tmodule-bluetooth-policy\ta2dp_source=true\n",
+            ("--format=json", "list", "sources"): '[{"name":"bluez_source.A.a2dp_source","index":2}]',
+            ("--format=json", "list", "source-outputs"): '[{"client":7,"source":2,"corked":false}]',
+            ("--format=json", "list", "sink-inputs"): '[{"client":8,"sink":4}]',
+        }[args]
+
+    router = PulseAudioRouter(runner=runner)
+    with pytest.raises(BackendUnavailable):
+        asyncio.run(router.assert_exclusive_policy())
+    asyncio.run(router.assert_no_phone_route())
+
+
+def test_failed_bluez_startup_cleanup_does_not_invalidate_unstarted_pulse_monitor():
+    async def run():
+        router = PulseAudioRouter()
+        for _ in range(3):
+            await router.stop_monitor()
+        assert router.generation == 0
+
+    asyncio.run(run())

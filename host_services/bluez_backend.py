@@ -84,12 +84,13 @@ class LinuxBluezBackend:
         self._dirty = False
         self._last_discovery = False
         self._sources: dict[str, str] = {}
+        self._source_identities: dict[str, tuple[str, int, int]] = {}
         self._incoming_reservations: set[str] = set()
         self._pair_window_previous: tuple[bool, bool] | None = None
         self._guarded_adapter: str | None = None
         self._pairing_guard_error: str | None = None
         self._profile_lock = asyncio.Lock()
-        self._profile_attempted: tuple[int, str, int | None, str, str] | None = None
+        self._profile_attempted: tuple[tuple, int, float] | None = None
         self._audio_infrastructure_error: str | None = None
         self._source_infrastructure_error: str | None = None
 
@@ -287,7 +288,6 @@ class LinuxBluezBackend:
         digital_error = None
         if self._route_error:
             try:
-                await self.router.assert_exclusive_policy()
                 recovered = await self.router.recover_owned(
                     set(self._sources.values()),
                     {audio_output["sink"]} if audio_output.get("available") else set()
@@ -331,7 +331,9 @@ class LinuxBluezBackend:
             "reserved_slots": len(self._incoming_reservations),
             "reserved_devices": sorted(self._incoming_reservations),
             "speaker_route": dict(self._route) if self._route else None,
-            "route_error": self._policy_error or self._agent_error or self._route_error,
+            "route_generation": self.router.generation,
+            "route_error": self._route_error,
+            "bluetooth_policy_error": self._policy_error,
             "pairing_guard_error": self._pairing_guard_error,
             "controller_state": "fault" if self._pairing_guard_error else (
                 "available" if self._adapter_bool("Powered") else "waiting"
@@ -354,58 +356,85 @@ class LinuxBluezBackend:
     def bus_disconnected(self) -> bool:
         return self._owns_bus and self.bus is not None and not self.bus.connected
 
-    async def program_audio_facts(self) -> dict[str, Any]:
+    async def program_audio_facts(self, *, converge: bool = True) -> dict[str, Any]:
+        started = time.monotonic()
         generation = self.router.generation
-        output = await self._audio_output_observation()
-        facts = {"audio_output": output, "audio_output_available": output["available"],
+        revision = self.router.program_topology_revision
+        facts = {"audio_output": {"available": False}, "audio_output_available": False,
+                 "program_observed_at": started, "program_pa_generation": generation,
                  "program_stream": None, "program_stream_error": None}
-        if self.program_pid is None:
-            return facts
         try:
+            server = await self._program_pulse_server() if not converge else None
+            output = (await self._audio_output_observation() if converge
+                      else await self._audio_output_observation(converge=False))
+            facts.update(audio_output=output, audio_output_available=output["available"])
+            if self.program_pid is None:
+                return facts
             stream = await self._program_stream()
-            if self.router.generation != generation:
-                raise BackendUnavailable("PulseAudio reconnected during program observation")
+            if not converge:
+                if output.get("observation_error"):
+                    raise BackendUnavailable(output.get("reason") or "unable to inspect the program sink")
+                if await self._program_pulse_server() != server:
+                    raise BackendUnavailable("PulseAudio server or default sink changed during program observation")
+                facts["program_pa_cookie"] = server[0]
+            if (self.router.generation != generation or
+                    not converge and self.router.program_topology_revision != revision):
+                raise BackendUnavailable("PulseAudio changed during program observation")
             facts["program_stream"] = stream
             facts["program_pcm"] = self._program_pcm_target(output, stream)
-        except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
+        except (BackendUnavailable, OSError, TimeoutError, ValueError, TypeError, KeyError, AttributeError) as exc:
             facts["program_stream_error"] = str(exc)
         return facts
 
-    async def _audio_output_observation(self) -> dict[str, Any]:
+    async def _program_pulse_server(self):
+        info = json.loads(await self.router._runner("--format=json", "info"))
+        cookie = info.get("cookie") if isinstance(info, dict) else None
+        if not isinstance(cookie, str) or not cookie:
+            raise BackendUnavailable("PulseAudio server cookie is unavailable")
+        return (cookie, info.get("default_sink_name") if not self.sink else None)
+
+    async def _audio_output_observation(self, *, converge: bool = True) -> dict[str, Any]:
         """Observe the configured/default sink without making BlueZ unavailable."""
         try:
             sink = self.sink or (await self.router._runner("get-default-sink")).strip()
             rows = json.loads(await self.router._runner("--format=json", "list", "sinks"))
-            self._audio_infrastructure_error = None
+            if converge:
+                self._audio_infrastructure_error = None
             using_temporary_default = not self.sink and not sink.startswith(RT5616_SINK_PREFIX)
             if using_temporary_default:
                 candidates = [
                     row["name"] for row in rows if row.get("name", "").startswith(RT5616_SINK_PREFIX)
                 ]
                 if not candidates:
-                    try:
-                        await self._converge_rt5616_profile()
-                    except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
-                        self._audio_infrastructure_error = str(exc)
-                        return {"available": False, "sink": None, "reason": f"RT5616 profile: {exc}"}
+                    if converge:
+                        try:
+                            await self._converge_rt5616_profile()
+                        except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
+                            self._audio_infrastructure_error = str(exc)
+                            return {"available": False, "sink": None, "reason": f"RT5616 profile: {exc}"}
                     return {"available": False, "sink": None, "reason": "RT5616 audio output sink is absent"}
                 if len(candidates) > 1:
                     return {"available": False, "sink": None, "reason": "multiple RT5616 audio output sinks"}
                 sink = candidates[0]
-                try:
-                    await self.router._runner("set-default-sink", sink)
-                    selected_default = (await self.router._runner("get-default-sink")).strip()
-                except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
-                    self._audio_infrastructure_error = str(exc)
-                    return {"available": False, "sink": sink, "reason": f"RT5616 selection: {exc}"}
-                if selected_default != sink:
-                    return {"available": False, "sink": sink, "reason": "RT5616 default sink did not settle"}
-                using_temporary_default = False
+                if converge:
+                    try:
+                        await self.router._runner("set-default-sink", sink)
+                        selected_default = (await self.router._runner("get-default-sink")).strip()
+                    except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
+                        self._audio_infrastructure_error = str(exc)
+                        return {"available": False, "sink": sink, "reason": f"RT5616 selection: {exc}"}
+                    if selected_default != sink:
+                        return {"available": False, "sink": sink, "reason": "RT5616 default sink did not settle"}
+                    using_temporary_default = False
             selected = next((row for row in rows if row.get("name") == sink), None)
             if selected is None:
+                if converge and sink.startswith(RT5616_SINK_PREFIX):
+                    try:
+                        await self._converge_rt5616_profile()
+                    except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
+                        self._audio_infrastructure_error = str(exc)
+                        return {"available": False, "sink": sink, "reason": f"RT5616 profile: {exc}"}
                 return {"available": False, "sink": sink, "reason": "audio output sink is absent"}
-            if sink.startswith(RT5616_SINK_PREFIX):
-                self._profile_attempted = None
             state = str(selected.get("state", "")).upper()
             active_port = selected.get("active_port")
             port = next(
@@ -416,6 +445,8 @@ class LinuxBluezBackend:
             valid_state = state in AUDIO_SINK_STATES
             port_unavailable = port_availability in UNAVAILABLE_PORT_STATES
             available = valid_state and not port_unavailable and not using_temporary_default
+            if converge and available and sink.startswith(RT5616_SINK_PREFIX):
+                self._profile_attempted = None
             if not valid_state:
                 reason = f"audio output sink state is {state or 'unknown'}"
             elif port_unavailable:
@@ -437,11 +468,13 @@ class LinuxBluezBackend:
                 "reason": reason,
             }
         except Exception as exc:
-            self._audio_infrastructure_error = str(exc)
-            return {"available": False, "sink": None, "state": None, "reason": str(exc)}
+            if converge:
+                self._audio_infrastructure_error = str(exc)
+            return {"available": False, "sink": None, "state": None,
+                    "reason": str(exc), "observation_error": True}
 
     async def _converge_rt5616_profile(self) -> None:
-        """Select one available RT5616 playback profile once per observed profile state."""
+        """Retry profile selection until a sink appears or three attempts fail."""
         async with self._profile_lock:
             cards = json.loads(await self.router._runner("--format=json", "list", "cards"))
             matches = []
@@ -465,15 +498,41 @@ class LinuxBluezBackend:
             ]
             choices.sort(key=lambda item: (int(item[1].get("sources", 0)) > 0,
                                            int(item[1].get("priority", 0)), item[0]), reverse=True)
-            if not choices or active in {name for name, _profile in choices}:
+            if not choices:
                 self._profile_attempted = None
                 return
             target = choices[0][0]
-            key = (self.router.generation, card["name"], card.get("index"), str(active), target)
-            if key == self._profile_attempted:
+            index = card.get("index")
+            key = (self.router.generation, card["name"], index,
+                   self.router.flow_generation("card", index), target)
+            previous = self._profile_attempted
+            now = time.monotonic()
+            if previous is not None and previous[0] == key:
+                if now - previous[2] < 2.0:
+                    return
+                if previous[1] >= 3:
+                    raise BackendUnavailable("RT5616 sink was not published after three profile recovery attempts")
+                attempts = previous[1] + 1
+            else:
+                if active == target:
+                    self._profile_attempted = (key, 0, now)
+                    return
+                attempts = 1
+            sinks = json.loads(await self.router._runner("--format=json", "list", "sinks"))
+            if any(row.get("name", "").startswith(RT5616_SINK_PREFIX) for row in sinks):
                 return
+            self._profile_attempted = (key, attempts, now)
+            if active == target:
+                alternative = next((name for name, _ in choices if name != active), None)
+                off_profile = next((name for name, profile in profiles.items()
+                                    if name.lower() == "off" and profile.get("available") is True), None)
+                if off_profile is None and alternative is None:
+                    raise BackendUnavailable("RT5616 active profile has no available reinitialization path")
+                if off_profile is None:
+                    await self.router._runner("set-card-profile", card["name"], alternative)
+                    return
+                await self.router._runner("set-card-profile", card["name"], off_profile)
             await self.router._runner("set-card-profile", card["name"], target)
-            self._profile_attempted = key
 
     async def pair(self, device_id: str, operation_id: str) -> None:
         path = self._device_path(device_id)
@@ -657,6 +716,53 @@ class LinuxBluezBackend:
         self._route = route
         self._route_error = None
         return route
+
+    async def preflight_speaker_route(self, device_id: str) -> None:
+        """Confirm independently observable prerequisites before gating mpv."""
+        if not self._source_for(device_id):
+            raise BackendUnavailable("Bluetooth audio source is unavailable")
+        output = await self._audio_output_observation(converge=False)
+        if not output.get("available"):
+            raise BackendUnavailable(output.get("reason") or "audio output is unavailable")
+        await self.router.assert_exclusive_policy()
+        await self.router.assert_no_phone_route(ignore_owned=True)
+
+    async def speaker_route_healthy(self, route: dict[str, Any]) -> bool:
+        """Use actual loopback endpoints and controls, independent of PCM level."""
+        details = await self.router.route_details(str(route["module_id"]))
+        output = await self._audio_output_observation(converge=False)
+        if (not output.get("available") or output.get("sink") != route.get("sink")
+                or details.get("sink_index") != output.get("index") or details.get("corked") is not False):
+            return False
+        capture = await self.router.loopback_capture(route)
+        if capture is None or capture.get("corked") is not False:
+            return False
+        if self._phone_volume_is_zero(route["device"]):
+            return True
+        return details.get("muted") is False and details.get("volume_positive") is True
+
+    def _phone_volume_is_zero(self, device_id: str) -> bool:
+        device = next((row for row in self._device_snapshot() if row["id"] == device_id), {})
+        volume = device.get("transport_volume")
+        return type(volume) is int and volume == 0
+
+    async def repair_speaker_route(self, route: dict[str, Any]) -> bool:
+        """Clear inherited PulseAudio stream controls on the owned loopback."""
+        if self._phone_volume_is_zero(route["device"]):
+            return False
+        details = await self.router.route_details(str(route["module_id"]))
+        capture = await self.router.loopback_capture(route)
+        if not capture or capture.get("corked") is not False or details.get("corked") is not False:
+            return False
+        index = str(details["sink_input_index"])
+        changed = False
+        if details.get("muted") is True:
+            await self.router._runner("set-sink-input-mute", index, "0")
+            changed = True
+        if details.get("volume_positive") is False:
+            await self.router._runner("set-sink-input-volume", index, "100%")
+            changed = True
+        return changed
 
     def _phone_pcm_target(self, route: dict[str, Any], device_id: str) -> dict[str, Any]:
         return {
@@ -1071,9 +1177,11 @@ class LinuxBluezBackend:
                 props = interfaces[TRANSPORT_IFACE]
                 transports.append(
                     {
+                        "path": path,
                         "device": props.get("Device"),
                         "state": props.get("State"),
                         "uuid": props.get("UUID"),
+                        "volume": props.get("Volume"),
                     }
                 )
             if PLAYER_IFACE in interfaces:
@@ -1091,6 +1199,7 @@ class LinuxBluezBackend:
             ]
             transport_states = {transport["state"] for transport in owned_transports}
             state = next((state for state in ("active", "pending") if state in transport_states), "idle")
+            active_transports = [transport for transport in owned_transports if transport["state"] == "active"]
             addressed = interfaces.get(MEDIA_CONTROL_IFACE, {}).get("Player")
             if addressed:
                 player = players.get(addressed, {}).get("Status")
@@ -1108,9 +1217,12 @@ class LinuxBluezBackend:
                     "connected": bool(props.get("Connected", False)),
                     "services_resolved": bool(props.get("ServicesResolved", False)),
                     "transport_state": state,
+                    "transport_identity": tuple(sorted(transport["path"] for transport in active_transports)),
+                    "transport_volume": active_transports[0]["volume"] if len(active_transports) == 1 else None,
                     "player_status": player,
                     "activity": "transmitting" if state == "active" else "idle",
                     "source_available": device_id in self._sources,
+                    "source_identity": self._source_identities.get(device_id),
                 }
             )
         return rows
@@ -1147,6 +1259,7 @@ class LinuxBluezBackend:
             ) from exc
         self._source_infrastructure_error = None
         sources = {}
+        identities = {}
         for line in stdout.decode(errors="replace").splitlines():
             fields = line.split("\t")
             if len(fields) < 2:
@@ -1160,7 +1273,11 @@ class LinuxBluezBackend:
             if match:
                 device_id = match.group(1).replace("_", ":").upper()
                 sources[device_id] = name
+                if fields[0].isdigit():
+                    index = int(fields[0])
+                    identities[device_id] = (name, index, self.router.flow_generation("source", index))
         self._sources = sources
+        self._source_identities = identities
 
     async def _program_stream(self):
         pid = self.program_pid() if self.program_pid is not None else None
@@ -1182,6 +1299,7 @@ class LinuxBluezBackend:
         index = int(row["index"])
         return {
             "pid": pid, "index": index, "sink_index": int(row["sink"]),
+            "client_index": row.get("client"),
             "corked": row.get("corked"), "muted": row.get("mute"), "volume": row.get("volume"),
             "volume_positive": pulse_volume_positive(row),
             "pa_generation": self.router.generation,

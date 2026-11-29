@@ -460,7 +460,8 @@ def test_program_audio_binds_owned_pulse_input_and_reconciles_stream_restore(mon
                 "idle-active": False, "current-ao": "null", "audio-device": "null/",
                 "options/gpu-context": "wayland", "mute": False, "volume": 17,
                 "vo-configured": True, "fullscreen": True,
-                "track-list": [{"type": "audio", "selected": True}], "time-pos": 1.0,
+                "track-list": [{"id": 1, "type": "audio", "selected": True}], "time-pos": 1.0,
+                "path": "program.wav", "aid": 1,
             }
             self.changes = []
 
@@ -484,7 +485,16 @@ def test_program_audio_binds_owned_pulse_input_and_reconciles_stream_restore(mon
 
     player = Player()
     sink = "alsa_output.platform-rt5616-sound.analog-stereo"
-    audio = {"audio_output": {"available": True, "sink": sink, "index": 7}}
+    audio = {"audio_output": {"available": True, "sink": sink, "index": 7},
+             "program_pa_generation": 1, "program_pa_cookie": "dead:beef"}
+
+    def observe():
+        def probe():
+            stream = audio.get("program_stream")
+            return {**audio, "program_observed_at": engine_adapter.time.monotonic(), "program_stream":
+                    dict(stream, muted=player.properties["ao-mute"]) if stream else None}
+
+        engine_adapter.observe_media(probe_program_audio=probe)
     monkeypatch.setattr(engine_adapter, "MANAGED_PULSE_AUDIO", True, raising=False)
     monkeypatch.setattr(engine_adapter, "_mpv", player)
     monkeypatch.setattr(engine_adapter, "_mpv_proc", None)
@@ -496,21 +506,23 @@ def test_program_audio_binds_owned_pulse_input_and_reconciles_stream_restore(mon
     monkeypatch.setattr(engine_adapter, "_preferences", None)
     monkeypatch.setattr(engine_adapter, "_detect_video_available", lambda: False)
     monkeypatch.setattr(engine_adapter, "_program_audio_observation", {}, raising=False)
-    monkeypatch.setattr(engine_adapter, "_program_audio_retry_at", 0, raising=False)
+    monkeypatch.setattr(engine_adapter, "_program_audio_recovery", None)
     monkeypatch.setattr(engine_adapter, "_audio_pending", True)
 
-    engine_adapter.observe_media()
+    observe()
     assert player.properties["audio-device"] == f"pulse/{sink}"
     assert player.properties["mute"] is True
 
     player.properties.update({"current-ao": "pulse", "ao-mute": True, "ao-volume": 0})
-    audio["program_stream"] = {"pid": 42, "sink_index": 9, "index": 31}
-    engine_adapter.observe_media()
+    audio["program_stream"] = {"pid": 42, "sink_index": 9, "index": 31,
+                               "pa_generation": 1, "flow_generation": 1}
+    observe()
     assert player.properties["mute"] is True
     assert player.properties["ao-mute"] is True
 
-    audio["program_stream"] = {"pid": 42, "sink_index": 7, "index": 32}
-    engine_adapter.observe_media()
+    audio["program_stream"] = {"pid": 42, "sink_index": 7, "index": 32,
+                               "pa_generation": 1, "flow_generation": 2}
+    observe()
     assert player.properties["volume"] == 60
     assert player.properties["ao-volume"] == 100
     assert player.properties["ao-mute"] is False
@@ -524,6 +536,6 @@ def test_program_audio_binds_owned_pulse_input_and_reconciles_stream_restore(mon
     assert player.properties["mute"] is True
 
     audio["audio_output"] = {"available": False, "sink": sink, "index": 7}
-    engine_adapter.observe_media()
+    observe()
     assert player.properties["audio-device"] == "null/"
     assert player.properties["mute"] is True
