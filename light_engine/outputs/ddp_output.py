@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import errno
+from dataclasses import replace
+
 from typing import Optional
 
 from light_engine.mapping.physical import DigitalNodeFrame, PhysicalFrame
@@ -105,6 +108,7 @@ class DdpOutput(LightOutput):
         self._writer_lock = None
         self.last_node_submission = {}
         self.last_node_safe_submission = {}
+        self._destinations: dict[int, str] | None = None
         self._sent_datagrams: list[tuple[bytes, tuple[str, int]]] = []
         self._queue: LatestFrameQueue[PhysicalFrame] = LatestFrameQueue()
         self._auto_flush = auto_flush
@@ -146,6 +150,12 @@ class DdpOutput(LightOutput):
         if self._auto_flush:
             self.flush_latest()
 
+    def set_destinations(self, destinations: dict[int, str]) -> None:
+        """Replace the destination snapshot from the managed output thread."""
+        self._destinations = dict(destinations)
+        self.last_node_submission.clear()
+        self.last_node_safe_submission.clear()
+
     def flush_latest(self) -> None:
         frame = self._queue.pop_latest()
         if frame is None:
@@ -155,6 +165,11 @@ class DdpOutput(LightOutput):
         safe_state = frame.metadata.get("SAFE_STATE") is True
         results = self.last_node_safe_submission if safe_state else self.last_node_submission
         for digital_frame in frame.digital_frames:
+            if self._destinations is not None:
+                host = self._destinations.get(digital_frame.node_id)
+                if host is None:
+                    continue
+                digital_frame = replace(digital_frame, host=host, enabled=True)
             if not digital_frame.enabled:
                 continue
             try:
@@ -174,7 +189,13 @@ class DdpOutput(LightOutput):
                     "sequence": frame.sequence, "host": digital_frame.host,
                     "submitted": False, "reason": str(exc),
                 }
-                if self.mode is OutputMode.PRODUCTION:
+                if self.mode is OutputMode.PRODUCTION and not (
+                    isinstance(exc, OSError)
+                    and exc.errno in {
+                        errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN,
+                        errno.ECONNREFUSED, errno.ETIMEDOUT, errno.EADDRNOTAVAIL,
+                    }
+                ):
                     self._health.healthy = False
                     if safe_state:
                         continue

@@ -35,6 +35,7 @@ async def _lifespan(application: FastAPI):
 app = FastAPI(title="LIGHT-BELT Host Service", version="1.0", lifespan=_lifespan)
 app.state.runtime_identity = capture_identity(Path(__file__).resolve().parent.parent)
 app.state.ready = False
+app.state.software_health = {}
 app.state.device_probe_task = None
 app.state.lighting_update_task = None
 app.state.lighting_audio_task = None
@@ -148,9 +149,7 @@ async def _poll_devices():
     while True:
         try:
             await _run_in_thread(engine_adapter._probe_devices)
-            prefs = engine_adapter._preferences
-            if prefs is not None and prefs.data["intent"] == "off":
-                await _run_in_thread(engine_adapter._reconcile_lighting)
+            await _run_in_thread(engine_adapter._reconcile_lighting)
         except Exception:
             _log.exception("Unable to collect device status")
         await asyncio.sleep(STATE_PUBLISH_INTERVAL_SECONDS)
@@ -158,28 +157,33 @@ async def _poll_devices():
 
 def _update_readiness() -> None:
     from . import engine_adapter
-    from .bluetooth import audio_output_waiting_for_port
 
     if engine_adapter.ENGINE_ADAPTER != "real":
         app.state.ready = True
         return
     system = engine_adapter._audio_system
-    facts = system.snapshot() if system else {}
-    audio_ready = bool(facts.get("audio_output_available")) or audio_output_waiting_for_port(facts.get("audio_output"))
-    bluetooth = facts.get("bluetooth", {})
     adapter = engine_adapter._real_adapter
-    tasks = (app.state.device_probe_task, app.state.media_health_task,
-             app.state.lighting_audio_task, app.state.lighting_update_task,
-             ws._state_publisher_task)
-    app.state.ready = bool(
-        adapter is not None
-        and bluetooth.get("available") and bluetooth.get("powered")
-        and not bluetooth.get("route_error")
-        and audio_ready
-        and facts.get("speaker", {}).get("status") != "fault"
-        and getattr(adapter, "status", {}).get("role_phase") != "fault"
-        and all(task is not None and not task.done() for task in tasks)
+    tasks = {
+        "device_probe": app.state.device_probe_task,
+        "media_health": app.state.media_health_task,
+        "lighting_audio": app.state.lighting_audio_task,
+        "lighting_update": app.state.lighting_update_task,
+        "websocket": ws._state_publisher_task,
+    }
+    stopped_tasks = [name for name, task in tasks.items() if task is None or task.done()]
+    workers = {
+        "playback_watchdog": engine_adapter._watchdog_thread,
+        "wled_discovery": engine_adapter._deferred_re_resolve_thread,
+    }
+    stopped_tasks.extend(
+        name for name, worker in workers.items() if worker is not None and not worker.is_alive()
     )
+    audio = system.software_status() if system else {"ready": False, "state": "initializing"}
+    lighting_fault = getattr(adapter, "software_fault", None) if adapter else "managed adapter unavailable"
+    app.state.software_health = {
+        "audio": audio, "lighting_error": lighting_fault, "stopped_tasks": stopped_tasks,
+    }
+    app.state.ready = bool(audio["ready"] and not lighting_fault and not stopped_tasks)
 
 
 async def _poll_media_health():
@@ -223,6 +227,8 @@ async def _start_runtime():
     from .control_preferences import ControlPreferences, control_dir
 
     real = engine_adapter.ENGINE_ADAPTER == "real"
+    app.state.ready = False
+    app.state.software_health = {}
     directory = control_dir() if real or "LIGHT_BELT_CONTROL_DIR" in os.environ else None
     prefs = ControlPreferences(directory)
     engine_adapter._preferences = prefs
@@ -230,12 +236,15 @@ async def _start_runtime():
     await _run_in_thread(engine_adapter.startup)
     ws.bind_event_loop(asyncio.get_running_loop())
     if real and engine_adapter._real_adapter is None:
+        _update_readiness()
         return
 
     lighting_update = asyncio.Event()
     audio_update = asyncio.Event()
 
     async def notify_lighting():
+        if real:
+            _update_readiness()
         audio_update.set()
 
     backend = create_backend(allow_real=real, program_pid=engine_adapter.program_mpv_pid)

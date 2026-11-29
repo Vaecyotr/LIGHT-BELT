@@ -54,6 +54,7 @@ MPV_GEOMETRY = os.environ.get("MPV_GEOMETRY", "1920x1080+0+0")
 
 # 是否启用 xrandr 视频输出检测（mock 模式默认关闭以免测试环境报错）
 VIDEO_DETECT_ENABLED: bool = ENGINE_ADAPTER == "real"
+MANAGED_PULSE_AUDIO = ENGINE_ADAPTER == "real" and os.getenv("LIGHT_BELT_MANAGED_PULSE_AUDIO") == "1"
 
 
 def uses_wayland() -> bool:
@@ -69,6 +70,115 @@ def wayland_display_available() -> bool:
         return False
     path = _pl.Path(display)
     return (path if path.is_absolute() else _pl.Path(runtime) / path).is_socket()
+
+
+class WaylandSessionProbeError(RuntimeError):
+    """The current graphical session could not be established from logind."""
+
+
+def wayland_session_environment() -> dict[str, str] | None:
+    """Read the current pi user's graphical environment from systemd-logind's user manager."""
+    import subprocess
+
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        try:
+            import pwd
+            uid = pwd.getpwnam(os.environ.get("USER", "pi")).pw_uid
+        except (ImportError, KeyError):
+            return None
+        runtime = f"/run/user/{uid}"
+    bus = _pl.Path(runtime) / "bus"
+    if not bus.exists():
+        return None
+    env = {**os.environ, "XDG_RUNTIME_DIR": runtime,
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"}
+    try:
+        uid = os.getuid()
+        display_session = subprocess.run(
+            ["loginctl", "show-user", str(uid), "--property=Display", "--value"],
+            capture_output=True, text=True, timeout=2, env=env, check=True,
+        ).stdout.strip()
+        if not display_session:
+            return None
+        facts = subprocess.run(
+            ["loginctl", "show-session", display_session, "--property=User",
+             "--property=Type", "--property=Class", "--property=Active"],
+            capture_output=True, text=True, timeout=2, env=env, check=True,
+        )
+        properties = dict(line.split("=", 1) for line in facts.stdout.splitlines() if "=" in line)
+        if any(properties.get(key) != wanted for key, wanted in (
+            ("User", str(uid)), ("Type", "wayland"), ("Class", "user"), ("Active", "yes"),
+        )):
+            return None
+        result = subprocess.run(["systemctl", "--user", "show-environment"],
+                                capture_output=True, text=True, timeout=2, env=env, check=True)
+    except (AttributeError, OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        raise WaylandSessionProbeError(str(exc)) from exc
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    display = values.get("WAYLAND_DISPLAY")
+    if not display or values.get("XDG_SESSION_TYPE") != "wayland":
+        return None
+    imported_session = values.get("XDG_SESSION_ID")
+    if imported_session and imported_session != display_session:
+        return None
+    return {key: values[key] for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY") if key in values} | {
+        "XDG_RUNTIME_DIR": runtime, "XDG_SESSION_ID": display_session,
+        "XDG_SESSION_TYPE": "wayland", "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}",
+    }
+
+
+def wayland_display_socket(environment: dict[str, str] | None = None) -> bool:
+    environment = environment or os.environ
+    display = environment.get("WAYLAND_DISPLAY")
+    runtime = environment.get("XDG_RUNTIME_DIR")
+    if not display or not runtime:
+        return False
+    path = _pl.Path(display)
+    return (path if path.is_absolute() else _pl.Path(runtime) / path).is_socket()
+
+
+def mutter_has_logical_output(reply: str) -> bool | None:
+    """Parse GetCurrentState's third tuple member, the enabled logical-monitor array."""
+    if not isinstance(reply, str):
+        return None
+    opening = reply.find("(")
+    if opening < 0:
+        return None
+    fields, start = [], opening + 1
+    depth = 0
+    quoted = escaped = False
+    for index in range(start, len(reply)):
+        char = reply[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == "'":
+                quoted = False
+            continue
+        if char == "'":
+            quoted = True
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if char == ")" and depth == 0:
+                fields.append(reply[start:index].strip())
+                break
+            depth -= 1
+        elif char == "," and depth == 0:
+            fields.append(reply[start:index].strip())
+            start = index + 1
+    else:
+        return None
+    if len(fields) != 4:
+        return None
+    logical_monitors = fields[2]
+    array = logical_monitors[logical_monitors.find("["):] if "[" in logical_monitors else ""
+    if not array.endswith("]"):
+        return None
+    return bool(array[1:-1].strip())
 
 # ── 亮度乘数 ──
 BRIGHTNESS_SCALE_DEFAULT: float = 0.5

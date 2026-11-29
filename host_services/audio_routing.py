@@ -11,7 +11,15 @@ import re
 import shlex
 from typing import Any
 
-from .bluetooth import BackendUnavailable
+from .bluetooth import AudioPolicyConflict, BackendUnavailable
+
+
+def pulse_volume_positive(item: dict[str, Any]) -> bool:
+    volume = item.get("volume")
+    return isinstance(volume, dict) and any(
+        isinstance(channel, dict) and type(channel.get("value")) is int and channel["value"] > 0
+        for channel in volume.values()
+    )
 
 
 class PulseAudioRouter:
@@ -245,6 +253,9 @@ class PulseAudioRouter:
             "sink_input_index": int(matches[0]["index"]),
             "sink_index": int(sink["index"]),
             "monitor_source": sink["monitor_source"],
+            "corked": matches[0].get("corked"),
+            "muted": matches[0].get("mute"),
+            "volume_positive": pulse_volume_positive(matches[0]),
         }
 
     async def recover_owned(
@@ -290,7 +301,7 @@ class PulseAudioRouter:
             if any(
                 f"{self.route_property}=" in line for line in remaining.splitlines()
             ):
-                raise BackendUnavailable(
+                raise AudioPolicyConflict(
                     "unable to clear ambiguous orphaned Bluetooth routes"
                 )
             return None
@@ -303,7 +314,10 @@ class PulseAudioRouter:
         route["monitor_source"] = f"{route['sink']}.monitor"
         return dict(route)
 
-    async def assert_exclusive_policy(self) -> None:
+    async def assert_no_phone_route(self) -> None:
+        await self.assert_exclusive_policy(require_clear=True)
+
+    async def assert_exclusive_policy(self, *, require_clear: bool = False) -> None:
         modules = await self._runner("list", "short", "modules")
         policies = 0
         for line in modules.splitlines():
@@ -321,14 +335,21 @@ class PulseAudioRouter:
                     "0",
                     "no",
                 }:
-                    raise BackendUnavailable(
+                    raise AudioPolicyConflict(
                         "native Bluetooth policy may create competing A2DP loopbacks"
                     )
-            if module == "module-loopback" and "bluez_source." in args:
-                if f"{self.route_property}=" not in args:
-                    raise BackendUnavailable("foreign Bluetooth loopback is active")
+            if module == "module-loopback":
+                options = dict(
+                    word.split("=", 1) for word in shlex.split(args) if "=" in word
+                )
+                source = options.get("source", "")
+                owned = f"{self.route_property}=" in options.get("sink_input_properties", "")
+                if source.lower().startswith("bluez_source.") and not owned:
+                    raise AudioPolicyConflict("foreign Bluetooth loopback is active")
+                if require_clear and (owned or not source.startswith(("alsa_input.", "alsa_output."))):
+                    raise AudioPolicyConflict("a Bluetooth or unclassified loopback may still be active")
         if policies != 1:
-            raise BackendUnavailable(
+            raise AudioPolicyConflict(
                 "expected one native Bluetooth policy with automatic routing disabled"
             )
 

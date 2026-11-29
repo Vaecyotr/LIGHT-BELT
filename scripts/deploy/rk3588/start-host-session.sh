@@ -7,12 +7,11 @@ require_target_user
 [[ "${XDG_SESSION_TYPE:-}" == wayland && -n "${WAYLAND_DISPLAY:-}" ]] || \
     die "Start this helper from the pi GNOME Wayland session"
 user_systemctl import-environment WAYLAND_DISPLAY XDG_SESSION_TYPE
-for name in DISPLAY XAUTHORITY; do
+for name in DISPLAY XAUTHORITY XDG_SESSION_ID; do
     if [[ -n "${!name:-}" ]]; then
         user_systemctl import-environment "$name"
     else
         user_systemctl unset-environment "$name"
     fi
 done
-user_systemctl restart light-belt-host.service
-ok "Host restarted with the current GNOME Wayland environment"
+ok "Current GNOME Wayland environment imported; Host observes it without restart"

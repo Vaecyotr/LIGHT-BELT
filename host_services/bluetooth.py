@@ -31,6 +31,14 @@ class BackendUnavailable(RuntimeError):
     """The requested Bluetooth or audio operation cannot be verified."""
 
 
+class AudioPolicyConflict(BackendUnavailable):
+    """A competing or invalid system audio policy prevents safe ownership."""
+
+
+class AudioInfrastructureUnavailable(BackendUnavailable):
+    """PulseAudio or BlueZ infrastructure is temporarily unavailable."""
+
+
 class BluetoothBackend(Protocol):
     async def start(self, callbacks: Any) -> None: ...
     async def close(self) -> None: ...
@@ -57,6 +65,12 @@ class DisabledBackend:
 
     async def close(self) -> None:
         return None
+
+    def software_status(self) -> dict[str, Any]:
+        return {"ready": True, "state": "ready", "reason": None}
+
+    def bus_disconnected(self) -> bool:
+        return False
 
     async def snapshot(self) -> dict[str, Any]:
         return {
@@ -123,6 +137,7 @@ class AudioSystem:
             "bluetooth": {"available": False, "devices": [], "challenges": []},
             "audio_output_available": False,
             "audio_output": {"available": False, "reason": "not observed"},
+            "program_stream": None,
             "speaker": {"device": None, "status": "idle", "route": None},
             "digital_target": None,
         }
@@ -141,69 +156,193 @@ class AudioSystem:
         self._admission_known = False
         self._pause_delay = pause_delay
         self._release_deadline = None
+        self._failed_route: tuple[str, float, str] | None = None
         self._gate = None
+        self._software_state = "initializing"
+        self._software_reason: str | None = None
+        self._startup_task: asyncio.Task | None = None
 
     async def _gate_program(self, muted, *, verify=False):
         if verify or self._gate is not muted:
+            self._gate = None
             await self.gate_mpv(muted)
             self._gate = muted
+
+    async def _restore_program_if_clear(self) -> None:
+        observe = getattr(self.backend, "program_audio_facts", None)
+        audio_facts = await observe() if observe is not None else {}
+        self._snapshot.update(audio_facts)
+        confirm = getattr(self.backend, "assert_no_phone_route", None)
+        if confirm is not None:
+            try:
+                await confirm()
+            except (BackendUnavailable, OSError, TimeoutError, ValueError):
+                pass
+            else:
+                await self._gate_program(False)
+                self._snapshot["digital_target"] = audio_facts.get("program_pcm")
+                return
+        self._snapshot["digital_target"] = None
+        await self._gate_program(True)
 
     async def _watch(self):
         while not self._closed:
             await asyncio.sleep(2)
+            disconnected = getattr(self.backend, "bus_disconnected", None)
+            if disconnected is not None and disconnected():
+                async with self._lock:
+                    self._software_state = "initializing"
+                    self._software_reason = "BlueZ system bus connection lost"
+                    self._snapshot["bluetooth"].update(available=False, devices=[], challenges=[])
+                    self._snapshot["digital_target"] = None
+                    self._route_recovery_device = (self._route or {}).get("device")
+                    self._route = None
+                    try:
+                        await self.backend.close()
+                    except (OSError, RuntimeError) as exc:
+                        _log.warning("Audio resources during bus reconnect: %s", exc)
+                    try:
+                        await self._restore_program_if_clear()
+                    except (OSError, RuntimeError) as exc:
+                        _log.warning("Unable to reconcile program mute during bus reconnect: %s", exc)
+                    self._startup_task = asyncio.create_task(self._retry_startup())
+                await self.notify()
+                return
             try:
                 await self._on_backend_event()
             except Exception as exc:
-                self._snapshot["speaker"] = {
-                    "status": "fault",
-                    "device": self._route_recovery_device or (self._route or {}).get("device"),
-                    "reason": str(exc),
-                }
-                self._snapshot["digital_target"] = None
-                try:
-                    await self._gate_program(True)
-                except (OSError, RuntimeError) as gate_error:
-                    _log.warning("Unable to verify program mute during route recovery: %s", gate_error)
+                async with self._lock:
+                    self._snapshot["speaker"] = {
+                        "status": "fault",
+                        "device": self._route_recovery_device or (self._route or {}).get("device"),
+                        "reason": str(exc),
+                    }
+                    self._snapshot["digital_target"] = None
+                    try:
+                        await self._restore_program_if_clear()
+                    except (OSError, RuntimeError) as gate_error:
+                        _log.warning("Unable to reconcile program mute during route recovery: %s", gate_error)
                 await self.notify()
 
     async def start(self) -> None:
         # Keep program audio gated while recovering a PA route left by an
         # earlier Host process.
-        await self._gate_program(True)
-        await self.backend.start(self._on_backend_event)
-        facts = await self._refresh()
-        recovered = facts.get("speaker_route")
-        if recovered and recovered.get("verified"):
-            self._route = dict(recovered)
-            self._selected = None
-            self._snapshot["speaker"] = {
-                "device": recovered.get("device"),
-                "status": "routed",
-                "route": self._route,
-            }
-            self._snapshot["digital_target"] = facts.get("digital_target")
-        await self._reconcile_locked(facts, immediate=True)
+        try:
+            await self._gate_program(True)
+        except Exception as exc:
+            self._software_state = "initializing"
+            self._software_reason = f"unable to establish safe program audio gate: {exc}"
+            self._started = True
+            self._startup_task = asyncio.create_task(self._retry_startup())
+            return
+        await self._initialize_backend()
         self._started = True
-        if not isinstance(self.backend, DisabledBackend):
+        if self._software_state != "ready":
+            self._startup_task = asyncio.create_task(self._retry_startup())
+        elif not isinstance(self.backend, DisabledBackend):
             self._sweep = asyncio.create_task(self._watch())
+            self._sweep.add_done_callback(self._watch_ended)
+
+    def _watch_ended(self, task: asyncio.Task) -> None:
+        if task.cancelled() or self._closed or self._software_state == "initializing":
+            return
+        error = task.exception()
+        self._software_state = "fault"
+        self._software_reason = f"audio observer stopped: {error or 'unexpected exit'}"
+
+    async def _initialize_backend(self) -> bool:
+        try:
+            await self.backend.start(self._on_backend_event)
+            facts = await self._refresh()
+            recovered = facts.get("speaker_route")
+            if recovered and recovered.get("verified"):
+                self._route = dict(recovered)
+                self._selected = None
+                self._snapshot["speaker"] = {
+                    "device": recovered.get("device"),
+                    "status": "routed",
+                    "route": self._route,
+                }
+                self._snapshot["digital_target"] = facts.get("digital_target")
+            await self._reconcile_locked(facts, immediate=True)
+        except Exception as exc:
+            policy_fault = isinstance(exc, AudioPolicyConflict)
+            self._software_state = "fault" if policy_fault else "initializing"
+            self._software_reason = str(exc)
+            try:
+                await self.backend.close()
+            except Exception:
+                _log.exception("Unable to clean up failed audio startup")
+            try:
+                if policy_fault:
+                    await self._gate_program(True)
+                else:
+                    await self._restore_program_if_clear()
+            except (OSError, RuntimeError) as gate_error:
+                _log.warning("Unable to reconcile program mute after audio startup failure: %s", gate_error)
+            return False
+        self._software_state = "ready"
+        self._software_reason = None
+        return True
+
+    async def _retry_startup(self) -> None:
+        delay = 0.5
+        while not self._closed and self._software_state != "ready":
+            await asyncio.sleep(delay)
+            async with self._lock:
+                if self._gate is None:
+                    try:
+                        await self._gate_program(True, verify=True)
+                    except Exception as exc:
+                        self._software_reason = f"unable to establish safe program audio gate: {exc}"
+                        delay = min(15.0, delay * 2)
+                        continue
+                if await self._initialize_backend():
+                    self._sweep = asyncio.create_task(self._watch())
+                    self._sweep.add_done_callback(self._watch_ended)
+                    return
+            await self.notify()
+            delay = min(15.0, delay * 2)
+
+    def software_status(self) -> dict[str, Any]:
+        """Report audio policy initialization without requiring hardware presence."""
+        backend_status = getattr(self.backend, "software_status", None)
+        if self._software_state == "ready" and callable(backend_status):
+            status = backend_status()
+            if status["state"] != "ready":
+                return status
+        return {
+            "ready": self._software_state == "ready",
+            "state": self._software_state,
+            "reason": self._software_reason,
+        }
 
     async def close(self) -> None:
         self._closed = True
         timers = [
             t
-            for t in (self._sweep, self._add_timer, self._scan_timer, self._release_timer)
+            for t in (self._sweep, self._startup_task, self._add_timer, self._scan_timer, self._release_timer)
             if t and t is not asyncio.current_task()
         ]
         for task in timers:
             task.cancel()
         if timers:
             await asyncio.gather(*timers, return_exceptions=True)
-        async with self._lock:
-            if self._route is not None:
-                await self._gate_program(True)
-                await self.backend.close_speaker_route()
-                self._route = None
-        await self.backend.close()
+        try:
+            async with self._lock:
+                if self._route is not None:
+                    try:
+                        await self._gate_program(True)
+                    except (OSError, RuntimeError) as exc:
+                        _log.warning("Program audio shutdown gate unconfirmed: %s", exc)
+                    try:
+                        await self.backend.close_speaker_route()
+                    except (OSError, RuntimeError) as exc:
+                        _log.warning("Bluetooth shutdown route state unconfirmed: %s", exc)
+                    finally:
+                        self._route = None
+        finally:
+            await self.backend.close()
 
     def snapshot(self) -> dict[str, Any]:
         import copy
@@ -222,16 +361,25 @@ class AudioSystem:
             pending_count=len(self._pending),
         )
         self._snapshot.update(
-            bluetooth=facts,
+            bluetooth={key: val for key, val in facts.items() if key not in (
+                "program_stream", "program_stream_error", "program_pcm",
+            )},
             audio_output_available=bool(facts.get("audio_output_available")),
             audio_output=facts.get("audio_output", {"available": False}),
+            program_stream=facts.get("program_stream"),
+            program_stream_error=facts.get("program_stream_error"),
         )
         if facts.get("route_error"):
-            await self._revoke_lighting_source()
             if self._route is not None:
                 self._route_recovery_device = self._route.get("device")
                 self._route_recovery_hold = True
-            await self._gate_program(True)
+            self._snapshot.update(
+                speaker={"status": "fault", "route": None, "device": self._route_recovery_device,
+                         "reason": facts["route_error"]},
+                digital_target=None,
+            )
+            await self._restore_program_if_clear()
+            await self.notify()
             raise BackendUnavailable(
                 f"speaker route ownership is uncertain: {facts['route_error']}"
             )
@@ -260,6 +408,8 @@ class AudioSystem:
                 else:
                     await self._revoke_lighting_source()
                     raise BackendUnavailable("Bluetooth route identity changed")
+            else:
+                self._route = dict(actual)
         if self._route is None or facts.get("speaker_route"):
             self._snapshot["digital_target"] = facts.get("digital_target")
         return facts
@@ -319,10 +469,7 @@ class AudioSystem:
         ):
             old = next(d for d in devices if d["id"] == winner)
             player = old.get("player_status")
-            if player in ("playing", "forward-seek", "reverse-seek"):
-                self._release_deadline = None
-                return
-            delay = self._pause_delay if player in ("paused", "stopped") else 1.5
+            delay = self._pause_delay if player in ("paused", "stopped", "error") else 1.5
             loop = asyncio.get_running_loop()
             if self._release_deadline is None:
                 self._release_deadline = loop.time() + delay
@@ -333,6 +480,7 @@ class AudioSystem:
                 return
         self._release_deadline = None
         if self._route is not None and target_id == self._route.get("device"):
+            await self._gate_program(True)
             self._selected = None
             self._route_recovery_hold = False
             self._route_recovery_device = None
@@ -341,21 +489,16 @@ class AudioSystem:
             }
             return
         if target_id is None:
-            if (
-                self._route_recovery_hold
-                and self._route_recovery_device in connected
-            ):
-                await self._gate_program(True)
-                self._snapshot["speaker"] = {
-                    "device": self._route_recovery_device,
-                    "status": "waiting",
-                    "route": None,
-                }
-                return
+            self._failed_route = None
+            self._route_recovery_hold = False
+            self._route_recovery_device = None
             if self._route is not None:
                 await self._revoke_lighting_source()
                 await self._gate_program(True)
                 await self._close_route_locked()
+            confirm = getattr(self.backend, "assert_no_phone_route", None)
+            if confirm is not None and self._gate is not False:
+                await confirm()
             await self._gate_program(False)
             self._snapshot["speaker"] = {
                 "device": self._selected,
@@ -363,6 +506,14 @@ class AudioSystem:
                 "route": None,
             }
             return
+        if self._failed_route and self._failed_route[0] == target_id:
+            _, retry_at, reason = self._failed_route
+            if asyncio.get_running_loop().time() < retry_at:
+                await self._restore_program_if_clear()
+                self._snapshot["speaker"] = {
+                    "device": target_id, "status": "fault", "route": None, "reason": reason,
+                }
+                return
         waiting_for_port = audio_output_waiting_for_port(facts.get("audio_output"))
         switching_route = self._route is not None or not waiting_for_port
         if switching_route:
@@ -382,6 +533,7 @@ class AudioSystem:
             route = dict(route)
             route["device"] = target_id
             self._route = route
+            self._failed_route = None
             self._selected = None
             self._route_recovery_hold = False
             self._route_recovery_device = None
@@ -393,14 +545,20 @@ class AudioSystem:
             self._snapshot["digital_target"] = route.get("digital_target")
         except Exception as exc:
             self._route = None
+            reason = str(exc)
+            self._failed_route = (target_id, asyncio.get_running_loop().time() + 5, reason)
             self._snapshot["speaker"] = {
                 "device": target_id,
                 "status": "fault",
                 "route": None,
+                "reason": reason,
             }
             self._snapshot["digital_target"] = None
-            await self.notify()
-            raise BackendUnavailable(str(exc)) from exc
+            try:
+                await self._restore_program_if_clear()
+            finally:
+                await self.notify()
+            raise BackendUnavailable(reason) from exc
 
     def _occupied(self, facts):
         connected = {d["id"] for d in facts["devices"] if d.get("connected")}
@@ -559,6 +717,7 @@ class AudioSystem:
                     "speaker target must be an accepted connected device"
                 )
             self._selected = device_id
+            self._failed_route = None
             if device_id != self._route_recovery_device:
                 self._route_recovery_hold = False
                 self._route_recovery_device = None
@@ -582,9 +741,10 @@ class AudioSystem:
 def _device_active(device: dict[str, Any], facts: dict[str, Any]) -> bool:
     if device.get("player_status") in {"paused", "stopped", "error"}:
         return False
-    active = device.get("activity") in {"transmitting", "playing"} or device.get(
-        "transport_state"
-    ) in {"active", "pending"}
+    transport = device.get("transport_state")
+    active = transport == "active" if transport is not None else (
+        device.get("activity") in {"transmitting", "playing"}
+    )
     return bool(
         active and device.get("source_available", facts.get("source_available", True))
     )

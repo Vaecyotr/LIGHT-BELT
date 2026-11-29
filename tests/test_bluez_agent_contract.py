@@ -146,6 +146,7 @@ def test_blueZ_owner_reacquisition_registers_the_agent_again():
         backend._interface = interface
         backend._read_objects = read_objects
         await backend._owner_changed(True)
+        await asyncio.wait_for(backend._agent_retry_task, timeout=2)
 
         assert backend._owner is True
         assert backend._agent_registered is True
@@ -181,7 +182,7 @@ def test_agent_release_retries_registration_without_waiting_for_name_owner_chang
         backend._read_objects = read_objects
         backend._agent_released()
         assert backend._agent_registered is False
-        await asyncio.sleep(0.25)
+        await asyncio.wait_for(backend._agent_retry_task, timeout=2)
         assert backend._owner
         assert calls == ["register", "default"]
         await backend.close()

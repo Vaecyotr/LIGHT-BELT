@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -15,7 +16,8 @@ STAGES = ["preflight.sh", "setup-python.sh", "setup-update-policy.sh", "setup-sy
           "verify-install.sh"]
 
 
-def run_bootstrap(tmp_path, *arguments, fail="", active=False, legacy=False, previous=False, timer=False):
+def run_bootstrap(tmp_path, *arguments, fail="", active=False, legacy=False, previous=False, timer=False,
+                  install_missing_package=False):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")
     root = tmp_path / "LIGHT-BELT"
@@ -60,6 +62,17 @@ if [[ "$name" == setup-runtime.sh ]]; then
     printf 'new runtime profile\n' > "$CASE/LIGHT-BELT/config/runtime/wled-ddp-mdns.yaml"
 fi
 ''', encoding="utf-8", newline="\n")
+    if install_missing_package:
+        packages = source / "setup-system.sh"
+        package_script = packages.read_text(encoding="utf-8").replace(
+            "/etc/modprobe.d", posix(tmp_path / "modprobe.d")).replace(
+                "/etc/modules-load.d", posix(tmp_path / "modules-load.d")).replace(
+                    "/sys/class/bluetooth", posix(tmp_path / "sys/class/bluetooth"))
+        (deploy / "setup-system.sh").write_text(
+            'printf "stage setup-system.sh %s\\n" "$*" >> "$CASE/events"\n' + package_script,
+            encoding="utf-8", newline="\n")
+        (tmp_path / "modprobe.d").mkdir()
+        (tmp_path / "modules-load.d").mkdir()
     tools = tmp_path / "bin"
     tools.mkdir()
     fake = '''#!/usr/bin/env bash
@@ -67,7 +80,8 @@ name="$(basename "$0")"
 printf 'tool %s %s\\n' "$name" "$*" >> "$CASE/events"
 case "$name" in
 id) case "$1" in -un) echo pi;; *) echo 1000;; esac;;
-sudo) [[ "$1" != -v ]] || exit 0; exec "$@";;
+sudo) [[ "$1" != -v ]] || exit 0; while [[ "$1" == *=* ]]; do export "$1"; shift; done; exec "$@";;
+loginctl) exit 0;;
 git) if [[ "$3" == rev-parse ]]; then printf '%s\\n' "$LIGHT_BELT_PREVIOUS_COMMIT"; fi;;
 systemctl)
  scope=system
@@ -84,20 +98,32 @@ systemctl)
     exit
  fi
  case "$1" in
- is-active) [[ "${*: -1}" == light-belt-host.service && "$(cat "$CASE/active-$scope")" == 1 ]];;
+ is-active) [[ "${*: -1}" == bluetooth.service ]] || \
+            [[ "${*: -1}" == light-belt-host.service && "$(cat "$CASE/active-$scope")" == 1 ]];;
  is-enabled) [[ "${*: -1}" == light-belt-host.service && "$(cat "$CASE/enabled-$scope")" == 1 ]];;
  cat) [[ "$scope" == system && "$LEGACY" == 1 ]];;
- start|restart) echo 1 > "$CASE/active-$scope";;
+ start|restart) if [[ "${*: -1}" == light-belt-host.service ]]; then echo 1 > "$CASE/active-$scope"; fi;;
  stop) echo 0 > "$CASE/active-$scope";;
  enable) if [[ "${*: -1}" == light-belt-host.service ]]; then echo 1 > "$CASE/enabled-$scope"; fi;;
  disable) if [[ "${*: -1}" == light-belt-host.service ]]; then echo 0 > "$CASE/enabled-$scope"; fi;;
  esac;;
 esac
 '''
-    for name in ["id", "sudo", "systemctl", "git"]:
+    for name in ["id", "sudo", "systemctl", "git", "loginctl"]:
         path = tools / name
         path.write_text(fake, encoding="utf-8", newline="\n")
         path.chmod(0o755)
+    if install_missing_package:
+        extra_tools = {
+            "dpkg-query": '[[ "${*: -1}" != "$MISSING" ]] || exit 1; printf "install ok installed"',
+            "apt-get": 'printf "%s\\n" "$*" >> "$CASE/apt-events"',
+            "iw": "exit 0",
+            "modprobe": 'mkdir -p "$CASE/sys/class/bluetooth"; printf "%s\\n" "$*" >> "$CASE/modprobe-events"',
+        }
+        for name, content in extra_tools.items():
+            path = tools / name
+            path.write_text("#!/usr/bin/env bash\n" + content + "\n", encoding="utf-8", newline="\n")
+            path.chmod(0o755)
     for scope, value in [("user", active), ("system", legacy)]:
         (tmp_path / f"active-{scope}").write_text("1" if value else "0")
         (tmp_path / f"enabled-{scope}").write_text("1" if value else "0")
@@ -109,6 +135,8 @@ esac
            "LIGHT_BELT_BLUEZ_CONFIG": posix(tmp_path / "bluez.conf"),
            "TIMER": "1" if timer else "0",
            "LEGACY": "1" if legacy else "0"}
+    if install_missing_package:
+        env["MISSING"] = "pulseaudio-utils"
     if previous:
         env.update(LIGHT_BELT_PREVIOUS_COMMIT="a" * 40, LIGHT_BELT_PREVIOUS_BRANCH="1108")
     command = f'export PATH="{posix(tools)}:$PATH"; bash "{posix(deploy / "bootstrap.sh")}" ' + " ".join(arguments)
@@ -127,6 +155,19 @@ def test_default_deployment_runs_policy_before_packages_and_skips_kiosk(tmp_path
     assert not any("setup-kiosk.sh" in line for line in stages)
     assert stages.index("stage setup-bluetooth.sh ") < stages.index("stage install-services.sh ")
     assert stages[-1] == "stage verify-install.sh "
+
+
+@pytest.mark.parametrize(("fail", "expected"), [("", 0), ("verify-install.sh", 1)])
+def test_bootstrap_installs_missing_package_and_uses_software_verification(tmp_path, fail, expected):
+    result, events, _ = run_bootstrap(
+        tmp_path, fail=fail, install_missing_package=True)
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert (tmp_path / "apt-events").read_text().splitlines() == [
+        "update", "install --no-upgrade -y pulseaudio-utils"]
+    assert (tmp_path / "modules-load.d/light-belt-bluetooth.conf").read_text() == "bluetooth\n"
+    assert "stage verify-install.sh " in events
+    assert not any(f"tool {command} " in events for command in (
+        "bluetoothctl", "pactl", "mpv", "avahi-resolve"))
 
 
 def test_explicit_kiosk_is_independent_of_mandatory_update_policy(tmp_path):
@@ -173,12 +214,14 @@ def test_failed_migration_restores_only_the_previous_boot_service(tmp_path):
     assert not (tmp_path / ".config/systemd/user/light-belt-audio-default-sink.service").exists()
 
 
-@pytest.mark.parametrize(("flag", "audio_result", "expected", "message"), [
-    ("", "0", 0, "[WARN] GNOME Wayland login pending"),
-    ("--require-wayland", "0", 1, "[FAIL] No active pi GNOME Wayland session"),
-    ("", "1", 1, "[FAIL] RT5616 output or Bluetooth route not ready"),
+@pytest.mark.parametrize(("flag", "audio_policy", "expected", "message"), [
+    ("", "false", 0, "[PASS] GET /api/v1/status confirms the real Host software"),
+    ("--require-wayland", "false", 1, "[FAIL] Graphical acceptance requires"),
+    ("--require-program-audio", "false", 1, "[FAIL] Program audio route is not confirmed"),
+    ("", "mismatched-unit", 1, "[FAIL] Loaded Host unit differs"),
+    ("", "true", 1, "[FAIL] automatic A2DP loopback is not confirmed disabled"),
 ])
-def test_verifier_checks_audio_and_can_require_graphical_login(tmp_path, flag, audio_result, expected, message):
+def test_verifier_accepts_headless_software_and_can_require_graphical_output(tmp_path, flag, audio_policy, expected, message):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")
     deploy = tmp_path / "scripts/deploy/rk3588"
@@ -187,20 +230,28 @@ def test_verifier_checks_audio_and_can_require_graphical_login(tmp_path, flag, a
     shutil.copytree(source / "lib", deploy / "lib")
     shutil.copy2(source / "verify-install.sh", deploy / "verify-install.sh")
     scripts = {
-        "scripts/deploy/rk3588/set-default-audio-sink.sh": '[[ "$*" == --check ]] && exit "$AUDIO_RESULT"; exit 2',
         "scripts/deploy/rk3588/setup-update-policy.sh": '[[ "$*" == --check ]]',
-        ".venv/bin/python": 'case "$2" in *sys.version_info*) echo 3.11.14;; esac',
+        ".venv/bin/python": 'exec "' + sys.executable.replace("\\", "/") + '" "$@"',
         ".local/bin/uv": 'echo uv 0.9.5',
         "bin/id": 'if [[ "$1" == -un ]]; then echo pi; else echo 1000; fi',
         "bin/stat": 'echo 600:1000',
         "bin/loginctl": 'echo yes',
         "bin/systemctl": '''if [[ "$1" == --user ]]; then
-  [[ "${*: -1}" != light-belt-bluetooth-priority.service && "${*: -1}" != bluetooth-audio-loopback.service ]]; exit; fi
+  case "$*" in
+    *--property=FragmentPath*) echo "$LIGHT_BELT_HOME/.config/systemd/user/light-belt-host.service"; exit 0;;
+    *--property=NeedDaemonReload*) echo no; exit 0;;
+    *--property=ExecStart*) echo '/usr/bin/env LIGHT_BELT_MANAGED_PULSE_AUDIO=1 /path/to/python'; exit 0;;
+  esac
+  case "${*: -1}" in light-belt-audio-default-sink.service|light-belt-bluetooth-priority.service|bluetooth-audio-loopback.service) exit 1;; esac
+  exit 0; fi
 case "${*: -1}" in light-belt-host.service|lb-update.timer|bluetooth-auto-agent.service|bluetooth-public-mode.service) exit 1;; esac''',
-        "bin/bluetoothctl": "printf '%s\\n' 'Powered: yes'",
-        "bin/pactl": '''if [[ "$1" == info ]]; then echo 'Server Name: pulseaudio'; elif [[ "$1" == list ]]; then printf '%s\\n' '1 module-bluetooth-policy a2dp_source=false' '2 module-bluetooth-discover'; fi''',
+        "bin/bluetoothctl": 'echo "No default controller available"; exit 1',
+        "bin/pactl": '''if [[ "$1" == info ]]; then echo 'Server Name: pulseaudio';
+elif [[ "$*" == "list short modules" ]]; then printf '%s\\n' "1 module-bluetooth-policy a2dp_source=$AUDIO_POLICY" '2 module-bluetooth-discover'; fi''',
+        "bin/git": 'printf "%040d\\n" 0',
+        "bin/curl": """printf '%s\\n' '{"ok":true,"data":{"service":"light-belt-host","adapter":"real","ready":true,"source_clean":true,"software_health_version":1,"commit":"0000000000000000000000000000000000000000","display":{"graphical_session":true,"compositor_output":false,"physical_connection":"disconnected","mpv_ipc":false,"mpv_vo":false}}}'""",
         "bin/pgrep": "exit 1",
-        **{f"bin/{cmd}": "exit 0" for cmd in ("ssh", "avahi-resolve", "iw", "curl", "mpv", "git", "pacmd")},
+        **{f"bin/{cmd}": "exit 0" for cmd in ("ssh", "avahi-resolve", "iw", "mpv", "gdbus")},
     }
     files = {
         "host_services/engine_adapter.py": "--audio-client-name=LIGHT-BELT-LocalMedia",
@@ -208,19 +259,23 @@ case "${*: -1}" in light-belt-host.service|lb-update.timer|bluetooth-auto-agent.
         ".config/light-belt/host.env": "",
         "systemd/light-belt-host-session.desktop": "Host login entry",
         ".config/autostart/light-belt-host-session.desktop": "Host login entry",
+        "systemd/user/light-belt-host.service": "approved Host unit",
+        ".config/systemd/user/light-belt-host.service": "old Host unit" if audio_policy == "mismatched-unit" else "approved Host unit",
         ".local/bin/bluetooth-audio-loopback.sh": "prior helper remains dormant",
     }
     for name, content in files.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+    (tmp_path / "host_services").mkdir(exist_ok=True)
+    shutil.copy2(Path("host_services/runtime_health.py"), tmp_path / "host_services/runtime_health.py")
     for name, script in scripts.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/usr/bin/env bash\n" + script + "\n", encoding="utf-8", newline="\n")
         path.chmod(0o755)
     env = {**os.environ, "LIGHT_BELT_HOME": posix(tmp_path), "LIGHT_BELT_REPO": posix(tmp_path),
-           "LIGHT_BELT_USER": "pi", "AUDIO_RESULT": audio_result}
+           "LIGHT_BELT_USER": "pi", "AUDIO_POLICY": "false" if audio_policy == "mismatched-unit" else audio_policy}
     command = f'export PATH="{posix(tmp_path / "bin")}:$PATH"; bash "{posix(deploy / "verify-install.sh")}" {flag}'
     result = subprocess.run([BASH, "-c", command], env=env, capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=20)
@@ -230,7 +285,7 @@ case "${*: -1}" in light-belt-host.service|lb-update.timer|bluetooth-auto-agent.
     assert "RESULT:" in result.stdout
 
 
-@pytest.mark.parametrize("missing", ["", "mpv"])
+@pytest.mark.parametrize("missing", ["", "mpv", "pulseaudio-utils"])
 def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_path, missing):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")
@@ -242,9 +297,15 @@ def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_p
     (tmp_path / "repo/pyproject.toml").touch()
     conf = tmp_path / "modprobe.d"
     conf.mkdir()
+    modules_dir = tmp_path / "modules-load.d"
+    modules_dir.mkdir()
+    bluetooth_class = tmp_path / "sys/class/bluetooth"
     (conf / "regdom.conf").write_text("original regulatory settings\n")
     script = (source / "setup-system.sh").read_text(encoding="utf-8")
-    (deploy / "setup-system.sh").write_text(script.replace("/etc/modprobe.d", posix(conf)),
+    (deploy / "setup-system.sh").write_text(
+                                           script.replace("/etc/modprobe.d", posix(conf)).replace(
+                                               "/etc/modules-load.d", posix(modules_dir)).replace(
+                                               "/sys/class/bluetooth", posix(bluetooth_class)),
                                            encoding="utf-8", newline="\n")
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -252,6 +313,7 @@ def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_p
         "id": "echo pi",
         "sudo": '[[ "$1" != -v ]] || exit 0; while [[ "$1" == *=* ]]; do export "$1"; shift; done; exec "$@"',
         "systemctl": "exit 0",
+        "modprobe": f'mkdir -p "{posix(bluetooth_class)}"; printf "%s\\n" "$*" >> "$CASE/modprobe-events"',
         "iw": "exit 0",
         "dpkg-query": '[[ "${*: -1}" != "$MISSING" ]] || exit 1; printf "install ok installed"',
         "apt-get": 'printf "%s\\n" "$*" >> "$CASE/apt-events"',
@@ -268,10 +330,60 @@ def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     if missing:
         assert (tmp_path / "apt-events").read_text().splitlines() == [
-            "update", "install --no-upgrade -y mpv"]
+            "update", f"install --no-upgrade -y {missing}"]
     else:
         assert not (tmp_path / "apt-events").exists()
     assert (conf / "regdom.conf.light-belt.bak").read_text() == "original regulatory settings\n"
+    assert (bluetooth_class / "").is_dir()
+    assert (tmp_path / "modprobe-events").read_text().splitlines() == ["bluetooth"]
+    assert (tmp_path / "modules-load.d/light-belt-bluetooth.conf").read_text() == "bluetooth\n"
+
+
+def test_system_setup_accepts_loaded_bluetooth_core_without_controller(tmp_path):
+    if BASH is None:
+        pytest.fail("Deployment tests require runnable Git Bash")
+    source = Path("scripts/deploy/rk3588")
+    deploy = tmp_path / "deploy"
+    (deploy / "lib").mkdir(parents=True)
+    shutil.copy2(source / "lib/common.sh", deploy / "lib/common.sh")
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    (tmp_path / "repo/pyproject.toml").touch()
+    conf = tmp_path / "modprobe.d"
+    conf.mkdir()
+    modules_dir = tmp_path / "modules-load.d"
+    modules_dir.mkdir()
+    bluetooth_class = tmp_path / "sys/class/bluetooth"
+    bluetooth_class.mkdir(parents=True)
+    script = (source / "setup-system.sh").read_text(encoding="utf-8")
+    (deploy / "setup-system.sh").write_text(
+        script.replace("/etc/modprobe.d", posix(conf)).replace(
+            "/etc/modules-load.d", posix(modules_dir)).replace(
+            "/sys/class/bluetooth", posix(bluetooth_class)),
+        encoding="utf-8", newline="\n")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    commands = {
+        "id": "echo pi",
+        "sudo": '[[ "$1" != -v ]] || exit 0; while [[ "$1" == *=* ]]; do export "$1"; shift; done; exec "$@"',
+        "systemctl": 'if [[ "$1" == is-active && "$2" == --quiet && "$3" == bluetooth.service ]]; then exit 0; fi; exit 0',
+        "iw": "exit 0",
+        "dpkg-query": 'printf "install ok installed"',
+        "apt-get": 'printf "%s\\n" "$*" >> "$CASE/apt-events"',
+        "modprobe": 'printf "%s\\n" "$*" >> "$CASE/modprobe-events"; exit 99',
+    }
+    for name, content in commands.items():
+        path = tools / name
+        path.write_text("#!/usr/bin/env bash\n" + content + "\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+    env = {**os.environ, "CASE": posix(tmp_path), "MISSING": "",
+           "LIGHT_BELT_HOME": posix(tmp_path), "LIGHT_BELT_REPO": posix(tmp_path / "repo")}
+    command = f'export PATH="{posix(tools)}:$PATH"; bash "{posix(deploy / "setup-system.sh")}"'
+    result = subprocess.run([BASH, "-c", command], env=env, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "modprobe-events").exists()
+    assert not (tmp_path / "apt-events").exists()
+    assert (modules_dir / "light-belt-bluetooth.conf").read_text() == "bluetooth\n"
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -344,9 +456,8 @@ esac''',
     assert "enable --now lb-update.timer" not in events
     assert "--user enable --now pulseaudio.socket" in events
     assert "--user enable light-belt-host.service" in events
-    # The oneshot stays active after success. Repeat installs must run it again.
-    assert events.count("--user restart light-belt-audio-default-sink.service\n") == 2
-    assert events.index("--user restart light-belt-audio-default-sink.service") < events.index("--user restart light-belt-host.service")
+    assert "--user restart light-belt-audio-default-sink.service" not in events
+    assert not (user_units / "light-belt-audio-default-sink.service").exists()
     assert "--user restart light-belt-host.service" in events
     assert (tmp_path / ".config/autostart/light-belt-host-session.desktop").is_file()
     assert not (tmp_path / ".config/autostart/light-belt-kiosk-settings.desktop").exists()

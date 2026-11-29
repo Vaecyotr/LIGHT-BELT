@@ -35,7 +35,8 @@ hot-switch. All physical behavior is **NOT HARDWARE VERIFIED**.
 
 The NanoPC-T6 Ubuntu 22.04 Wayland deployment starts Host through
 `systemd/user/light-belt-host.service` with user linger. GNOME autostart imports
-the actual Wayland session and restarts Host for its fullscreen startup window.
+the actual Wayland session. The running Host observes the session and connected
+compositor output and owns the fullscreen mpv lifecycle.
 The user runtime owns mpv IPC and per-device credentials persist under
 `~/.config/light-belt/host.env`. Deployment detects and disables the installed legacy system Host unit before
 activating the user service. Bootstrap always applies the independent update policy, leaves

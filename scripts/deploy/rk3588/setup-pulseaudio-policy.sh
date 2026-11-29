@@ -7,7 +7,7 @@ source "$SCRIPT_DIR/lib/session.sh"
 require_target_user
 require_repo
 
-native_pulseaudio || die "active pi audio server is not native PulseAudio"
+start_native_pulseaudio
 PA_CONFIG="$LB_HOME/.config/pulse/default.pa"
 if [[ ! -f "$PA_CONFIG" ]]; then PA_CONFIG="${LIGHT_BELT_SYSTEM_PULSE_CONFIG:-/etc/pulse/default.pa}"; fi
 [[ -f "$PA_CONFIG" && ! -L "$PA_CONFIG" ]] || die "regular PulseAudio default.pa required"

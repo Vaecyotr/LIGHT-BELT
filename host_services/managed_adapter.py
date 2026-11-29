@@ -17,8 +17,12 @@ class EnginePreparationError(RuntimeError):
 def _drain_stderr(proc: subprocess.Popen, label: str) -> None:
     """Read proc.stderr line-by-line in a daemon thread and log each line as a warning."""
     def _reader():
-        for raw in proc.stderr:
-            _log.warning("[%s] %s", label, raw.decode(errors="replace").rstrip())
+        try:
+            for raw in proc.stderr:
+                _log.warning("[%s] %s", label, raw.decode(errors="replace").rstrip())
+        finally:
+            if hasattr(proc.stderr, "close"):
+                proc.stderr.close()
     threading.Thread(target=_reader, daemon=True, name=f"stderr-{label}").start()
 
 
@@ -54,6 +58,41 @@ class ManagedAdapter:
         self.seek_generation = 0
         self.command = None
         self.status = {"role_phase": "idle", "effective_role": "none"}
+        self._ddp_destinations = None
+        self._software_fault = None
+
+    def set_ddp_destinations(self, destinations):
+        """Publish physical routes without replacing the active content command."""
+        with self.changed:
+            if self._ddp_destinations == destinations:
+                return
+            self._ddp_destinations = dict(destinations)
+            if self.sender is not None and self.sender.poll() is None:
+                self._write({"ddp_destinations": self._ddp_destinations})
+
+    @property
+    def ddp_destinations(self):
+        return self._ddp_destinations
+
+    @property
+    def software_fault(self):
+        return self._software_fault
+
+    def validate_software(self) -> None:
+        from light_engine.config import Config
+        from light_engine.mapping import Layout, PhysicalMapping
+        from light_engine.outputs import OutputMode, create_outputs
+
+        config = Config.get_instance(self._profile)
+        PhysicalMapping(Layout.from_config(config))
+        outputs = create_outputs(config)
+        if set(outputs) != {"ddp"} or outputs["ddp"].mode is not OutputMode.PRODUCTION:
+            raise ValueError("Host requires one production DDP output")
+        output = outputs["ddp"]
+        try:
+            output.open()
+        finally:
+            output.close()
 
     def configure(self, spec, *, wait=False):
         with self.changed:
@@ -89,6 +128,8 @@ class ManagedAdapter:
                 threading.Thread(
                     target=self._read, args=(self.sender,), daemon=True
                 ).start()
+                if self._ddp_destinations is not None:
+                    self._write({"ddp_destinations": self._ddp_destinations})
             self._send_spec(spec)
             if wait:
                 ready_phase = "held" if spec.get("await_media") else "applied"
@@ -126,13 +167,17 @@ class ManagedAdapter:
             for field in ("node_submissions", "node_safe_submissions", "submitted_ms", "frame_seq"):
                 self.status.pop(field, None)
         payload = dict(spec, n=self.number, mpv_socket=self._mpv_socket)
+        self._write(payload)
+        self.command = spec
+
+    def _write(self, payload):
         try:
             self.sender.stdin.write((json.dumps(payload, allow_nan=False) + "\n").encode())
             self.sender.stdin.flush()
         except OSError as exc:
+            self._software_fault = str(exc)
             self.status.update(n=self.number, role_phase="fault", reason=str(exc))
             raise
-        self.command = spec
 
     def _read(self, process):
         try:
@@ -151,17 +196,24 @@ class ManagedAdapter:
                         if "reason" not in msg:
                             self.status.pop("reason", None)
                         self.status.update(msg)
+                        if msg.get("software_fault"):
+                            self._software_fault = msg.get("reason", "managed sender fault")
+                        elif msg.get("role_phase") == "applied":
+                            self._software_fault = None
                         if msg.get("node_submissions"):
                             from .engine_adapter import _record_ddp_submissions
 
                             _record_ddp_submissions(msg)
                         self.changed.notify_all()
         finally:
+            if hasattr(process.stdout, "close"):
+                process.stdout.close()
             with self.changed:
                 if process is self.sender and self.status.get("role_phase") not in (
                     "idle",
                     "fault",
                 ):
+                    self._software_fault = "lighting sender closed"
                     self.status.update(
                         n=self.number, role_phase="fault",
                         effective_role="none",

@@ -246,6 +246,36 @@ def test_stale_candidate_is_retried_while_committed_role_keeps_sending(monkeypat
 
 
 @pytest.mark.parametrize("failed", [1, 2, 3])
+def test_unreachable_ddp_node_does_not_block_other_nodes_or_later_frames(failed):
+    import errno
+    from light_engine.mapping.physical import DigitalNodeFrame, PhysicalFrame
+    from light_engine.outputs.ddp_output import DdpOutput
+
+    class Socket:
+        def sendto(self, packet, address):
+            if address[0] == f"node-{failed}":
+                raise OSError(errno.EHOSTUNREACH, "unreachable")
+            return len(packet)
+
+    output = DdpOutput(mode="production", socket=Socket())
+    output.open()
+    nodes = [
+        DigitalNodeFrame(i, f"node-{i}", 4048, pixels=[(1.0, 0.0, 0.0)])
+        for i in (1, 2, 3)
+    ]
+    try:
+        for sequence in (10, 11):
+            output.send_frame(PhysicalFrame(sequence, 1.0, digital_frames=nodes))
+            assert output.health().healthy
+            assert {
+                i: (r["sequence"], r["submitted"])
+                for i, r in output.last_node_submission.items()
+            } == {i: (sequence, i != failed) for i in (1, 2, 3)}
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize("failed", [1, 2, 3])
 def test_partial_send_stops_normal_frame_and_attempts_every_safe_node(failed):
     from light_engine.mapping.physical import DigitalNodeFrame, PhysicalFrame
     from light_engine.outputs.ddp_output import DdpOutput

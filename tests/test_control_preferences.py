@@ -121,3 +121,19 @@ def test_restore_corrupt_manual_target_does_not_attempt_manual_output(tmp_path):
     assert prefs.data["muted"] is True
     assert prefs.recovery_error
     assert not prefs.saved
+
+
+def test_corrupt_mute_requires_explicit_confirmation_even_after_an_unrelated_save(tmp_path):
+    (tmp_path / "preferences.json").write_text('{"muted":', encoding="utf-8")
+    prefs = ControlPreferences(tmp_path)
+    prefs.set_mode("mic")
+
+    restored = ControlPreferences(tmp_path)
+    assert restored.data["muted"] is True
+    assert restored.audio_recovery_required is True
+
+    restored.save(muted=False)
+    recovered = ControlPreferences(tmp_path)
+    assert recovered.data["muted"] is False
+    assert recovered.data["mode"] == "mic"
+    assert recovered.audio_recovery_required is False

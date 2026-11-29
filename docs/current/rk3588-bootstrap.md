@@ -1,6 +1,6 @@
 # RK3588 一键部署
 
-适用目标为 NanoPC-T6 / RK3588、Ubuntu 22.04、aarch64、用户 `pi`、GNOME Wayland，仓库位于 `/home/pi/LIGHT-BELT`。
+适用目标为 NanoPC-T6 / RK3588、Ubuntu 22.04、aarch64、用户 `pi`，仓库位于 `/home/pi/LIGHT-BELT`。可通过 SSH 在裸板执行安装。显示器、音响、WLED 控制盒、手机和 GNOME 登录可在软件部署完成后逐一接入。
 
 ## 目标
 
@@ -13,14 +13,14 @@
 - mDNS 动态生成 `config/runtime/wled-ddp-mdns.yaml`
 - 安装 Host 用户服务和 user linger，GNOME 登录时自动导入实际 Wayland 会话
 - 保留 BlueZ A2DP 发现、原生 PulseAudio、声卡和 RT5616 默认输出；Host 管理配对及可听路由
-- mpv 使用原生 Wayland/EGL，在图形会话建立后立即创建全屏黑窗口
-- 自动验收 8443、Host API、mpv socket、runtime、监管域等
+- `pi` 的 GNOME Wayland 会话具备实际连接且已配置的输出后，Host 启动 mpv 全屏待机窗口
+- 自动验收 Host API、当前发布身份、协议设施、资源所有权和系统服务
 
 ## 前置条件
 
 1. 厂家镜像应优先固化正确 RK3588 BSP、Wi-Fi/Bluetooth 驱动、SSH、Avahi、`iw` 和销售地区 regulatory domain。
 2. 统一版本源码位于 `/home/pi/LIGHT-BELT`。
-3. 已安装 GNOME Wayland。图形登录策略保持现有配置，黑幕在 `pi` 图形会话建立后显示。
+3. 软件包源与 Python 下载源可访问，`pi` 可使用 sudo。正式显示使用 GNOME Wayland，图形登录沿用设备现有策略。
 4. 不要用 `sudo` 启动整个 bootstrap；脚本会在必要步骤自行请求 sudo。
 
 ## 使用
@@ -100,7 +100,7 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 )
 ```
 
-已运行统一版本的系统，确认工作树干净及 upstream 后使用事务更新器：
+已运行包含 `software_health_version=1` 的 Host，确认工作树干净及 upstream 后使用事务更新器：
 
 ```bash
 (
@@ -130,7 +130,7 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 
 更新器默认使用当前分支配置的 upstream。显式指定时，命令会核对 `light-belt-release/1126` 的仓库 URL 和批准提交。三条路径保留设备数据、证书及有效本地配置。
 
-**从 `b91d460` 更新。** 该版本在 RT5616 端口未插线时可能无法通过更新器对旧实例的 `ready` 检查。可先插线，确认 `/api/v1/status` 的 `ready=true` 后执行常规更新。现场无法插线时，走上述 Git 获取与 bootstrap 路径，并记录旧提交供失败回滚。
+**首次迁移软件健康合同。** `/api/v1/status` 缺少 `software_health_version=1` 的设备，按上面的 Git 获取与新版 bootstrap 路径迁移，并传入旧提交供失败回滚。
 
 成功结尾：
 
@@ -157,32 +157,38 @@ APT/dpkg 事务运行时会拒绝部署，不杀进程。正常的 `unattended-u
 
 ### Host 与图形会话
 
-当前 Host 为 `systemd/user/light-belt-host.service`。user linger 让 API 随开机启动，GNOME autostart 的 `start-host-session.sh` 在登录时导入真实的 `WAYLAND_DISPLAY` 并重启 Host。不会固定 `wayland-0`、`DISPLAY=:0`、UID 1000 或 Xauthority。mpv IPC 位于 `/run/user/<pi-uid>/light-belt/mpv.sock`，由用户服务的 `RuntimeDirectory` 管理。
+当前 Host 为 `systemd/user/light-belt-host.service`，user linger 让 API 随开机启动。GNOME autostart 导入真实会话环境，运行中的 Host 读取会话变化并管理自己的 mpv。mpv IPC 位于 `/run/user/<pi-uid>/light-belt/mpv.sock`，由用户服务的 `RuntimeDirectory` 管理。
 
-旧系统 Host/default-sink 服务会停用，Host 和 RT5616 默认音频在用户作用域运行。安装前从 pi 会话确认原生 PulseAudio 和实际 RT5616 sink；遇到 PipeWire-Pulse、无法识别的服务器或缺少 RT5616 sink 时，预检失败且不改动设备。
+旧系统 Host 和独立的 default-sink 服务会停用。安装器识别已运行的音频栈，保留配置未知或不受支持的系统并报告原因。软件包安装后建立 `pi` 的原生 PulseAudio 设施。RT5616 输出选择和读回由 Host 在运行中协调。
 
-没有图形会话时，API 可以启动，黑幕等待 GNOME 登录。存在图形会话时，验收还要求 mpv IPC 应答、`vo-configured=true`、`fullscreen=true` 和 Wayland context。显示器上的黑幕、GPU 驱动与重启生命周期仍需实机验收，不能由 API ready 代替。
+生产用户服务启用 `LIGHT_BELT_MANAGED_PULSE_AUDIO=1`。在 `~/.config/light-belt/host.env` 中用 `LIGHT_BELT_AUDIO_SINK` 指定现场 sink 名称。未指定时使用 RT5616 自动选择。蓝牙 loopback 与本地 mpv 使用同一枚举结果。mpv 在目标暂不可用时以空输出维持播放，Host 在看到目标和实际流后应用用户音量和静音。默认设备变化后的迁移由 Host 读回并纠正。
+
+PulseAudio 可能恢复程序历史 mute、volume 或设备。对标识为 `LIGHT-BELT-LocalMedia` 且属于 Host mpv PID 的输入，Host 明确请求 sink 并对该流校准 PA 增益和 mute。用户节目音量由 mpv 软件音量应用。保留其它应用的流状态和整份 PulseAudio 数据库。全局 sink 静音或零音量通过状态报告，由现场操作员按实际系统音量设置处理。
+
+从 `1108`、`1121-video-shock` 等旧版首次迁移时使用本发布的 bootstrap，记录旧发布提交与部署备份。迁移后核对运行 Host 提交、已加载的 user unit、有效 `module-bluetooth-policy` 参数和实际 loopback 清单。发现来源未知的旧 loopback 或 unit 时，按实际所有者检查并停用对应入口，再运行同一 bootstrap 和 verifier。部署失败使用 bootstrap 留下的原 unit、PulseAudio 配置和恢复文件恢复原发布。
+
+默认部署检查核对 systemd 已加载的 Host user unit、运行提交与 `ready`。现场执行 `verify-install.sh --require-wayland` 时，另外核对会话、compositor 实际输出、物理连接、唯一的 mpv 进程及其 IPC 视频属性。播放有声节目时可运行 `verify-install.sh --require-program-audio` 核验数字路由。实际扬声器和黑幕通过 H1、H3 现场验收。
 
 ### 不固化 runtime IP
 
-`config/runtime/wled-ddp-mdns.yaml` 每次由 `scripts/runtime/resolve_nodes.py` 根据现场 mDNS 生成。未解析节点会被 disabled，而不是把旧 IP 带到新设备。
+`config/runtime/wled-ddp-mdns.yaml` 由 `scripts/runtime/resolve_nodes.py` 根据现场 mDNS 生成。Host 在整个运行期间更新地址，单一 managed 发送者在帧边界采用新目的地。未解析或尚未确认的目的地暂停输出，九条逻辑灯带继续供节目和手动控制使用。
 
 ### 不自动开启后台 Git 更新
 
-bootstrap 会安装并启用 Host、BlueZ、RT5616 默认输出等必要服务，并停用已识别的旧公共配对/自动 Agent 和音频优先级服务。
+bootstrap 安装 Host、BlueZ 和原生 PulseAudio，并停用已识别的旧公共配对、自动 Agent、音频优先级和独立默认 sink 服务。
 
 以下默认不 enable：
 
 - `lb-update.timer`
 - `lb-backup-data.timer` 和 `hdmi-setup.service` 保持原策略，不随部署开启
 
-`lb-update.timer` 即使曾被开启也会在默认部署中停止并禁用。手动 LIGHT-BELT 更新器控制当前用户 Host，并在图形会话存在时核对实际 mpv 输出就绪状态。
+`lb-update.timer` 即使曾被开启也会在默认部署中停止并禁用。手动更新器沿用 bootstrap 的 Host 软件健康合同。软件验收失败触发回滚。
 
 ### Bluetooth 与音频路由
 
 BlueZ 保留发现、配对记录和 A2DP 能力。Host 是设备配对确认、获选手机及可听路由的唯一策略所有者；部署停用可识别的旧公共模式、自动 Agent 和独立音频优先级服务。PulseAudio A2DP 自动 loopback 必须关闭，实际参数由部署预检和安装后读回确认。部署不按单一延迟值猜测路由所有权，也不会卸载未知 module-loopback。
 
-pi 用户会话的原生 PulseAudio 和 RT5616 sink 是安装前置条件。PipeWire-Pulse、无法识别的服务端或 sink 缺失时预检失败。真实手机配对、播放路由、音视频体验和重启行为仍需设备验收。
+`pactl` 和原生 PulseAudio 可由安装器安装。安装验收核对 PulseAudio 设施、A2DP 策略及路由所有权。声卡、sink、端口、控制器和手机的等待或故障状态由 `/api/v1/audio` 和 `/control/state` 报告。
 
 ### 验证状态
 
@@ -215,7 +221,7 @@ bootstrap 在修改 Python 环境前停止运行中的 Host，并记录将要变
 
 完整现场检查见 [H1–H6 验收命令](rk3588-unified-acceptance.md)和[无 APP 蓝牙联调](../reference/host-control-api.md)。
 
-**首次部署。** 在 `pi` 的 GNOME Wayland 会话内运行默认部署。RT5616 服务从 PulseAudio 查询本机声卡、profile 和 sink。已有可用输出时沿用当前 profile。仅有输入时选择同一卡的可用输出 profile，优先保留输入能力。服务等待输出出现后设置默认 sink。手机可听路由由 Host 建立；PulseAudio policy 保留 A2DP source，但关闭自动 loopback。
+**首次部署。** 以 `pi` 通过 SSH 在未连接外设的设备上执行 `bash scripts/bootstrap-rk3588.sh`，保存输出并运行默认 `verify-install.sh`。确认 Host 软件就绪后再接入设备，按 H1–H6 验收。
 
 若服务报错，先用这些只读命令区分 ALSA 未枚举、PulseAudio 未发布输出 profile，以及输出 profile 已启用但 sink 未出现。只有输入能力的声卡无法靠设置默认 sink 变成可播放设备，需根据 ALSA 清单核对 BSP、声卡驱动和 UCM 配置。
 
@@ -225,10 +231,10 @@ command -v aplay >/dev/null && aplay -l
 pactl --format=json list cards
 pactl --format=json list sinks
 pactl get-default-sink
-journalctl --user -u light-belt-audio-default-sink.service -b --no-pager -n 100
+journalctl --user -u light-belt-host.service -b --no-pager -n 100
 ```
 
-首次部署后运行软件检查。`--require-wayland` 要求图形会话就绪，默认安装检查允许等待图形登录。RT5616 已发布输出 sink 且活动端口明确报告 `not available` 时，部署登记 RT5616 为首选输出并将播放标记为 **NOT HARDWARE VERIFIED**。插线后由 PulseAudio 重新评估默认输出。声卡缺失、驱动通信异常或无法创建 sink 仍使部署失败。
+接屏、登录并等待 Host 建立 mpv 后，执行独立图形验收。音频实测时查看 RT5616 sink、活动端口、可听路由及实际出声。
 
 ```bash
 cd /home/pi/LIGHT-BELT
@@ -243,16 +249,16 @@ bash scripts/deploy/rk3588/setup-update-policy.sh --check
 systemctl list-timers --all apt-daily.timer apt-daily-upgrade.timer lb-update.timer
 apt-cache policy libc6
 loginctl show-user pi -p Linger
-systemctl --user is-enabled light-belt-host.service light-belt-audio-default-sink.service
-systemctl --user is-active light-belt-host.service light-belt-audio-default-sink.service
+systemctl --user is-enabled light-belt-host.service
+systemctl --user is-active light-belt-host.service
 curl --fail http://127.0.0.1:8443/api/v1/status
 ./.venv/bin/python -m host_services.runtime_health --mpv-socket "/run/user/$(id -u)/light-belt/mpv.sock"
 bluetoothctl show
 pactl info
 pactl get-default-sink
 pactl list short modules
-bash scripts/deploy/rk3588/set-default-audio-sink.sh --check
-journalctl --user -u light-belt-host -u light-belt-audio-default-sink -b --no-pager -n 100
+curl --fail http://127.0.0.1:8443/control/state
+journalctl --user -u light-belt-host.service -b --no-pager -n 100
 ```
 
 目视确认登录后是全屏黑幕。接好音频线，通过 Host 正式业务接口配对手机并授予播放权；核对 PulseAudio 当前 A2DP route 实际落在 RT5616，并听测播放。再启动本地媒体，确认 Host 只管理获选手机的可听路由。
@@ -265,7 +271,7 @@ pactl list short sinks
 pactl list short modules
 ```
 
-**重复部署。** 记录凭据文件摘要、更新策略和当前桌面设置，重复执行默认部署后核对记录。音频 oneshot 每次部署会重新执行，已正确的 profile 不会被重复切换。
+**重复部署。** 记录凭据文件摘要、更新策略和当前桌面设置，重复执行默认部署后核对记录。检查 Host 仅有一份音路策略，已正确的 profile 保持有效。
 
 可在重复部署前后各运行 `gsettings get org.gnome.desktop.session idle-delay`、
 `gsettings get org.gnome.desktop.screensaver lock-enabled` 和

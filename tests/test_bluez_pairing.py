@@ -6,6 +6,7 @@ import pytest
 
 from host_services.bluetooth import (
     AudioSystem,
+    AudioPolicyConflict,
     BackendUnavailable,
     DisabledBackend,
     create_backend,
@@ -56,6 +57,97 @@ class Backend:
     async def set_speaker_route(self, device_id):
         self.calls.append(("route", device_id))
         return device_id
+
+
+def test_audio_startup_fault_is_reported_without_escaping_and_closes_partial_backend():
+    class BrokenBackend(Backend):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+
+        async def start(self, callbacks):
+            raise AudioPolicyConflict("BlueZ policy conflict")
+
+        async def close(self):
+            self.closed = True
+
+    async def run():
+        backend = BrokenBackend()
+        system = AudioSystem(backend, gate_mpv=_gate)
+        await system.start()
+        assert system.software_status() == {
+            "ready": False,
+            "state": "fault",
+            "reason": "BlueZ policy conflict",
+        }
+        assert backend.closed
+        await system.close()
+
+    asyncio.run(run())
+
+
+def test_audio_software_status_is_ready_when_backend_starts_without_devices():
+    async def run():
+        backend = Backend()
+        backend.devices = []
+        system = AudioSystem(backend, gate_mpv=_gate)
+        assert system.software_status()["state"] == "initializing"
+        await system.start()
+        assert system.software_status() == {
+            "ready": True,
+            "state": "ready",
+            "reason": None,
+        }
+        await system.close()
+
+    asyncio.run(run())
+
+
+def test_shutdown_releases_backend_when_pulseaudio_route_is_lost():
+    class LostRouteBackend(Backend):
+        async def close_speaker_route(self):
+            raise BackendUnavailable("PulseAudio disconnected")
+
+        async def close(self):
+            self.calls.append(("closed",))
+
+    async def run():
+        backend = LostRouteBackend()
+        system = AudioSystem(backend, gate_mpv=_gate)
+        system._route = {"device": "a"}
+        await system.close()
+        assert ("closed",) in backend.calls
+        assert system._route is None
+
+    asyncio.run(run())
+
+
+def test_audio_start_retries_transient_backend_failure_until_recovered():
+    class FlakyBackend(Backend):
+        def __init__(self):
+            super().__init__()
+            self.attempts = 0
+
+        async def start(self, callbacks):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise BackendUnavailable("BlueZ daemon unavailable")
+            self.callbacks = callbacks
+
+    async def run():
+        backend = FlakyBackend()
+        system = AudioSystem(backend, gate_mpv=_gate)
+        await system.start()
+        assert system.software_status()["state"] == "initializing"
+        for _ in range(20):
+            if system.software_status()["ready"]:
+                break
+            await asyncio.sleep(0.05)
+        assert backend.attempts >= 2
+        assert system.software_status()["state"] == "ready"
+        await system.close()
+
+    asyncio.run(run())
 
 
 def test_pair_reservations_enforce_two_connected_plus_one_pending_limit():
@@ -146,7 +238,7 @@ def test_unknown_route_owner_keeps_gate_closed_until_route_is_verified_or_remove
     asyncio.run(run())
 
 
-def test_pa_route_loss_holds_gate_and_recreates_route_after_pa_recovers():
+def test_pa_route_loss_keeps_gate_until_proof_and_recreates_route_after_pa_recovers():
     async def run():
         route = {"device": "a", "module_id": "42", "verified": True}
         facts = {
@@ -163,6 +255,10 @@ def test_pa_route_loss_holds_gate_and_recreates_route_after_pa_recovers():
         class RestartingAudioBackend(Backend):
             async def snapshot(self):
                 return {**facts, "devices": facts["devices"]}
+
+            async def assert_no_phone_route(self):
+                if facts.get("route_error") or facts["speaker_route"] is not None:
+                    raise BackendUnavailable("PulseAudio route status is not clear")
 
             async def set_speaker_route(self, device_id):
                 self.calls.append(("open", device_id))
@@ -191,7 +287,7 @@ def test_pa_route_loss_holds_gate_and_recreates_route_after_pa_recovers():
         facts["devices"] = [{**facts["devices"][0], "source_available": False}]
         await system._on_backend_event()
         assert system.snapshot()["speaker"]["status"] == "waiting"
-        assert gates[-1] is True
+        assert gates[-1] is False
 
         facts["devices"] = [{**facts["devices"][0], "source_available": True}]
         await system._on_backend_event()

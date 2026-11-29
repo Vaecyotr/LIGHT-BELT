@@ -27,6 +27,7 @@ class ControlPreferences:
         self._unsaved = False
         self.recovery_error = None
         self.persistence_error = None
+        self.audio_recovery_required = False
         self.data = {
             "mode": "auto",
             "intent": "follow",
@@ -46,8 +47,10 @@ class ControlPreferences:
         except (OSError, ValueError) as exc:
             self.recovery_error = f"无法读取控制设置: {exc}"
             self.data.update(intent="off", muted=True)
+            self.audio_recovery_required = True
             self._unsaved = True
         else:
+            self.audio_recovery_required = stored.get("audio_recovery_required") is True
             self._restore_valid_fields(stored)
 
     @property
@@ -65,6 +68,7 @@ class ControlPreferences:
                     self.data[key] = "off"
                 elif key == "muted":
                     self.data[key] = True
+                    self.audio_recovery_required = True
         if self.data["intent"] == "manual" and not self.data["targets"]:
             self.data["intent"] = "off"
             if "targets" not in invalid:
@@ -130,17 +134,20 @@ class ControlPreferences:
             data.update({key: self._normalize_field(key, value) for key, value in changes.items()})
             if data["intent"] == "manual" and not data["targets"]:
                 raise ValueError("Manual lighting requires at least one target")
-            if data == self.data and not self._unsaved:
+            audio_recovery = self.audio_recovery_required and "muted" not in changes
+            if data == self.data and not self._unsaved and audio_recovery == self.audio_recovery_required:
                 return
             if self.path is None:
                 self.data = data
+                self.audio_recovery_required = audio_recovery
                 return
             temporary = None
             try:
                 self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 fd, temporary = tempfile.mkstemp(dir=self.path.parent)
                 with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    json.dump(data, stream, allow_nan=False)
+                    stored = dict(data, audio_recovery_required=True) if audio_recovery else data
+                    json.dump(stored, stream, allow_nan=False)
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, self.path)
@@ -152,6 +159,7 @@ class ControlPreferences:
                 if temporary is not None:
                     Path(temporary).unlink(missing_ok=True)
             self.data = data
+            self.audio_recovery_required = audio_recovery
             self._unsaved = False
             self.persistence_error = None
             self.recovery_error = None

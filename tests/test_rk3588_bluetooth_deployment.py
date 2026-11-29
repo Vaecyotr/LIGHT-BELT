@@ -50,11 +50,6 @@ def test_legacy_public_agent_and_priority_units_are_retired():
     assert not (SYSTEMD / "user" / "light-belt-bluetooth-priority.service").exists()
 
 
-def test_verifier_requires_legacy_audio_priority_service_to_be_disabled():
-    verifier = read(DEPLOY / "verify-install.sh")
-    assert "legacy Bluetooth priority service must be disabled" in verifier
-
-
 def test_all_bluetooth_execstart_paths_use_current_layout():
     for path in SYSTEMD.rglob("*.service"):
         text = read(path)

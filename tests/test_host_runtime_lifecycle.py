@@ -56,6 +56,9 @@ def test_probe_publishes_complete_batch_and_closes_responses(monkeypatch):
     closed = []
 
     class Response:
+        def read(self):
+            return b'{"ver":"0.15.0"}'
+
         def close(self):
             closed.append(True)
 
@@ -76,6 +79,9 @@ def test_probe_does_not_overwrite_a_replaced_profile(monkeypatch):
     monkeypatch.setattr(engine_adapter, "_devices", [old])
 
     class Response:
+        def read(self):
+            return b'{"ver":"0.15.0"}'
+
         def close(self):
             pass
 
@@ -314,6 +320,9 @@ def test_runtime_startup_ignores_retired_enrollment_database(tmp_path, monkeypat
         def snapshot(self):
             return {"bluetooth": {"available": True, "powered": True}, "audio_output_available": True}
 
+        def software_status(self):
+            return {"ready": True}
+
     monkeypatch.setattr("host_services.bluetooth.create_backend", lambda **_kwargs: Backend())
     monkeypatch.setattr("host_services.bluetooth.AudioSystem", AudioSystem)
 
@@ -331,7 +340,7 @@ def test_runtime_startup_ignores_retired_enrollment_database(tmp_path, monkeypat
     asyncio.run(run())
 
 
-def test_rt5616_port_wait_keeps_rest_ready_and_reports_no_output(tmp_path, monkeypatch):
+def test_device_wait_keeps_rest_ready_and_software_conflict_does_not(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
 
@@ -343,6 +352,7 @@ def test_rt5616_port_wait_keeps_rest_ready_and_reports_no_output(tmp_path, monke
         "bluetooth": {"available": True, "powered": True}, "speaker": {"status": "waiting"},
         "audio_output_available": False, "audio_output": observed_port,
     }
+    software = {"ready": True, "state": "ready", "reason": None}
 
     class AudioSystem:
         def __init__(self, *_args, **_kwargs):
@@ -356,6 +366,9 @@ def test_rt5616_port_wait_keeps_rest_ready_and_reports_no_output(tmp_path, monke
 
         def snapshot(self):
             return facts
+
+        def software_status(self):
+            return software
 
     monkeypatch.setenv("LIGHT_BELT_CONTROL_DIR", str(tmp_path))
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
@@ -375,24 +388,31 @@ def test_rt5616_port_wait_keeps_rest_ready_and_reports_no_output(tmp_path, monke
 
         facts["audio_output"] = {**observed_port, "state": "unknown"}
         client.portal.call(host._update_readiness)
-        assert_status(False, False)
+        assert_status(True, False)
 
         facts["audio_output"] = {"available": False, "reason": "missing sink"}
+        facts["bluetooth"].update(available=False, powered=False)
+        client.portal.call(host._update_readiness)
+        assert_status(True, False)
+
+        software.update(ready=False, state="fault", reason="owner mismatch")
         client.portal.call(host._update_readiness)
         assert_status(False, False)
 
-        facts["audio_output"] = observed_port
-        facts["bluetooth"]["route_error"] = "owner mismatch"
-        client.portal.call(host._update_readiness)
-        assert_status(False, False)
-
-        del facts["bluetooth"]["route_error"]
+        software.update(ready=True, state="ready", reason=None)
         facts["speaker"]["status"] = "fault"
         client.portal.call(host._update_readiness)
-        assert_status(False, False)
+        assert_status(True, False)
 
         facts["speaker"]["status"] = "routed"
         facts["audio_output"] = {**observed_port, "available": True, "port_availability": "yes"}
         facts["audio_output_available"] = True
         client.portal.call(host._update_readiness)
         assert_status(True, True)
+
+        monkeypatch.setattr(engine_adapter, "_deferred_re_resolve_thread", threading.Thread())
+        client.portal.call(host._update_readiness)
+        assert_status(False, True)
+        health = client.get("/api/v1/status").json()["data"]["software_health"]
+        assert "wled_discovery" in health["stopped_tasks"]
+        monkeypatch.setattr(engine_adapter, "_deferred_re_resolve_thread", None)

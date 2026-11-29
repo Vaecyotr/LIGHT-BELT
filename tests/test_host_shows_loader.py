@@ -313,3 +313,27 @@ def test_product_catalog_excludes_retired_demo_and_rejects_it_before_playback(tm
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
     assert engine_adapter._state == before
+
+
+def test_multiple_external_tracks_prefer_unique_video_basename(tmp_path):
+    show_dir = tmp_path / "show"
+    show_dir.mkdir()
+    for name in ("video.mp4", "alternate.flac", "video.wav"):
+        (show_dir / name).touch()
+
+    show, = load_shows(tmp_path, tmp_path / "absent.json")
+
+    assert show["audio_path"] == str(show_dir / "video.wav")
+
+
+def test_ambiguous_external_tracks_leave_embedded_audio_available(tmp_path):
+    show_dir = tmp_path / "show"
+    show_dir.mkdir()
+    for name in ("video.mp4", "first.flac", "second.wav"):
+        (show_dir / name).touch()
+
+    show, = load_shows(tmp_path, tmp_path / "absent.json")
+
+    assert show["media_path"] == str(show_dir / "video.mp4")
+    assert show["audio_path"] is None
+    assert "ambiguous" in show["audio_selection_error"]

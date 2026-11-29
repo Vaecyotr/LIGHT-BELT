@@ -176,8 +176,7 @@ def test_refresh_resolves_before_reloading_runtime_devices(monkeypatch) -> None:
     assert engine_adapter._valid_target_ids == frozenset({"strip_11"})
 
 
-def test_playback_refreshes_profile_before_starting_real_adapter(monkeypatch) -> None:
-    """The playback adapter call (and its engine spawn) follows a profile refresh."""
+def test_playback_starts_without_waiting_for_discovery(monkeypatch) -> None:
     events: list[tuple[str, str]] = []
     adapter = SimpleNamespace(
         on_playback_stop=lambda: events.append(("adapter", "stop")),
@@ -201,7 +200,7 @@ def test_playback_refreshes_profile_before_starting_real_adapter(monkeypatch) ->
 
     assert error is None
     assert data is not None
-    assert events.index(("refresh", "playback session resolve")) < events.index(("adapter", "playback_start"))
+    assert events == [("adapter", "stop"), ("adapter", "playback_start")]
 
 
 def test_manual_command_uses_profile_and_updates_the_managed_sender(monkeypatch) -> None:
@@ -225,8 +224,7 @@ def test_manual_command_uses_profile_and_updates_the_managed_sender(monkeypatch)
     assert commands[-1]["targets"][0]["color"] == [0.8] * 3
 
 
-def test_playback_reset_refreshes_profile_before_resuming_real_adapter(monkeypatch) -> None:
-    """Resuming YAML playback restarts only after the next-session profile refresh."""
+def test_playback_reset_resumes_without_waiting_for_discovery(monkeypatch) -> None:
     events: list[tuple[str, str]] = []
     adapter = SimpleNamespace(
         resume_aux=lambda show: events.append(("adapter", "resume_yaml")) or True,
@@ -244,11 +242,10 @@ def test_playback_reset_refreshes_profile_before_resuming_real_adapter(monkeypat
 
     assert error is None
     assert data is not None
-    assert events.index(("refresh", "playback resume resolve")) < events.index(("adapter", "resume_yaml"))
+    assert events == [("adapter", "resume_yaml")]
 
 
-def test_deferred_refresh_never_restarts_active_adapter(monkeypatch) -> None:
-    """Deferred discovery updates only the next profile; it never hot-restarts output."""
+def test_long_running_discovery_updates_devices_without_restarting_playback(monkeypatch) -> None:
     events: list[str] = []
     adapter = SimpleNamespace(
         on_playback_start=lambda *_args: events.append("playback_start"),
@@ -258,18 +255,25 @@ def test_deferred_refresh_never_restarts_active_adapter(monkeypatch) -> None:
     )
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "_real_adapter", adapter)
-    monkeypatch.setattr(engine_adapter, "_watchdog_stop", SimpleNamespace(wait=lambda _seconds: False))
+    waits = []
+    monkeypatch.setattr(engine_adapter, "_watchdog_stop", SimpleNamespace(
+        wait=lambda seconds: waits.append(seconds) or len(waits) == 11,
+    ))
     monkeypatch.setattr(engine_adapter, "_run_resolve_nodes", lambda: None)
     previous = [{"device_id": "node_1", "host": "wled-strip-11.local"}]
     resolved = [{"device_id": "node_1", "host": "192.0.2.11"}]
+    reassigned = [{"device_id": "node_1", "host": "192.0.2.99"}]
     monkeypatch.setattr(engine_adapter, "_devices", previous)
     monkeypatch.setattr(engine_adapter, "_valid_target_ids", {"strip_11"})
     monkeypatch.setattr(engine_adapter, "_capability_targets", [])
-    monkeypatch.setattr(engine_adapter, "_load_layout_vocab",
-                        lambda: ({"strip_11"}, [{"target_id": "strip_11"}], resolved))
+    monkeypatch.setattr(engine_adapter, "_load_layout_vocab", lambda: (
+        {"strip_11"}, [{"target_id": "strip_11"}],
+        resolved if len(waits) <= 9 else reassigned,
+    ))
 
     engine_adapter._deferred_re_resolve()
 
-    assert engine_adapter._devices == resolved
+    assert engine_adapter._devices == reassigned
+    assert len(waits) == 11
     assert engine_adapter._valid_target_ids == {"strip_11"}
     assert events == []  # Discovery must not invoke any active playback operation.

@@ -11,11 +11,11 @@ PY="$LB_REPO/.venv/bin/python"
 [[ -f "$LB_REPO/scripts/runtime/resolve_nodes.py" ]] || die "缺少 scripts/runtime/resolve_nodes.py"
 [[ -f "$LB_REPO/config/profiles/rk3588-host-service.yaml" ]] || die "缺少 rk3588-host-service.yaml"
 
-log "通过 Avahi/mDNS 生成现场 runtime profile"
+log "初始化灯带拓扑供 Host 使用"
 cd "$LB_REPO"
-"$PY" scripts/runtime/resolve_nodes.py
+"$PY" scripts/runtime/resolve_nodes.py --no-discovery
 
 RUNTIME="$LB_REPO/config/runtime/wled-ddp-mdns.yaml"
 [[ -f "$RUNTIME" ]] || die "runtime profile 未生成: $RUNTIME"
 
-ok "runtime profile 已生成（未解析节点会被明确 disabled，不固化 IP）"
+ok "runtime profile 已生成，Host 将持续发现物理输出"

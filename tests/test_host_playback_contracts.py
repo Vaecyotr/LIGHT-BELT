@@ -149,6 +149,7 @@ def test_new_mpv_replays_desired_audio(monkeypatch):
     monkeypatch.setattr(host.socket, 'AF_UNIX', 123, raising=False)
     monkeypatch.setattr(host.socket, 'socket', lambda *_: probe)
     client = MagicMock()
+    client._send.return_value = {"error": "success", "data": True}
     monkeypatch.setattr(host, 'MpvClient', lambda _: client)
     assert host._ensure_mpv() is client
     client.set_volume.assert_called_once_with(0.17)
@@ -453,3 +454,50 @@ def test_scene_audio_failure_does_not_report_scene_applied(monkeypatch):
     data, error = host.scene_apply('scene', None)
     assert data is None and error == 'MPV_UNAVAILABLE'
     assert host._state['scene_id'] != 'scene'
+
+
+def test_invalid_external_audio_does_not_block_valid_video(monkeypatch, tmp_path):
+    from host_services import shows_loader
+    video = tmp_path / "valid.mp4"
+    video.touch()
+    monkeypatch.setattr(shows_loader, "_probe_duration_ms", lambda path: 1000 if path == str(video) else 0)
+    show = {"media_path": str(video), "audio_path": str(tmp_path / "missing.flac")}
+
+    assert host._validate_playback_content(show) is None
+    assert show["audio_path"] is None
+    assert "missing.flac" in show["audio_selection_error"]
+
+
+def test_mpv_restores_embedded_track_when_external_selection_is_not_confirmed(monkeypatch):
+    client = host.MpvClient("unused")
+    commands = []
+
+    def ipc(command):
+        commands.append(command)
+        if command == ["get_property", "current-tracks/audio/id"]:
+            return {"error": "success", "data": 2}
+        if command == ["get_property", "current-tracks/audio/external-filename"]:
+            return {"error": "success", "data": "other.flac"}
+        return {"error": "success"}
+
+    monkeypatch.setattr(client, "_send", ipc)
+    error = client.select_external_audio("intended.flac")
+    assert "intended.flac" in error
+    assert ["set_property", "aid", 2] in commands
+
+
+def test_mpv_load_resets_a_previous_programs_disabled_audio_selection(monkeypatch):
+    client = host.MpvClient("unused")
+    selected = {"aid": "no"}
+
+    def ipc(command):
+        if command[:2] == ["set_property", "aid"]:
+            selected["aid"] = command[2]
+        if command[0] == "loadfile":
+            selected["at_load"] = selected["aid"]
+        return {"error": "success"}
+
+    monkeypatch.setattr(client, "_send", ipc)
+    client.play_file("next-program.mp4")
+
+    assert selected["at_load"] == "auto"

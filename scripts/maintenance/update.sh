@@ -20,35 +20,12 @@ if [[ ! -f "$PA_CONFIG" ]]; then PA_CONFIG="${LIGHT_BELT_SYSTEM_PULSE_CONFIG:-/e
 if [[ -e "$PA_CONFIG" && ! -f "$PA_CONFIG" ]]; then printf 'PulseAudio config is not a regular file: %s\n' "$PA_CONFIG" >&2; exit 1; fi
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 fail() { log "ERROR: $*"; exit 1; }
-# Capture the parser before a Git transition can replace files on disk.
-HEALTH_CHECK_PY="$(cat <<'PY_HEALTH'
-import json
-import sys
-
-try:
-    payload = json.load(sys.stdin)
-    data = payload["data"]
-    healthy = (
-        payload.get("ok") is True
-        and data.get("service") == "light-belt-host"
-        and data.get("adapter") == "real"
-        and data.get("ready") is True
-        and data.get("source_clean") is True
-        and data.get("commit") == sys.argv[1]
-    )
-except (ValueError, TypeError, KeyError, AttributeError):
-    healthy = False
-sys.exit(0 if healthy else 1)
-PY_HEALTH
-)"
 health_ok() {
     local want="$1" i body
     for ((i=1; i<=HEALTH_RETRIES; i++)); do
         body="$(host_status_json "$HEALTH_URL" 2>/dev/null)" || body=""
-        if [[ -n "$body" ]] && "$REPO/.venv/bin/python" -c "$HEALTH_CHECK_PY" "$want" <<< "$body"; then
-            if ! wayland_session_active || "$REPO/.venv/bin/python" -c "$HEALTH_MPV_PY" "/run/user/$(id -u)/light-belt/mpv.sock" >> "$LOG" 2>&1; then
-                return 0
-            fi
+        if [[ -n "$body" ]] && "$REPO/.venv/bin/python" -c "$HEALTH_CHECK_PY" --host-status "$want" <<< "$body"; then
+            return 0
         fi
         sleep "$HEALTH_INTERVAL"
     done
@@ -111,7 +88,7 @@ apply_audio_policy() {
     bash "$REPO/scripts/deploy/rk3588/setup-pulseaudio-policy.sh"
 }
 start_runtime_services() {
-    user_systemctl restart light-belt-audio-default-sink.service && user_systemctl start "$SERVICE"
+    user_systemctl start "$SERVICE"
 }
 rollback() {
     log "Rolling back to $OLD_COMMIT"
@@ -167,15 +144,9 @@ main() {
     check_host_lock >> "$LOG" 2>&1 || fail "Current lock invalid; recovery not guaranteed"
     OLD_COMMIT="$(git rev-parse HEAD)" || fail "Cannot read HEAD"
     [[ "$OLD_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid HEAD"
-    HEALTH_MPV_PY="$("$REPO/.venv/bin/python" - <<'PY_MPV'
-import inspect
-from host_services.runtime_health import check_mpv
-print(inspect.getsource(check_mpv))
-print("import sys")
-print("sys.exit(0 if check_mpv(sys.argv[1])['mpv_ready'] else 1)")
-PY_MPV
-)" || fail "Cannot capture the player readiness contract"
-    health_ok "$OLD_COMMIT" || fail "Current Host lacks compatible running identity/readiness; install the health contract before automatic updates"
+    # Freeze the same validator used by bootstrap across the Git transition.
+    HEALTH_CHECK_PY="$(cat "$REPO/host_services/runtime_health.py")" || fail "Cannot read software health contract"
+    health_ok "$OLD_COMMIT" || fail "Current Host lacks compatible software health; migrate with the new bootstrap"
     local remote ref current_branch
     if [[ -n "$UPDATE_REF" ]]; then
         remote="${UPDATE_REF%%/*}"

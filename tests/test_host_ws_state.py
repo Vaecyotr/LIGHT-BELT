@@ -93,6 +93,9 @@ def test_progress_uses_observed_position_and_initializes_late_subscribers(state_
         def _send(self, command):
             return {"error": "success", "data": {
                 "idle-active": False,
+                "vo-configured": True,
+                "fullscreen": True,
+                "options/gpu-context": "wayland",
                 "track-list": [{"type": "video", "selected": True}],
                 "time-pos": self.position,
             }[command[1]]}

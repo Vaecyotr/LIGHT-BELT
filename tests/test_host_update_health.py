@@ -56,16 +56,16 @@ def test_status_identity_is_captured_from_a_clean_checkout(tmp_path):
     assert capture_identity(tmp_path)['source_clean'] is False
 
 
-def test_updater_parser_accepts_real_status_shape_and_rejects_unready_or_wrong_instance():
-    source = (ROOT / 'scripts/maintenance/update.sh').read_text(encoding='utf-8')
-    parser = source.split("<<'PY_HEALTH'\n", 1)[1].split('\nPY_HEALTH', 1)[0]
+def test_shared_health_accepts_real_status_shape_and_rejects_unready_or_wrong_instance():
+    validator = ROOT / "host_services/runtime_health.py"
     with TestClient(app) as client:
         payload = client.get('/api/v1/status').json()
     expected = payload['data']['commit']
     payload['data'].update(adapter='real', ready=True, source_clean=True)
 
     def check(value, want=expected):
-        return subprocess.run([sys.executable, '-c', parser, want], input=json.dumps(value),
+        return subprocess.run([sys.executable, str(validator), "--host-status", want],
+                              input=json.dumps(value),
                               text=True, capture_output=True).returncode
 
     assert check(payload) == 0
@@ -76,3 +76,53 @@ def test_updater_parser_accepts_real_status_shape_and_rejects_unready_or_wrong_i
         assert check(broken) != 0
     assert check({'commit': expected}) != 0
     assert check({'ok': False, 'data': payload['data']}) != 0
+
+
+def test_installer_health_accepts_headless_and_requires_versioned_running_contract():
+    from host_services import runtime_health
+
+    with TestClient(app) as client:
+        payload = client.get("/api/v1/status").json()
+    data = payload["data"]
+    data.update(adapter="real", ready=True, source_clean=True, display={
+        "graphical_session": True, "compositor_output": False,
+        "physical_connection": "disconnected", "mpv_ipc": False, "mpv_vo": False,
+    })
+    check = subprocess.run(
+        [sys.executable, str(Path(runtime_health.__file__)), "--host-status", data["commit"]],
+        input=json.dumps(payload), text=True, capture_output=True,
+    )
+    assert check.returncode == 0, check.stderr
+    assert "software_health_version" in data
+    data.pop("software_health_version")
+    rejected = subprocess.run(
+        check.args, input=json.dumps(payload), text=True, capture_output=True,
+    )
+    assert rejected.returncode == 1, rejected.stderr
+
+
+def test_program_audio_acceptance_rejects_wrong_sink_and_silent_stream():
+    from host_services.runtime_health import program_output_ready
+
+    output = {"available": True, "index": 7, "sink": "rt5616", "muted": False, "volume_positive": True}
+    stream = {"pid": 12, "sink_index": 7, "index": 31, "muted": False, "corked": False}
+    program = {
+        "pid": 12, "mpv_backend": "pulse", "mpv_audio_device": "pulse/rt5616",
+        "has_audio_track": True, "route_verified": True, "gate_requested": False,
+        "mpv_muted": False, "mpv_volume": 0.6, "pulse_muted": False, "pulse_volume": 100,
+        "pulse_stream": stream,
+    }
+    payload = {"ok": True, "data": {
+        "video": {"state": "playing", "volume": 0.6, "user_muted": False},
+        "speaker": {"kind": "program"}, "audio_output": output, "program_audio": program,
+    }}
+
+    assert program_output_ready(payload)
+    stream["sink_index"] = 8
+    assert not program_output_ready(payload)
+    stream.update(sink_index=7, muted=True)
+    assert not program_output_ready(payload)
+    stream["muted"] = False
+    output["volume_positive"] = False
+    assert not program_output_ready(payload)
+    assert not program_output_ready({"ok": True, "data": {"audio_output_available": True}})

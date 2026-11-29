@@ -6,11 +6,13 @@ source "$SCRIPT_DIR/lib/session.sh"
 source "$SCRIPT_DIR/lib/python-env.sh"
 kiosk=0
 require_wayland=0
+require_program_audio=0
 for argument in "$@"; do
     case "$argument" in
         --kiosk) kiosk=1 ;;
         --require-wayland) require_wayland=1 ;;
-        *) die "Usage: $0 [--kiosk] [--require-wayland]" ;;
+        --require-program-audio) require_program_audio=1 ;;
+        *) die "Usage: $0 [--kiosk] [--require-wayland] [--require-program-audio]" ;;
     esac
 done
 
@@ -31,28 +33,13 @@ printf '%s\n' '===== LIGHT-BELT RK3588 VERIFY ====='
 [[ "$(id -un)" == "$LB_USER" ]] && pass "user=$LB_USER" || fail "current user is $(id -un), expected $LB_USER"
 [[ -d "$LB_REPO" ]] && pass "repo=$LB_REPO" || fail "repo missing: $LB_REPO"
 
-for cmd in ssh avahi-resolve iw curl mpv git bluetoothctl pactl timeout; do
+for cmd in ssh avahi-resolve iw curl mpv git bluetoothctl pactl gdbus timeout; do
     check_cmd "$cmd"
 done
 
 systemctl is-enabled ssh >/dev/null 2>&1 && pass "ssh enabled" || fail "ssh not enabled"
 systemctl is-active ssh >/dev/null 2>&1 && pass "ssh active" || fail "ssh not active"
 systemctl is-active avahi-daemon >/dev/null 2>&1 && pass "avahi active" || fail "avahi not active"
-
-bluetooth_ready=0
-for ((attempt=0; attempt<10; attempt++)); do
-    controller="$(LC_ALL=C timeout 5 bluetoothctl show 2>/dev/null || true)"
-    if grep -q 'Powered: yes' <<<"$controller"; then
-        bluetooth_ready=1
-        break
-    fi
-    sleep 1
-done
-if (( bluetooth_ready )); then
-    pass "Bluetooth controller powered"
-else
-    fail "Bluetooth controller is not powered; inspect bluetooth.service"
-fi
 
 systemctl is-enabled bluetooth.service >/dev/null 2>&1 && pass "bluetooth enabled" || fail "bluetooth not enabled"
 systemctl is-active bluetooth.service >/dev/null 2>&1 && pass "bluetooth active" || fail "bluetooth not active"
@@ -63,21 +50,13 @@ for unit in bluetooth-auto-agent.service bluetooth-public-mode.service; do
         pass "$unit disabled"
     fi
 done
-user_systemctl is-enabled light-belt-audio-default-sink.service >/dev/null 2>&1 && pass "RT5616 default-sink service enabled" || fail "RT5616 default-sink service not enabled"
-user_systemctl is-active light-belt-audio-default-sink.service >/dev/null 2>&1 && pass "RT5616 default-sink service active" || fail "RT5616 default-sink service not active"
-
-if user_systemctl is-enabled light-belt-bluetooth-priority.service >/dev/null 2>&1 || user_systemctl is-active light-belt-bluetooth-priority.service >/dev/null 2>&1; then
-    fail "legacy Bluetooth priority service must be disabled; Host owns audio policy"
-else
-    pass "legacy Bluetooth priority service disabled"
-fi
-
-if user_systemctl is-enabled bluetooth-audio-loopback.service >/dev/null 2>&1 || \
-   user_systemctl is-active bluetooth-audio-loopback.service >/dev/null 2>&1; then
-    fail "obsolete Bluetooth loopback service must be disabled"
-else
-    pass "obsolete Bluetooth loopback service disabled"
-fi
+for unit in light-belt-audio-default-sink.service light-belt-bluetooth-priority.service bluetooth-audio-loopback.service; do
+    if user_systemctl is-enabled "$unit" >/dev/null 2>&1 || user_systemctl is-active "$unit" >/dev/null 2>&1; then
+        fail "$unit must be disabled; Host owns audio policy"
+    else
+        pass "$unit disabled"
+    fi
+done
 
 if native_pulseaudio 2>/dev/null; then
     pass "PulseAudio reachable for $LB_USER"
@@ -85,11 +64,6 @@ if native_pulseaudio 2>/dev/null; then
     bluetooth_policy_disables_autoplay "$MODULES" && pass "automatic A2DP loopback disabled" || fail "automatic A2DP loopback is not confirmed disabled"
     [[ "$MODULES" == *'module-bluetooth-discover'* ]] && pass "module-bluetooth-discover present" || fail "module-bluetooth-discover missing"
     bluetooth_routes_exclusive "$MODULES" && pass "Bluetooth playback routes are exclusive" || fail "foreign or competing Bluetooth playback routes"
-    if bash "$SCRIPT_DIR/set-default-audio-sink.sh" --check; then
-        pass "RT5616 sink check passed; see /api/v1/audio for current output availability"
-    else
-        fail "RT5616 output or Bluetooth route not ready; inspect the default-sink user service journal"
-    fi
 else
     fail "pi PulseAudio session unavailable; inspect the pulseaudio user service"
 fi
@@ -115,6 +89,15 @@ user_systemctl is-active light-belt-host.service >/dev/null 2>&1 && pass "Host u
 if systemctl is-active --quiet light-belt-host.service || systemctl is-enabled --quiet light-belt-host.service; then
     fail "Legacy system Host is still active or enabled"
 fi
+HOST_UNIT="$(user_systemctl show --property=FragmentPath --value light-belt-host.service 2>/dev/null)"
+HOST_UNIT_RELOAD="$(user_systemctl show --property=NeedDaemonReload --value light-belt-host.service 2>/dev/null)"
+HOST_EXEC="$(user_systemctl show --property=ExecStart --value light-belt-host.service 2>/dev/null)"
+if [[ -n "$HOST_UNIT" && "$HOST_UNIT_RELOAD" == no && "$HOST_EXEC" == *' LIGHT_BELT_MANAGED_PULSE_AUDIO=1 '* ]] &&
+    cmp -s "$LB_REPO/systemd/user/light-belt-host.service" "$HOST_UNIT"; then
+    pass "Loaded Host unit matches the release"
+else
+    fail "Loaded Host unit differs from the release or needs systemctl --user daemon-reload"
+fi
 HOST_ENV="$LB_HOME/.config/light-belt/host.env"
 if [[ ! -e "$HOST_ENV" ]]; then
     pass "optional Host environment file absent"
@@ -135,56 +118,53 @@ else
     pass "LIGHT-BELT automatic update disabled"
 fi
 
+PY="$LB_REPO/.venv/bin/python"
+EXPECTED_COMMIT="$(git -C "$LB_REPO" rev-parse HEAD)" || EXPECTED_COMMIT=""
 ready=0
 for ((attempt=0; attempt<30; attempt++)); do
     STATUS="$(host_status_json 2>/dev/null || true)"
-    if "$LB_REPO/.venv/bin/python" -c 'import json,sys; p=json.load(sys.stdin); d=p["data"]; sys.exit(0 if p.get("ok") is True and d.get("service")=="light-belt-host" and d.get("adapter")=="real" and d.get("ready") is True else 1)' <<<"$STATUS" 2>/dev/null; then
+    if [[ -n "$EXPECTED_COMMIT" && -n "$STATUS" ]] && \
+        "$PY" "$LB_REPO/host_services/runtime_health.py" --host-status "$EXPECTED_COMMIT" <<<"$STATUS" 2>/dev/null; then
         ready=1
         break
     fi
     sleep 1
 done
 if (( ready )); then
-    pass "GET /api/v1/status reports the real Host ready"
+    pass "GET /api/v1/status confirms the real Host software and release identity"
 else
     fail "Host did not become ready; inspect systemctl --user status light-belt-host and journalctl --user -u light-belt-host"
 fi
 
 MPV_SOCKET="/run/user/$(id -u)/light-belt/mpv.sock"
-if ! wayland_session_active; then
-    if (( require_wayland )); then
-        fail "No active pi GNOME Wayland session for graphical acceptance"
-    else
-        warning "GNOME Wayland login pending; fullscreen black is NOT HARDWARE VERIFIED until the pi graphical session starts"
-    fi
-elif [[ -S "$MPV_SOCKET" ]]; then
-    pass "mpv IPC socket exists"
-    if "$LB_REPO/.venv/bin/python" -m host_services.runtime_health --mpv-socket "$MPV_SOCKET"; then
+if (( require_wayland )); then
+    if "$PY" "$LB_REPO/host_services/runtime_health.py" --display-status <<<"$STATUS" && \
+       "$PY" "$LB_REPO/host_services/runtime_health.py" --mpv-socket "$MPV_SOCKET"; then
         pass "mpv IPC confirms configured fullscreen Wayland video output"
     else
-        fail "mpv IPC video readiness failed"
+        fail "Graphical acceptance requires an active pi Wayland session, connected configured output and responsive fullscreen mpv"
     fi
-else
-    fail "mpv IPC socket missing"
-fi
-
-MPV_ARGS="$(pgrep -a -u "$LB_USER" mpv 2>/dev/null | grep -m1 -F -- "--input-ipc-server=$MPV_SOCKET" || true)"
-if [[ -n "$MPV_ARGS" ]]; then
-    [[ "$MPV_ARGS" == *'--fullscreen'* ]] && pass "mpv fullscreen kiosk" || fail "mpv missing --fullscreen"
-    [[ "$MPV_ARGS" == *'--force-window=immediate'* ]] && pass "mpv creates its startup window immediately" || fail "mpv startup window is not immediate"
-    [[ "$MPV_ARGS" == *'--gpu-context=wayland'* ]] && pass "mpv native Wayland context" || fail "mpv is not using native Wayland"
-    [[ "$MPV_ARGS" != *'--vo=xv'* ]] && pass "mpv does not force legacy xv" || fail "mpv still forces --vo=xv"
-    [[ "$MPV_ARGS" == *'--audio-client-name=LIGHT-BELT-LocalMedia'* ]] && pass "mpv PulseAudio identity present" || fail "mpv missing LIGHT-BELT-LocalMedia identity"
-else
-    if wayland_session_active; then
-        fail "mpv process not running in the pi Wayland session"
+    mapfile -t MPV_PROCESSES < <(pgrep -a -u "$LB_USER" -x mpv 2>/dev/null | grep -F -- "--input-ipc-server=$MPV_SOCKET")
+    if (( ${#MPV_PROCESSES[@]} == 1 )); then
+        MPV_ARGS="${MPV_PROCESSES[0]}"
+        [[ "$MPV_ARGS" == *'--fullscreen'* ]] && pass "mpv fullscreen kiosk" || fail "mpv missing --fullscreen"
+        [[ "$MPV_ARGS" == *'--force-window=immediate'* ]] && pass "mpv creates its startup window immediately" || fail "mpv startup window is not immediate"
+        [[ "$MPV_ARGS" == *'--gpu-context=wayland'* ]] && pass "mpv native Wayland context" || fail "mpv is not using native Wayland"
+        [[ "$MPV_ARGS" != *'--vo=xv'* ]] && pass "mpv does not force legacy xv" || fail "mpv still forces --vo=xv"
+        [[ "$MPV_ARGS" == *'--audio-client-name=LIGHT-BELT-LocalMedia'* ]] && pass "mpv PulseAudio identity present" || fail "mpv missing LIGHT-BELT-LocalMedia identity"
+    else
+        fail "Expected exactly one pi mpv process serving $MPV_SOCKET"
     fi
 fi
 
-if grep -q -- '--audio-client-name=LIGHT-BELT-LocalMedia' "$LB_REPO/host_services/engine_adapter.py"; then
-    pass "mpv source exposes LIGHT-BELT-LocalMedia"
-else
-    fail "mpv source missing LIGHT-BELT-LocalMedia"
+
+if (( require_program_audio )); then
+    CONTROL_STATE="$(host_local_json /control/state 2>/dev/null || true)"
+    if "$PY" "$LB_REPO/host_services/runtime_health.py" --program-audio <<<"$CONTROL_STATE"; then
+        pass "Program audio has a selected track and verified unmuted PulseAudio output"
+    else
+        fail "Program audio route is not confirmed; inspect /control/state during an unmuted audio track"
+    fi
 fi
 
 FORBIDDEN_LOOPBACK_CREATE="pactl load-module"" module-loopback"

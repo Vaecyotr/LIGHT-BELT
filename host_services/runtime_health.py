@@ -1,7 +1,83 @@
-"""Running Host identity and bounded player readiness checks."""
+"""Software deployment contract and independent player acceptance checks."""
 from pathlib import Path
+import math
 import re
 import subprocess
+
+SOFTWARE_HEALTH_VERSION = 1
+
+
+def host_software_ready(payload: dict, expected: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{40}", expected) or not isinstance(payload, dict):
+        return False
+    data = payload.get("data")
+    return (
+        payload.get("ok") is True
+        and isinstance(data, dict)
+        and data.get("service") == "light-belt-host"
+        and data.get("adapter") == "real"
+        and type(data.get("software_health_version")) is int
+        and data["software_health_version"] == SOFTWARE_HEALTH_VERSION
+        and data.get("ready") is True
+        and data.get("source_clean") is True
+        and data.get("commit") == expected
+    )
+
+
+def display_ready(payload: dict) -> bool:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    display = data.get("display") if isinstance(data, dict) else None
+    return (
+        isinstance(display, dict)
+        and display.get("graphical_session") is True
+        and display.get("compositor_output") is True
+        and display.get("physical_connection") == "connected"
+        and display.get("mpv_ipc") is True
+        and display.get("mpv_vo") is True
+    )
+
+
+def program_output_ready(payload: dict) -> bool:
+    """Confirm a running program's digital output path from the control state."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return False
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return False
+    video, speaker, output, program = (
+        data.get(key) for key in ("video", "speaker", "audio_output", "program_audio")
+    )
+    if not all(isinstance(item, dict) for item in (video, speaker, output, program)):
+        return False
+    stream = program.get("pulse_stream")
+    if not isinstance(stream, dict):
+        return False
+    volume, user_volume = program.get("mpv_volume"), video.get("volume")
+    pid = stream.get("pid")
+    return (
+        speaker.get("kind") == "program"
+        and video.get("state") == "playing"
+        and video.get("user_muted") is False
+        and type(volume) in (int, float) and 0 < volume <= 1
+        and type(user_volume) in (int, float) and math.isclose(volume, user_volume, abs_tol=1e-6)
+        and output.get("available") is True
+        and output.get("muted") is False
+        and output.get("volume_positive") is True
+        and type(output.get("index")) is int
+        and bool(output.get("sink"))
+        and program.get("mpv_backend") == "pulse"
+        and program.get("mpv_audio_device") == f"pulse/{output['sink']}"
+        and program.get("has_audio_track") is True
+        and program.get("route_verified") is True
+        and program.get("gate_requested") is False
+        and program.get("mpv_muted") is False
+        and program.get("pulse_muted") is False
+        and program.get("pulse_volume") == 100
+        and type(pid) is int and pid > 0 and pid == program.get("pid")
+        and stream.get("sink_index") == output["index"]
+        and stream.get("corked") is False
+        and stream.get("muted") is False
+    )
 
 
 def capture_identity(root: Path) -> dict:
@@ -41,8 +117,25 @@ if __name__ == '__main__':
     import json
     import sys
     parser = argparse.ArgumentParser()
-    parser.add_argument('--mpv-socket', required=True)
+    checks = parser.add_mutually_exclusive_group(required=True)
+    checks.add_argument('--host-status', metavar='EXPECTED_COMMIT')
+    checks.add_argument('--display-status', action='store_true')
+    checks.add_argument('--program-audio', action='store_true')
+    checks.add_argument('--mpv-socket')
     args = parser.parse_args()
+    if not args.mpv_socket:
+        try:
+            payload = json.load(sys.stdin)
+        except (ValueError, UnicodeError):
+            sys.exit(1)
+        if args.program_audio:
+            good = program_output_ready(payload)
+        elif args.display_status:
+            good = display_ready(payload)
+        else:
+            good = host_software_ready(payload, args.host_status)
+        sys.exit(0 if good else 1)
+
     try:
         result = check_mpv(args.mpv_socket)
     except (OSError, RuntimeError) as exc:

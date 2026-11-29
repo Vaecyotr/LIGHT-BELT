@@ -137,8 +137,11 @@ log "3/7 Python/uv/.venv"
 python_touched=1
 run_repo_script setup-python.sh
 
-log "4/7 Bluetooth / A2DP policy / RT5616"
+log "4/7 pi 用户服务管理器、BlueZ 与 PulseAudio 软件策略"
 runtime_changed=1
+sudo loginctl enable-linger "$LB_USER"
+sudo systemctl start "user@$(id -u).service"
+user_systemctl show-environment >/dev/null || die "pi 用户服务管理器不可达"
 run_repo_script setup-bluetooth.sh
 
 if (( kiosk )); then

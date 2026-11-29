@@ -124,3 +124,29 @@ def test_malformed_avahi_result_disables_runtime_node(tmp_path: Path) -> None:
     node = yaml.safe_load(output.read_text(encoding="utf-8"))["layout"]["digital_nodes"][0]
     assert node["enabled"] is False
     assert node["host"] == "wled-strip-32.local"
+
+
+def test_initial_profile_preserves_topology_without_contacting_avahi(tmp_path):
+    def reject_probe(*_args):
+        pytest.fail("software bootstrap must not query peripherals")
+
+    template = Path("config/profiles/rk3588-host-service.yaml").resolve()
+    output = tmp_path / "initial.yaml"
+    assert resolve_nodes.resolve_profile(template, output, reject_probe, discover=False) == 9
+    profile = yaml.safe_load(output.read_text(encoding="utf-8"))
+    assert len(profile["layout"]["strips"]) == 9
+    assert all(not node["enabled"] for node in profile["layout"]["digital_nodes"])
+
+
+def test_duplicate_mdns_addresses_disable_conflicting_nodes_only(tmp_path):
+    answers = {
+        "wled-strip-32.local": "192.0.2.1",
+        "wled-strip-41.local": "192.0.2.1",
+        "wled-strip-44.local": "192.0.2.2",
+    }
+    output = tmp_path / "runtime.yaml"
+    resolve_nodes.resolve_profile(TEMPLATE, output, lambda command, _: (
+        f"{command[-1]}\t{answers[command[-1]]}\n" if command[-1] in answers else ""
+    ))
+    nodes = yaml.safe_load(output.read_text(encoding="utf-8"))["layout"]["digital_nodes"]
+    assert [node["node_id"] for node in nodes if node["enabled"]] == [3]

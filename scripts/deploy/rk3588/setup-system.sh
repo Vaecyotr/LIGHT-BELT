@@ -9,7 +9,7 @@ require_repo
 ensure_sudo
 
 log "安装/校验 RK3588 基础系统依赖"
-packages=(openssh-server avahi-daemon avahi-utils libnss-mdns iw curl git
+packages=(openssh-server avahi-daemon avahi-utils libnss-mdns iw curl git kmod
     ca-certificates util-linux mpv x11-xserver-utils libglib2.0-bin bluez
     pulseaudio pulseaudio-utils pulseaudio-module-bluetooth python3-dbus python3-gi dbus-x11)
 missing=()
@@ -23,9 +23,25 @@ if (( ${#missing[@]} )); then
     sudo DEBIAN_FRONTEND=noninteractive apt-get install --no-upgrade -y "${missing[@]}"
 fi
 
+MODULES_LOAD_DIR="/etc/modules-load.d"
+BLUETOOTH_MODULES_FILE="$MODULES_LOAD_DIR/light-belt-bluetooth.conf"
+if [[ -e "$BLUETOOTH_MODULES_FILE" || -L "$BLUETOOTH_MODULES_FILE" ]]; then
+    [[ -f "$BLUETOOTH_MODULES_FILE" && ! -L "$BLUETOOTH_MODULES_FILE" && \
+       "$(cat "$BLUETOOTH_MODULES_FILE")" == bluetooth ]] || \
+        die "Refusing to replace unrelated Bluetooth module loading configuration"
+else
+    sudo install -D -m 0644 /dev/stdin "$BLUETOOTH_MODULES_FILE" <<<"bluetooth"
+fi
+
 sudo systemctl enable --now ssh
 sudo systemctl enable --now avahi-daemon
+if [[ ! -d /sys/class/bluetooth ]]; then
+    command -v modprobe >/dev/null 2>&1 || die "Bluetooth kernel core is unavailable (modprobe missing)"
+    sudo modprobe bluetooth || die "Cannot load the Bluetooth kernel core"
+fi
+[[ -d /sys/class/bluetooth ]] || die "Bluetooth kernel core did not register /sys/class/bluetooth"
 sudo systemctl enable --now bluetooth
+systemctl is-active --quiet bluetooth.service || die "BlueZ service is not active"
 
 # 中国大陆部署的持久兜底配置。部分 RK3588 内核可能把 cfg80211 编进内核，
 # 因此这个文件并不能替代厂家/bootloader 的监管域配置；verify 会明确检查并告警。

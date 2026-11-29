@@ -221,7 +221,7 @@ curl)
  if [[ "$MODE" == tls && "${*: -1}" == http://* ]]; then exit 1; fi
  if [[ "$(head)" == b* && "$MODE" == *fail* ]]; then exit 1; fi
  if [[ "$MODE" == legacy-health ]]; then printf '{"commit":"%.12s"}\n' "$(head)"; exit 0; fi
- printf '{"ok":true,"data":{"service":"light-belt-host","adapter":"real","ready":true,"source_clean":true,"commit":"%s"}}\n' "$(head)";;
+ printf '{"ok":true,"data":{"service":"light-belt-host","adapter":"real","ready":true,"source_clean":true,"software_health_version":1,"display":{"graphical_session":true,"physical_connection":"disconnected","mpv_ipc":false},"commit":"%s"}}\n' "$(head)";;
 pactl)
  case "$*" in
  info) if [[ "$MODE" == pipewire ]]; then echo 'Server Name: PulseAudio (on PipeWire)'; else echo 'Server Name: pulseaudio'; fi;;

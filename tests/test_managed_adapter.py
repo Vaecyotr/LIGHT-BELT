@@ -231,3 +231,39 @@ def test_same_child_confirms_role_switches_then_shuts_down(tmp_path):
     finally:
         with adapter.changed:
             adapter._close_sender()
+
+
+def test_zero_nodes_then_address_replacement_keep_sender_and_sequence(tmp_path):
+    template = Path("config/profiles/rk3588-host-service.yaml")
+    config = yaml.safe_load(template.read_text(encoding="utf-8"))
+    config["outputs"]["mode"] = "memory"
+    profile = tmp_path / "profiles" / "memory.yaml"
+    profile.parent.mkdir()
+    for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
+        copyfile(template.parent.parent / name, tmp_path / name)
+    profile.write_text(yaml.safe_dump(config), encoding="utf-8")
+    adapter = ManagedAdapter(profile_path=str(profile), mpv_socket_path="unused")
+    spec = dict(
+        role="music", role_on_video_end="none", show=None, mode="auto",
+        target={"kind": "none"}, video_generation=1, seek_generation=0, targets=[],
+    )
+    try:
+        adapter.set_ddp_destinations({})
+        adapter.configure(spec, wait=True)
+        sender = adapter.sender
+        assert adapter.status["node_submissions"] == {}
+        baseline = adapter.status["frame_seq"]
+        for destinations in ({"1": "127.0.0.1"}, {"1": "127.0.0.2"}, {}):
+            adapter.set_ddp_destinations(destinations)
+            with adapter.changed:
+                assert adapter.changed.wait_for(
+                    lambda: adapter.status.get("frame_seq", 0) > baseline and
+                    {node: attempt["host"] for node, attempt in
+                     adapter.status["node_submissions"].items()} == destinations,
+                    timeout=5,
+                ), adapter.status
+                baseline = adapter.status["frame_seq"]
+                assert adapter.sender is sender
+                assert adapter.status["effective_role"] == "music"
+    finally:
+        adapter.shutdown()

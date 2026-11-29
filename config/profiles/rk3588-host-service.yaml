@@ -1,8 +1,8 @@
 # CURRENT RK3588 PRODUCTION SOURCE TEMPLATE — nine independent WLED/DDP strips.
 # This tracked file is the source of truth for topology and pixel counts.
-# Do not edit site-profile.yaml directly: the deployed systemd ExecStartPre
-# runs scripts/runtime/resolve_nodes.py to generate it with current mDNS results.
-# Unresolved nodes become disabled. NOT HARDWARE VERIFIED unless separately recorded.
+# Host initializes the generated runtime profile and resolves destinations
+# continuously through scripts/runtime/resolve_nodes.py.
+# Unresolved destinations are disabled. NOT HARDWARE VERIFIED unless separately recorded.
 outputs:
   mode: production
   enabled: [ddp]

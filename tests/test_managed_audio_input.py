@@ -462,3 +462,53 @@ def test_managed_wled_preserves_sixteen_bands_frequency_and_single_beat_event():
     assert held is not None and held.beat is False
     assert source.status()["event_id"] is None
     source.close()
+
+
+def test_managed_microphone_waits_recovers_and_keeps_selected_sender():
+    class Receiver:
+        def __init__(self, *, expected_sender, **_kwargs):
+            assert expected_sender == "192.0.2.10"
+            self.received = 0
+            self.closed = False
+
+        def open(self):
+            return self
+
+        def poll(self, now):
+            return AudioFeatures(timestamp=now, loudness=0.6, beat=True)
+
+        def diagnostics(self):
+            return {"stale": no_packets, "packets_valid": self.received, "packet_age_seconds": 0}
+
+        def close(self):
+            self.closed = True
+
+    now = 1_000_000_000
+    no_packets = True
+    source = ManagedAudioInput(Config(), wled_factory=Receiver, clock_ns=lambda: now)
+    target = {"kind": "wled", "source_id": "192.0.2.10"}
+    source.configure("mic", target)
+    receiver = source._wled
+    try:
+        assert source.poll(0.0) == (None, None)
+        no_packets = False
+        receiver.received += 1
+        source.poll(0.0)
+        assert source.status()["effective"] == "wled"
+
+        now += 1_000_000_000
+        no_packets = True
+        source.poll(1.0)
+        assert source.status()["quality"] == "stale"
+        assert source.status()["effective"] is None
+        assert source.status()["target"] == target
+
+        no_packets = False
+        receiver.received += 1
+        fresh, _ = source.poll(1.0)
+        assert fresh is not None and not fresh.beat
+        assert source.status()["effective"] == "wled"
+        assert source.status()["mode"] == "mic"
+    finally:
+        source.close()
+    assert receiver.closed

@@ -39,6 +39,7 @@ def test_real_engine_selection_is_independent_of_preferences(monkeypatch):
     from host_services.managed_adapter import ManagedAdapter
 
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
+    monkeypatch.setattr(engine_adapter, "ENGINE_PROFILE_PATH", str(engine_adapter.WLED_TEMPLATE_PROFILE))
     monkeypatch.setattr(engine_adapter, "_preferences", None)
     monkeypatch.setattr(engine_adapter, "_real_adapter", None)
     engine_adapter._init_real_adapter()

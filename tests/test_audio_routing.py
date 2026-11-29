@@ -369,3 +369,113 @@ async def _record(events, value):
 
 async def _noop(_value):
     return None
+
+
+def test_route_failure_with_confirmed_clear_output_restores_program():
+    class ClearBackend(Backend):
+        async def assert_no_phone_route(self):
+            return None
+
+    async def exercise():
+        backend = ClearBackend()
+        backend.speaker_active["a"] = False
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        try:
+            await system.start()
+            backend.fail_open = True
+            backend.speaker_active["a"] = True
+            with pytest.raises(BackendUnavailable, match="open failed"):
+                await system.set_speaker("a")
+            assert gates[-1] is False
+            assert system.snapshot()["speaker"]["status"] == "fault"
+            await backend.callbacks()
+            assert backend.calls == [("open", "a")]
+            assert gates[-1] is False
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
+def test_stale_avrcp_playing_status_does_not_keep_an_idle_transport_routed():
+    async def exercise():
+        backend = Backend()
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        try:
+            await system.start()
+            backend.devices[0].update(transport_state="idle", player_status="playing")
+            backend.speaker_active["a"] = False
+            await backend.callbacks()
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            system._release_deadline = asyncio.get_running_loop().time() - 1
+            await backend.callbacks()
+            assert system.snapshot()["speaker"]["status"] == "idle"
+            assert gates[-1] is False
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
+def test_pending_transport_does_not_claim_the_speaker_even_with_a_source():
+    async def exercise():
+        backend = Backend()
+        backend.devices[0].update(transport_state="pending", player_status="playing")
+        system = AudioSystem(backend, gate_mpv=_noop)
+        try:
+            await system.start()
+            assert system.snapshot()["speaker"]["status"] == "idle"
+            assert backend.calls == []
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
+def test_missing_bluez_at_start_can_release_program_with_live_pulse_proof():
+    class NoBluez(Backend):
+        async def start(self, callbacks):
+            raise BackendUnavailable("BlueZ daemon is down")
+
+        async def assert_no_phone_route(self):
+            return None
+
+        async def program_audio_facts(self):
+            return {"audio_output_available": True, "audio_output": {"available": True}}
+
+    async def exercise():
+        gates = []
+        system = AudioSystem(NoBluez(), gate_mpv=lambda value: _record(gates, value))
+        try:
+            await system.start()
+            assert gates == [True, False]
+            assert system.snapshot()["audio_output_available"] is True
+            assert system.software_status()["reason"] == "BlueZ daemon is down"
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("loopback", "blocked"), [
+    ("", False),
+    ("3\tmodule-loopback\tsource=alsa_input.mic sink=speakers", False),
+    ("3\tmodule-loopback\tsink=speakers", True),
+    ("3\tmodule-loopback\tsource=4 sink=speakers", True),
+    ("3\tmodule-loopback\tsource=bluez_source.A.a2dp_source sink=speakers", True),
+    ("3\tmodule-loopback\tsource=bluez_source.A.a2dp_source "
+     "sink_input_properties=light_belt.route_owner=A sink=speakers", True),
+])
+def test_pulse_requires_absence_of_competing_loopback_to_release_program(loopback, blocked):
+    async def runner(*args):
+        assert args == ("list", "short", "modules")
+        return "2\tmodule-bluetooth-policy\ta2dp_source=false\n" + loopback
+
+    router = PulseAudioRouter(runner=runner)
+    if blocked:
+        with pytest.raises(BackendUnavailable, match="loopback"):
+            asyncio.run(router.assert_no_phone_route())
+    else:
+        asyncio.run(router.assert_no_phone_route())

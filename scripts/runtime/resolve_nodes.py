@@ -10,6 +10,7 @@ DDP skips that node while the remaining strip vocabulary stays available.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import os
@@ -30,11 +31,18 @@ def log(message: str) -> None:
 
 
 def run(command: list[str], timeout: int = 10) -> str:
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    error = result.stderr.strip()
+    if error.startswith("Failed to resolve host name") and any(
+        message in error for message in ("Timeout reached", "Not found")
+    ):
         return ""
-    return result.stdout if result.returncode == 0 else ""
+    if result.returncode == 0 and not error:
+        return result.stdout
+    raise RuntimeError(f"Avahi resolver failed ({result.returncode}): {error}")
 
 
 def mdns_name(strip_id: str) -> str:
@@ -57,7 +65,9 @@ def resolve_avahi(hostname: str, runner: Runner = run) -> str | None:
     return None
 
 
-def resolve_profile(template: Path, output: Path, runner: Runner = run) -> int:
+def resolve_profile(
+    template: Path, output: Path, runner: Runner = run, *, discover: bool = True,
+) -> int:
     """Write one ignored runtime profile and return its disabled-node count."""
     if template.resolve() == output.resolve():
         raise ValueError("runtime profile output must not overwrite its template")
@@ -81,13 +91,17 @@ def resolve_profile(template: Path, output: Path, runner: Runner = run) -> int:
         hostname = mdns_name(strip_id)
         resolution_requests.append((node, strip_id, hostname))
 
-    with ThreadPoolExecutor(
-        max_workers=min(32, len(resolution_requests))
-    ) as executor:
-        addresses = list(executor.map(lambda item: resolve_avahi(item[2], runner), resolution_requests))
+    addresses = [None] * len(resolution_requests)
+    if discover:
+        with ThreadPoolExecutor(max_workers=min(32, len(resolution_requests))) as executor:
+            addresses = list(executor.map(lambda item: resolve_avahi(item[2], runner), resolution_requests))
 
+    address_counts = Counter(address for address in addresses if address is not None)
     disabled = 0
     for (node, strip_id, hostname), address in zip(resolution_requests, addresses):
+        if address_counts[address] > 1:
+            log(f"node {node['node_id']} {strip_id}: conflicting mDNS address {address}")
+            address = None
         node["host"] = address or hostname
         node["enabled"] = address is not None
         if address is None:
@@ -139,7 +153,10 @@ def main() -> int:
         type=Path,
         default=root / "config" / "runtime" / "wled-ddp-mdns.yaml",
     )
-    parser.add_argument("--check", action="store_true", help="resolve and report without writing")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--check", action="store_true", help="resolve and report without writing")
+    operation.add_argument("--no-discovery", action="store_true",
+                           help="initialize the topology with all destinations disabled")
     args = parser.parse_args()
 
     if args.check:
@@ -152,7 +169,7 @@ def main() -> int:
             print(f"node {item['node_id']} {item['strip_id']}: {state}")
         return 0
 
-    disabled = resolve_profile(args.template, args.out)
+    disabled = resolve_profile(args.template, args.out, discover=not args.no_discovery)
     node_count = len(
         yaml.safe_load(args.template.read_text(encoding="utf-8"))["layout"][
             "digital_nodes"

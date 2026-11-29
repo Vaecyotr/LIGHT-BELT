@@ -3,7 +3,7 @@
 Discovery rules:
   - Each first-level subdir of assets/ becomes a show (show_id = dirname).
   - Media files (.mp4/.mkv/.mov/.mp3/.wav/.flac) → media_path
-    (dict-order first if multiple; warning logged).
+    (a video uses a unique external audio file or a unique matching stem).
   - .yaml files → show_yaml (dict-order first if multiple; warning logged).
   - Subdirs with neither media nor yaml are skipped with a warning.
   - duration_ms probed via ffprobe; 0 on failure (no error raised).
@@ -88,21 +88,22 @@ def _discover_assets(assets_dir: Path) -> dict[str, dict]:
 
         media_path: str | None = None
         audio_path: str | None = None
+        audio_selection_error: str | None = None
 
-        if video_files and audio_files:
-            media_path = str(video_files[0])
-            audio_path = str(audio_files[0])
+        if video_files:
+            video = video_files[0]
+            media_path = str(video)
             if len(video_files) > 1:
                 _log.warning("shows_loader: %s has multiple video files; using %s",
-                             show_id, video_files[0].name)
-            if len(audio_files) > 1:
-                _log.warning("shows_loader: %s has multiple audio files; using %s",
-                             show_id, audio_files[0].name)
-        elif video_files:
-            media_path = str(video_files[0])
-            if len(video_files) > 1:
-                _log.warning("shows_loader: %s has multiple video files; using %s",
-                             show_id, video_files[0].name)
+                             show_id, video.name)
+            candidates = audio_files if len(audio_files) <= 1 else [
+                path for path in audio_files if path.stem == video.stem
+            ]
+            if len(candidates) == 1:
+                audio_path = str(candidates[0])
+            elif audio_files:
+                audio_selection_error = "ambiguous external audio; set audio_path in shows_manifest.json"
+                _log.warning("shows_loader: %s: %s", show_id, audio_selection_error)
         elif audio_files:
             media_path = str(audio_files[0])
             if len(audio_files) > 1:
@@ -133,6 +134,7 @@ def _discover_assets(assets_dir: Path) -> dict[str, dict]:
             "media_path": media_path,
             "audio_path": audio_path,
             "show_yaml": show_yaml,
+            **({"audio_selection_error": audio_selection_error} if audio_selection_error else {}),
         }
 
     return shows
@@ -189,6 +191,8 @@ def load_shows(
     # Merge: overlay fields win over auto-discovered ones.
     for show_id, ovr in overlay.items():
         if show_id in discovered:
+            if "audio_path" in ovr:
+                discovered[show_id].pop("audio_selection_error", None)
             discovered[show_id].update(ovr)
         else:
             # Overlay-only entry (legacy or explicit-only show).

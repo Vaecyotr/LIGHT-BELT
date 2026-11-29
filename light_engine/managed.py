@@ -361,6 +361,9 @@ def serve(config, commands, report):
     stop = Event()
     lock = Lock()
     command = {}
+    destinations = None
+    destination_revision = 0
+    node_ids = {str(node.node_id) for node in writer._layout.digital_nodes}
     failures = []
     terminal_status = {}
     period = 1 / writer._output_fps
@@ -373,13 +376,25 @@ def serve(config, commands, report):
         return writer._physical_mapping.map(transform.apply_to_frame(frame))
 
     def receive():
-        nonlocal command
+        nonlocal command, destinations, destination_revision
         try:
             for raw in commands:
                 if len(raw) > 262144:
                     raise ValueError("managed command exceeds limit")
                 value = json.loads(raw)
                 with lock:
+                    if "ddp_destinations" in value:
+                        received = value["ddp_destinations"]
+                        if (
+                            not isinstance(received, dict)
+                            or not received.keys() <= node_ids
+                            or any(not isinstance(host, str) or not host
+                                   for host in received.values())
+                        ):
+                            raise ValueError("invalid managed DDP destinations")
+                        destinations = {int(node): host for node, host in received.items()}
+                        destination_revision += 1
+                        continue
                     if value["n"] > command.get("n", 0):
                         handoff.request(value["n"])
                         command = value
@@ -614,11 +629,25 @@ def serve(config, commands, report):
     last_report_at = 0.0
     sequence = None
     ddp = None
+    applied_destinations = 0
+    software_fault = True
+
+    def update_destinations():
+        nonlocal applied_destinations
+        with lock:
+            if applied_destinations != destination_revision:
+                if ddp is None:
+                    raise RuntimeError("managed sender has no DDP transport")
+                ddp.set_destinations(destinations)
+                applied_destinations = destination_revision
+
     try:
         writer.init_outputs()
         ddp = writer._outputs.get("ddp")
+        software_fault = False
         while not stop.is_set():
             now = time.monotonic()
+            update_destinations()
             item = handoff.sample(now)
             if item:
                 role, frame, source, n, _, _ = item
@@ -639,12 +668,14 @@ def serve(config, commands, report):
                     if stop.is_set() or not handoff.claim(item):
                         stop.wait(max(0, period - (time.monotonic() - now)))
                         continue
-                if not any(node.enabled for node in physical.digital_frames):
-                    raise RuntimeError("no enabled DDP node")
                 sequence = writer._advance_sequence()
                 writer._timestamp = frame.timestamp
                 physical = replace(physical, sequence=sequence)
-                send_all(writer._outputs, physical)
+                try:
+                    send_all(writer._outputs, physical)
+                except Exception:
+                    software_fault = True
+                    raise
                 applied_current = handoff.commit(item)
                 identity = (
                     n,
@@ -654,6 +685,7 @@ def serve(config, commands, report):
                     source.get("effective"),
                     source.get("silent"),
                     source.get("reason"),
+                    applied_destinations,
                 )
                 if applied_current and (identity != last_report or now - last_report_at >= 1):
                     report(
@@ -678,6 +710,11 @@ def serve(config, commands, report):
         failures.append(str(exc))
     finally:
         stop.set()
+        try:
+            if ddp is not None:
+                update_destinations()
+        except (OSError, RuntimeError):
+            pass
         writer._shutdown()
         worker.join(timeout=2)
     if failures:
@@ -687,6 +724,7 @@ def serve(config, commands, report):
                 "role_phase": "fault",
                 "effective_role": "none",
                 "reason": failures[0],
+                "software_fault": software_fault or not command,
                 "submitted_ms": int(time.time() * 1000),
                 "node_submissions": {
                     node_id: result for node_id, result in

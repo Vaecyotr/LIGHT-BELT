@@ -30,7 +30,7 @@ check_host_lock || die "声明与 uv.lock 不一致；生产端禁止改锁"
 sync_host_environment || die "锁定 Host 环境同步失败"
 "$LB_REPO/.venv/bin/python" - <<'PY'
 import sys
-import fastapi, uvicorn, websockets, jwt
+import dbus_next, fastapi, uvicorn, websockets, jwt
 import numpy, scipy, cv2, soundfile, serial, yaml
 assert sys.version_info[:2] == (3, 11), sys.version
 print("PYTHON_ENV_OK", sys.version.split()[0])

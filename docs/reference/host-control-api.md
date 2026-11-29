@@ -65,14 +65,30 @@ of interest are:
 - `data.bluetooth.operations`: operation ID mapped to `pending`, `succeeded`,
   `failed`, or `cancelled` plus device ID.
 - `data.speaker`: target device and route state (`idle`, `waiting`, `switching`,
-  `routed`, `fault`); route details appear only after verification.
+  `routed`, `fault`). Route details include verified ownership and the observed
+  PulseAudio input. In production, `kind` reports `phone` or `program` when the
+  selected path is uncorked, unmuted and has positive configured volume. It is
+  `none` while these facts are absent or indicate suppression.
 - `data.audio_output_available`: the target output sink is usable.
   `SUSPENDED` is a normal available state while a PulseAudio sink is idle.
   An active port reporting `no` or `not available` makes output unavailable.
   `unknown` is retained as a raw observation because RT5616 ports may lack jack detection.
   A temporary default such as `auto_null` does not confirm RT5616 output.
-- `data.audio_output`: observed sink name/index/state, active port and
-  availability, and a reason when unavailable.
+- `data.audio_output`: observed sink name, index, state, active port, monitor,
+  mute and positive-volume facts, with a reason for an unavailable output.
+- `data.video.volume` and `data.video.user_muted`: desired program controls.
+  `data.program_audio` on the RK3588 service reports the requested sink,
+  selected-track presence, observed mpv backend and device option, route
+  verification, temporary gate, read-back mpv/PulseAudio volume and mute,
+  owned PulseAudio input and its generation, plus any route or track error.
+  Missing observations are unknown. PulseAudio sink and stream fields are
+  sampled independently from mpv property reads and can briefly differ during
+  a transition. `data.lighting.analysis` describes the selected analysis source
+  and capture state.
+- `data.preferences.audio_recovery_required`: the stored mute preference could
+  not be read or validated. The Host uses a muted recovery state until the
+  operator explicitly submits `muted` to `POST /api/v1/audio/set`. Saving a
+  lighting setting or only a new volume preserves the recovery indicator.
 - `data.lighting.intent` and `data.lighting.intent_token`: saved lighting
   preference and compare-and-set token. On restart, restore a prior intent only
   while the current intent is `off`; never replay stale non-off intent.
@@ -246,13 +262,27 @@ curl.exe -sS -X PUT "$HostUrl/control/speaker" `
   challenges must not be accepted later.
 - On BlueZ owner loss or Agent release, wait for `bluetooth.available=true`
   before retrying.
-- With a confirmed RT5616 sink waiting for its jack, `/api/v1/status` can report
-  `ready=true` while `audio_output_available=false`. A transmitting phone waits
-  for the port before Host opens its speaker route. Missing or ambiguous sinks,
-  unrecognized sink states and `pactl` failures still block this readiness check.
-- Route ownership/readback failure puts the speaker in `fault`; program audio
-  remains gated until route state is resolved. HTTP `202` does not establish
-  audible output.
+- `/api/v1/status` reports `software_health_version=1`. Its `ready` field
+  describes the Host software facilities. Display, controller, RT5616 and WLED
+  availability are runtime observations. A transmitting phone waits for a
+  confirmed output before Host opens its speaker route. Inspect `audio_output`
+  for the sink, active port and reason.
+- The `display` fields describe the graphical session, compositor output,
+  physical connection, mpv IPC and configured fullscreen video output.
+  A failed session or compositor probe yields `null` for the affected field.
+  `display.session_error` reports the logind or user environment failure.
+  Hardware acceptance also checks the actual screen.
+- WLED device reachability, `lighting.node_submissions` and readback report
+  different observations. A submitted DDP packet is local UDP evidence.
+  A zero destination count permits the current lighting role and media clock
+  to continue. The starry-sky toggle has no state feedback. Confirm its
+  physical effect at the device.
+- Route faults keep program audio gated while the PulseAudio policy or phone
+  route is uncertain. If the active policy and module inventory confirm there
+  is no competing phone output, program audio can resume using current user
+  controls. Bluetooth route creation retries after a short delay. `speaker.status`
+  can remain `fault` while `speaker.kind` reports `program`. Use PCM and a
+  physical listening check to confirm sound.
 - If a phone appears but does not pair, check whether an inbound pairing window
   is open or whether active outbound Pair is being used, then inspect the exact
   challenge device, kind and expiry. Do not approve a challenge for another

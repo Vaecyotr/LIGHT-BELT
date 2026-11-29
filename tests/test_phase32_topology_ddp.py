@@ -248,11 +248,15 @@ def test_resolver_accepts_current_profile_plus_one_node(tmp_path: Path) -> None:
     template = tmp_path / "template.yaml"
     output = tmp_path / "runtime" / "profile.yaml"
     template.write_text(yaml.safe_dump(profile), encoding="utf-8")
+    addresses = {
+        resolve_nodes.mdns_name(item["strip_id"]): f"192.0.2.{item['node_id']}"
+        for item in profile["layout"]["digital_outputs"]
+    }
 
     disabled = resolve_nodes.resolve_profile(
         template,
         output,
-        lambda command, timeout: f"{command[-1]}\t192.0.2.10\n",
+        lambda command, timeout: f"{command[-1]}\t{addresses[command[-1]]}\n",
     )
 
     resolved = yaml.safe_load(output.read_text(encoding="utf-8"))
