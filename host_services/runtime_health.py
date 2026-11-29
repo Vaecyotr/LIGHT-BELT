@@ -53,18 +53,23 @@ def program_output_ready(payload: dict) -> bool:
     if not isinstance(stream, dict):
         return False
     volume, user_volume = program.get("mpv_volume"), video.get("volume")
+    age, ao_volume = program.get("observation_age_ms"), program.get("pulse_volume")
+    sink = output.get("sink")
     pid = stream.get("pid")
     return (
         speaker.get("kind") == "program"
         and video.get("state") == "playing"
         and video.get("user_muted") is False
+        and program.get("mpv_paused") is False
+        and type(age) in (int, float) and 0 <= age <= 3000
         and type(volume) in (int, float) and 0 < volume <= 1
-        and type(user_volume) in (int, float) and math.isclose(volume, user_volume, abs_tol=1e-6)
+        and type(user_volume) in (int, float) and 0 < user_volume <= 1
+        and math.isclose(volume, user_volume, rel_tol=1e-7, abs_tol=1e-12)
         and output.get("available") is True
         and output.get("muted") is False
         and output.get("volume_positive") is True
-        and type(output.get("index")) is int
-        and bool(output.get("sink"))
+        and type(output.get("index")) is int and output["index"] >= 0
+        and isinstance(sink, str) and bool(sink)
         and program.get("mpv_backend") == "pulse"
         and program.get("mpv_audio_device") == f"pulse/{output['sink']}"
         and program.get("has_audio_track") is True
@@ -72,11 +77,14 @@ def program_output_ready(payload: dict) -> bool:
         and program.get("gate_requested") is False
         and program.get("mpv_muted") is False
         and program.get("pulse_muted") is False
-        and program.get("pulse_volume") == 100
+        and type(ao_volume) in (int, float) and math.isclose(ao_volume, 100, rel_tol=0, abs_tol=0.002)
         and type(pid) is int and pid > 0 and pid == program.get("pid")
-        and stream.get("sink_index") == output["index"]
+        and type(stream.get("index")) is int and stream["index"] >= 0
+        and type(stream.get("sink_index")) is int and stream["sink_index"] == output["index"]
+        and all(type(stream.get(key)) is int and stream[key] >= 0 for key in ("pa_generation", "flow_generation"))
         and stream.get("corked") is False
         and stream.get("muted") is False
+        and stream.get("volume_positive") is True
     )
 
 

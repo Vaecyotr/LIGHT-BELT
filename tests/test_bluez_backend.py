@@ -197,7 +197,7 @@ def test_program_pcm_target_is_bound_to_current_mpv_process():
             if args == ("--format=json", "list", "sink-inputs"):
                 return json.dumps([
                     {"index": 19, "sink": 2, "properties": {
-                        "application.name": "LIGHT-BELT-LocalMedia",
+                        "application.name": "LocalMedia with an overridden display name",
                         "application.process.id": "100",
                     }},
                     {"index": 20, "sink": 2, "properties": {

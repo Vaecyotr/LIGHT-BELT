@@ -11,7 +11,7 @@ import re
 import shlex
 from typing import Any
 
-from .bluetooth import AudioPolicyConflict, BackendUnavailable
+from .bluetooth import AudioInfrastructureUnavailable, AudioPolicyConflict, BackendUnavailable
 
 
 def pulse_volume_positive(item: dict[str, Any]) -> bool:
@@ -38,7 +38,6 @@ class PulseAudioRouter:
         self._watch_process = None
         self._watch_callback = None
         self._generation = 0
-        self._program_topology_revision = 0
         self._route_graph_revision = 0
         self._flow_generations: dict[tuple[str, int], int] = {}
         self._flow_generation_counter = itertools.count(1)
@@ -52,28 +51,24 @@ class PulseAudioRouter:
         """Return the observed lifecycle generation of one PA stream index."""
         return self._flow_generations.get((kind, index), 0)
 
-    @property
-    def program_topology_revision(self) -> int:
-        return self._program_topology_revision
-
-    def _observe_event(self, event: str) -> None:
+    def _observe_event(self, event: str) -> bool:
         match = re.search(
             r"Event '(new|remove|change)' on (sink-input|source-output|source|sink|server|module|card) #(\d+)",
             event,
         )
         if match:
             action, kind, index = match.groups()
-            if kind in {"sink-input", "sink", "server"}:
-                self._program_topology_revision += 1
-            if kind in {"sink-input", "source-output", "source", "module", "server"}:
+            if action in {"new", "remove"} and kind in {"sink-input", "source-output", "source", "module"}:
                 self._route_graph_revision += 1
-            if kind not in {"sink-input", "source-output", "source", "card"}:
-                return
+            if kind not in {"sink", "sink-input", "source-output", "source", "card"}:
+                return True
             key = (kind, int(index))
             if action == "new":
                 self._flow_generations[key] = next(self._flow_generation_counter)
             elif action == "remove":
                 self._flow_generations.pop(key, None)
+            return True
+        return False
 
     async def _invalidate_observation(self) -> None:
         self._generation += 1
@@ -121,7 +116,8 @@ class PulseAudioRouter:
                         stream = await stream
                     async for event in stream:
                         delay = 0.2
-                        self._observe_event(str(event))
+                        if not self._observe_event(str(event)):
+                            continue
                         result = self._watch_callback()
                         if hasattr(result, "__await__"):
                             await result
@@ -140,7 +136,10 @@ class PulseAudioRouter:
                         if not line:
                             break
                         delay = 0.2
-                        self._observe_event(line.decode(errors="replace"))
+                        # Each pactl query opens a client. Reacting to its
+                        # client events would schedule another query.
+                        if not self._observe_event(line.decode(errors="replace")):
+                            continue
                         result = self._watch_callback()
                         if hasattr(result, "__await__"):
                             await result
@@ -346,15 +345,17 @@ class PulseAudioRouter:
 
     async def assert_no_phone_route(self, *, ignore_owned: bool = False) -> None:
         """Check the capture-to-playback graph for competing Bluetooth output."""
-        revision = (self.generation, self._route_graph_revision)
-        sources = json.loads(await self._runner("--format=json", "list", "sources"))
-        source_outputs = json.loads(
-            await self._runner("--format=json", "list", "source-outputs")
-        )
-        modules = await self._runner("list", "short", "modules")
-        inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
-        if (self.generation, self._route_graph_revision) != revision:
-            raise BackendUnavailable("PulseAudio route graph changed during inspection")
+        for _ in range(2):
+            revision = (self.generation, self._route_graph_revision)
+            sources = json.loads(await self._runner("--format=json", "list", "sources"))
+            modules = await self._runner("list", "short", "modules")
+            inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
+            # A capture can move without a new stream or module.
+            source_outputs = json.loads(await self._runner("--format=json", "list", "source-outputs"))
+            if (self.generation, self._route_graph_revision) == revision:
+                break
+        else:
+            raise AudioInfrastructureUnavailable("PulseAudio route graph changed during inspection")
         if any(not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
                for rows in (sources, source_outputs, inputs)) or any("index" not in row for row in sources):
             raise BackendUnavailable("PulseAudio returned a malformed route graph")

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from host_services.bluetooth import AudioSystem, BackendUnavailable
+from host_services.bluetooth import AudioPolicyConflict, AudioSystem, BackendUnavailable
 from host_services.audio_routing import PulseAudioRouter
 
 
@@ -132,6 +132,124 @@ async def _manual_speaker_choice_of_idle_connected_phone_waits_without_route():
 
 def test_route_switch_gates_program_then_closes_old_before_opening_new():
     asyncio.run(_route_switch_gates_program_then_closes_old_before_opening_new())
+
+
+def test_failed_target_preflight_preserves_current_speaker_route_and_target():
+    class BUnavailableBackend(Backend):
+        async def preflight_speaker_route(self, device_id):
+            if device_id == "b":
+                raise BackendUnavailable("B output is unavailable")
+
+    async def run():
+        backend = BUnavailableBackend()
+        backend.speaker_active = {"a": True, "b": True}
+        backend.set_speaker_route = lambda device_id: _route(backend, device_id)
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        await system.start()
+        try:
+            assert system.snapshot()["speaker"]["device"] == "a"
+            current_route = system._route
+            current_target = system.snapshot()["digital_target"]
+            with pytest.raises(BackendUnavailable, match="B output is unavailable"):
+                await system.set_speaker("b")
+            assert system._route is current_route
+            assert system.snapshot()["speaker"]["device"] == "a"
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            assert system.snapshot()["digital_target"] == current_target
+            assert not any(call == ("close",) for call in backend.calls)
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
+async def _route(backend, device):
+    backend.calls.append(("open", device))
+    return {"device": device, "verified": True, "digital_target": {"device": "monitor-A"}}
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_partial_switch_failure_reports_observed_route_and_preserves_exclusivity(closed):
+    class PartialBackend(Backend):
+        actual = None
+
+        async def snapshot(self):
+            return {**await super().snapshot(), "speaker_route": self.actual}
+
+        async def set_speaker_route(self, device_id):
+            self.actual = await _route(self, device_id)
+            return self.actual
+
+        async def close_speaker_route(self):
+            if closed:
+                self.actual = None
+            raise BackendUnavailable("lost acknowledgement while closing A")
+
+        async def assert_no_phone_route(self):
+            if self.actual:
+                raise BackendUnavailable("A still owns the output")
+
+    async def run():
+        backend = PartialBackend()
+        backend.speaker_active = {"a": True, "b": True}
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        await system.start()
+        try:
+            with pytest.raises(BackendUnavailable, match="lost acknowledgement"):
+                await system.set_speaker("b")
+            state = system.snapshot()
+            assert backend.calls == [("open", "a")]
+            assert gates[-1] is not closed
+            if closed:
+                assert state["speaker"]["status"] == "fault"
+                assert state["digital_target"] is None
+            else:
+                assert state["speaker"]["device"] == "a"
+                assert state["speaker"]["status"] == "routed"
+                assert state["digital_target"] == {"device": "monitor-A"}
+        finally:
+            backend.close_speaker_route = lambda: _noop(None)
+            await system.close()
+
+    asyncio.run(run())
+
+
+def test_open_acknowledgement_failure_does_not_unload_verified_new_route():
+    class OpenedBackend(Backend):
+        actual = None
+
+        async def snapshot(self):
+            return {**await super().snapshot(), "speaker_route": self.actual}
+
+        async def set_speaker_route(self, device_id):
+            self.calls.append(("open", device_id))
+            self.actual = {"device": device_id, "verified": True,
+                           "digital_target": {"device": f"monitor-{device_id}"}}
+            if device_id == "b":
+                raise BackendUnavailable("lost B open acknowledgement")
+            return self.actual
+
+        async def close_speaker_route(self):
+            self.actual = None
+            await super().close_speaker_route()
+
+    async def run():
+        backend = OpenedBackend()
+        backend.speaker_active = {"a": True, "b": True}
+        system = AudioSystem(backend, gate_mpv=_noop)
+        await system.start()
+        try:
+            with pytest.raises(BackendUnavailable, match="lost B open acknowledgement"):
+                await system.set_speaker("b")
+            assert system.snapshot()["speaker"]["device"] == "b"
+            assert system.snapshot()["digital_target"] == {"device": "monitor-b"}
+            assert backend.calls == [("open", "a"), ("close",), ("open", "b")]
+        finally:
+            await system.close()
+
+    asyncio.run(run())
 
 
 async def _route_switch_gates_program_then_closes_old_before_opening_new():
@@ -302,7 +420,7 @@ async def _pulse_subscribe_events_trigger_reconciliation_and_monitor_closes_clea
 
     router = PulseAudioRouter(subscriber=subscription)
     await router.start_monitor(changed)
-    await events.put("sink-input changed")
+    await events.put("Event 'change' on sink-input #21")
     await asyncio.wait_for(seen.wait(), 0.5)
     await router.stop_monitor()
     assert router._watch_task is None
@@ -597,6 +715,50 @@ def test_preflight_rechecks_prerequisite_without_periodically_gating_program():
     asyncio.run(run())
 
 
+def test_route_conflict_after_preflight_retries_when_fresh_preflight_proves_clear():
+    class ConflictBackend(Backend):
+        conflict = False
+        injected = False
+
+        async def preflight_speaker_route(self, _device):
+            if self.conflict:
+                raise AudioPolicyConflict("foreign route is still present")
+
+        async def set_speaker_route(self, device_id):
+            if not self.injected:
+                self.injected = self.conflict = True
+                self.calls.append(("race", device_id))
+                raise AudioPolicyConflict("foreign route appeared after preflight")
+            return await super().set_speaker_route(device_id)
+
+        async def assert_no_phone_route(self):
+            if self.conflict:
+                raise AudioPolicyConflict("foreign route is still present")
+
+    async def run():
+        backend = ConflictBackend()
+        backend.speaker_active["a"] = False
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        await system.start()
+        try:
+            backend.speaker_active["a"] = True
+            with pytest.raises(BackendUnavailable, match="appeared after preflight"):
+                await system.set_speaker("a")
+            for _ in range(3):
+                await backend.callbacks()
+            assert backend.calls == [("race", "a")]
+            backend.conflict = False
+            await backend.callbacks()
+            assert backend.calls == [("race", "a"), ("open", "a")]
+            assert system.snapshot()["speaker"]["device"] == "a"
+            assert gates[-1] is True
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
 def test_phone_recording_without_playback_is_safe_even_with_invalid_bluetooth_policy():
     async def runner(*args):
         return {
@@ -618,5 +780,32 @@ def test_failed_bluez_startup_cleanup_does_not_invalidate_unstarted_pulse_monito
         for _ in range(3):
             await router.stop_monitor()
         assert router.generation == 0
+
+    asyncio.run(run())
+
+
+def test_subscription_ignores_introspection_clients_but_tracks_streams():
+    async def run():
+        delivered = asyncio.Event()
+        updates = []
+
+        async def subscription():
+            for event in ("Event 'new' on client #4", "Event 'remove' on client #4",
+                          "Event 'new' on sink-input #21"):
+                yield event
+            await asyncio.Event().wait()
+
+        async def changed():
+            updates.append(True)
+            if router.flow_generation("sink-input", 21):
+                delivered.set()
+
+        router = PulseAudioRouter(subscriber=subscription)
+        await router.start_monitor(changed)
+        try:
+            await asyncio.wait_for(delivered.wait(), 1)
+            assert updates == [True]
+        finally:
+            await router.stop_monitor()
 
     asyncio.run(run())

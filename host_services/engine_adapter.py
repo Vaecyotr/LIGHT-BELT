@@ -667,7 +667,7 @@ _display_session_id = None
 _program_audio_observation: dict[str, Any] = {}
 _program_audio_recovery = None
 _PROGRAM_AUDIO_SETTLE_SECONDS = 8
-_PROGRAM_AUDIO_MAX_RELOADS = 2
+_PROGRAM_AUDIO_MAX_RETRY_SECONDS = 32
 _PROGRAM_AUDIO_OBSERVATION_SECONDS = 3
 
 
@@ -1089,8 +1089,7 @@ def _set_managed_mute(client, muted, backend):
         _verify_audio_property(client, "mute", False)
 
 
-def _fresh_program_audio(probe):
-    audio = probe() if probe else {}
+def _fresh_program_audio(audio):
     if not isinstance(audio, dict):
         return None
     at = audio.get("program_observed_at")
@@ -1127,7 +1126,8 @@ def _recover_program_output(client, requested, configured, backend, audio):
     now = time.monotonic()
     recovery = _program_audio_recovery
     if recovery is None or recovery["key"] != key:
-        recovery = {"key": key, "retry_at": now + _PROGRAM_AUDIO_SETTLE_SECONDS, "attempts": 0}
+        recovery = {"key": key, "retry_at": now + _PROGRAM_AUDIO_SETTLE_SECONDS,
+                    "delay": _PROGRAM_AUDIO_SETTLE_SECONDS}
         _program_audio_recovery = recovery
         if configured != requested:
             client._command(["set_property", "audio-device", requested])
@@ -1142,15 +1142,14 @@ def _recover_program_output(client, requested, configured, backend, audio):
                 return False
         except MpvUnavailableError:
             pass
-    if recovery["attempts"] >= _PROGRAM_AUDIO_MAX_RELOADS:
-        return True
-    recovery["attempts"] += 1
-    recovery["retry_at"] = now + _PROGRAM_AUDIO_SETTLE_SECONDS * (recovery["attempts"] + 1)
+    recovery["delay"] = min(recovery["delay"] * 2,
+                            _PROGRAM_AUDIO_MAX_RETRY_SECONDS)
+    recovery["retry_at"] = now + recovery["delay"]
     if configured != requested:
         client._command(["set_property", "audio-device", requested])
     elif requested != "null/" and backend is not None:
         client._command(["ao-reload"])
-    return False
+    return True
 
 
 def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None, ipc_error=None):
@@ -1184,10 +1183,26 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
                 observed["reason"] = "program has no selected audio track"
                 return
             media_identity = _mpv_program_identity(client)
-            fresh = _fresh_program_audio(probe)
+            sample = probe() if probe else {}
+            fresh = _fresh_program_audio(sample)
             if fresh is None:
+                observed["reason"] = ((sample.get("program_stream_error") if isinstance(sample, dict) else None)
+                                      or "waiting for a current PulseAudio observation")
+                previous = _program_audio_observation
+                identity = previous.get("route_identity")
+                # A failed read cannot issue a new release. Keep an already
+                # open output only for the remaining life of its prior proof.
+                if (identity and isinstance(sample, dict) and not sample.get("program_route_changed")
+                        and _program_observation_age() is not None
+                        and identity[2] == media_identity
+                        and backend == "pulse" and configured == previous.get("mpv_audio_device")
+                        and not _route_gate and not _preference("muted")
+                        and previous.get("mpv_muted") is False
+                        and _mpv_audio_property(client, "mute") is False):
+                    reason = observed["reason"]
+                    observed.update(previous, observation_error=reason)
+                    return
                 _set_managed_mute(client, True, backend)
-                observed["reason"] = "waiting for a current PulseAudio observation"
                 return
             output = fresh.get("audio_output", {})
             sink = output.get("sink") if output.get("available") else None
@@ -1205,13 +1220,12 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
                         _verify_audio_property(client, "ao-mute", True)
                     except MpvUnavailableError as exc:
                         observed["pulse_mute_error"] = str(exc)
-                failed = _recover_program_output(client, requested, configured, backend, fresh)
+                retrying = _recover_program_output(client, requested, configured, backend, fresh)
                 observed["reason"] = output.get("reason") or (
-                    "PulseAudio output recovery exhausted" if failed else
+                    "PulseAudio did not establish the program output; recovery will retry" if retrying else
+                    "no PulseAudio sink-input matches the current mpv process" if backend == "pulse" and not fresh.get("program_stream") else
                     "waiting for mpv on the requested PulseAudio sink"
                 )
-                if failed:
-                    _audio_application_error = observed["reason"]
                 return
             active_route = (client, _session_generation, media_identity, route)
             effective = _route_gate or _preference("muted")
@@ -1235,7 +1249,7 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
                 pulse_volume = _verify_audio_property(client, "ao-volume", 100)
             observed.update(mpv_volume=mpv_volume / 100, pulse_volume=pulse_volume)
             if opening:
-                confirmed = _fresh_program_audio(probe)
+                confirmed = _fresh_program_audio(probe())
                 if (not confirmed or _program_route_identity(confirmed, pid) != route
                         or _mpv_audio_property(client, "current-ao") != "pulse"
                         or _mpv_audio_property(client, "audio-device") != requested
@@ -1243,14 +1257,14 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
                     observed["reason"] = "mpv or PulseAudio route changed before mute release"
                     return
                 _verify_audio_property(client, "ao-mute", False)
-                fresh = _fresh_program_audio(probe)
+                fresh = _fresh_program_audio(probe())
                 if (not fresh or _program_route_identity(fresh, pid) != route
                         or fresh["program_stream"].get("muted") is not False
                         or _mpv_program_identity(client) != media_identity):
                     observed["reason"] = "mpv or PulseAudio route changed during mute release"
                     return
                 _verify_audio_property(client, "mute", False)
-                fresh = _fresh_program_audio(probe)
+                fresh = _fresh_program_audio(probe())
                 if (not fresh or _program_route_identity(fresh, pid) != route
                         or fresh["program_stream"].get("muted") is not False
                         or _mpv_program_identity(client) != media_identity):
@@ -1259,15 +1273,20 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
                     return
             else:
                 if closing or volume_changed or pulse_volume_changed:
-                    fresh = _fresh_program_audio(probe)
+                    fresh = _fresh_program_audio(probe())
                 if (not fresh or _program_route_identity(fresh, pid) != route
                         or _mpv_program_identity(client) != media_identity):
                     _verify_audio_property(client, "mute", True)
                     observed["reason"] = "mpv or PulseAudio route changed during state reconciliation"
                     return
+            if fresh["program_stream"].get("muted") is not effective:
+                observed["reason"] = "PulseAudio stream mute disagrees with mpv audio controls"
+                return
             observed["pulse_stream"] = fresh["program_stream"]
             observed["route_identity"] = active_route
             observed["confirmed_at"] = fresh["program_observed_at"]
+            observed["mpv_paused"] = _mpv_audio_property(client, "pause")
+            observed["pulse_output"] = fresh["audio_output"]
             observed["route_verified"] = True
             observed["mpv_muted"] = effective
             observed["pulse_muted"] = effective
@@ -1326,7 +1345,13 @@ def control_snapshot():
                 if _program_audio_observation.get("playback_generation") == _session_generation
                 else {"route_verified": False, "reason": "current program audio has not been observed"}
             )
+            age = _program_observation_age()
+            program_audio["observation_age_ms"] = None if age is None else age * 1000
+            if age is None or program_audio.get("observation_error"):
+                program_audio["route_verified"] = False
         output = facts.get("audio_output", {})
+        if program_audio.get("route_verified"):
+            output = program_audio.get("pulse_output", output)
         output_open = (
             output.get("available") and output.get("muted") is False and output.get("volume_positive")
         )
@@ -1338,6 +1363,7 @@ def control_snapshot():
             and (not MANAGED_PULSE_AUDIO or (
                 output_open and program_audio.get("route_verified")
                 and program_audio.get("pid") == program_mpv_pid()
+                and program_audio.get("mpv_paused") is False
                 and program_audio.get("mpv_muted") is False
                 and program_audio.get("pulse_muted") is False
                 and bool(program_audio.get("mpv_volume"))
@@ -1363,8 +1389,8 @@ def control_snapshot():
         return {"video":{"state":playback,"volume":_preference("volume"),
                          "user_muted":_preference("muted")}, "speaker":speaker,
                 "bluetooth":facts.get("bluetooth",{"available":False,"devices":[]}),
-                "audio_output_available": bool(facts.get("audio_output_available")),
-                "audio_output": facts.get("audio_output", {"available": False}),
+                "audio_output_available": bool(output.get("available", facts.get("audio_output_available"))),
+                "audio_output": output or {"available": False},
                 **({"program_audio": program_audio} if MANAGED_PULSE_AUDIO else {}),
                 "lighting":{"intent":prefs.data["intent"],"intent_token":prefs.token,
                             "off_status":off_status,
@@ -2237,13 +2263,26 @@ def get_audio() -> dict:
         return data
 
 
-def _managed_audio_application():
+def _program_observation_age():
     route = _program_audio_observation.get("route_identity")
-    applied = bool(
-        not _audio_pending and route and route[0] is _mpv and route[1] == _session_generation
-        and (_mpv_proc is None or _mpv_proc.poll() is None)
-        and route[2][2] == (_mpv_observer or {}).get("audio_epoch", 0)
-        and time.monotonic() - _program_audio_observation["confirmed_at"] <= _PROGRAM_AUDIO_OBSERVATION_SECONDS
+    if (not route or route[0] is not _mpv or route[1] != _session_generation
+            or route[2][2] != (_mpv_observer or {}).get("audio_epoch", 0)
+            or _program_audio_observation.get("pid") != program_mpv_pid()):
+        return None
+    router = getattr(getattr(_audio_system, "backend", None), "router", None)
+    if router is not None:
+        _, pa_generation, flow_generation, _, index, *_ = route[3]
+        if (router.generation != pa_generation
+                or router.flow_generation("sink-input", index) != flow_generation):
+            return None
+    age = time.monotonic() - _program_audio_observation["confirmed_at"]
+    return age if 0 <= age <= _PROGRAM_AUDIO_OBSERVATION_SECONDS else None
+
+
+def _managed_audio_application():
+    applied = (
+        not _audio_pending and _program_observation_age() is not None
+        and not _program_audio_observation.get("observation_error")
     )
     return {
         "mpv_applied": applied,

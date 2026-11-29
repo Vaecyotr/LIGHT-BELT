@@ -19,6 +19,13 @@ mpv process. It plays a generated 440 Hz stereo WAV and validates:
   gating, and returns after release, AO reload and sink replacement.
 - **Competing route detection** with an actual PulseAudio loopback fed by a
   virtual source using the BlueZ naming convention.
+- **Live subscription and interruption checks** with a renamed mpv client, a
+  real unrelated sink-input volume event arriving inside the observation window,
+  client queries, an injected introspection failure, and a real stream move
+  while the Host is preparing to release mute.
+- **Phone switching** with simulated phone identities and actual PulseAudio
+  loopbacks. A rejected request to switch to B preserves A's routed stream,
+  its monitor target and directed PCM. A later successful request switches to B.
 
 The virtual sinks provide no physical speaker or Bluetooth transport evidence.
 The NanoPC-T6 acceptance steps live in

@@ -81,7 +81,12 @@ of interest are:
   selected-track presence, observed mpv backend and device option, route
   verification, temporary gate, read-back mpv/PulseAudio volume and mute,
   owned PulseAudio input and its generation, plus any route or track error.
-  Missing observations are unknown. PulseAudio sink and stream fields are
+  For a verified program route, `observation_age_ms` reports the age of the
+  current observation and `mpv_paused` reports the player's actual pause flag.
+  A failed read clears the verified report until fresh evidence returns. An
+  already-open route can continue for the remaining lifetime of its last
+  proof when there is no observed identity change or competing-output gate.
+  PulseAudio sink and stream fields are
   sampled independently from mpv property reads and can briefly differ during
   a transition. `data.lighting.analysis` describes the selected analysis source
   and capture state.

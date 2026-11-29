@@ -12,7 +12,7 @@ class MpvAudio:
         self.properties = {
             "idle-active": False, "current-ao": "pulse", "audio-device": "pulse/target",
             "mute": True, "ao-mute": True, "volume": 0, "ao-volume": 0,
-            "path": "program.wav", "aid": 1,
+            "path": "program.wav", "aid": 1, "pause": False,
         }
         self.commands = []
         self.on_command = lambda: None
@@ -181,7 +181,7 @@ def test_stale_observation_and_live_ao_wait_without_rebuilding(audio_runtime, mo
     assert player.properties["mute"] is False
 
 
-def test_delayed_device_activation_then_confirmed_failure_has_bounded_reload(audio_runtime, monkeypatch):
+def test_delayed_device_activation_then_confirmed_failure_limits_reload_frequency(audio_runtime, monkeypatch):
     player, facts, observe, _probe = audio_runtime
     now = [10]
     monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
@@ -193,7 +193,7 @@ def test_delayed_device_activation_then_confirmed_failure_has_bounded_reload(aud
     assert ["ao-reload"] not in player.commands
     for now[0] in (20, 33, 50, 80, 100):
         observe()
-    assert player.commands.count(["ao-reload"]) == 2
+    assert player.commands.count(["ao-reload"]) == 3
     assert not any(command[1:] == ["audio-device", "null/"] for command in player.commands)
 
 
@@ -209,6 +209,82 @@ def test_missing_pulse_stream_does_not_block_recovery_when_ao_mute_fails(audio_r
     observe()
     assert player.properties["mute"] is True
     assert player.commands.count(["ao-reload"]) == 1
+
+
+def test_recover_after_transient_ao_failure_outlasts_initial_attempts(audio_runtime, monkeypatch):
+    player, facts, observe, _probe = audio_runtime
+    now = [10]
+    monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
+    player.properties.update({"current-ao": "null", "ao-mute": None})
+    good_stream = facts["program_stream"]
+    facts["program_stream"] = None
+
+    def recover_ao():
+        if now[0] == 100 and player.commands[-1] == ["ao-reload"]:
+            player.properties.update({"current-ao": "pulse", "ao-mute": True})
+            facts["program_stream"] = good_stream
+
+    player.on_command = recover_ao
+    for now[0] in (10, 20, 40, 45, 100, 101):
+        observe()
+    assert player.properties["mute"] is False
+    assert player.commands.count(["ao-reload"]) == 3
+
+
+def test_short_probe_failure_keeps_current_playback_but_not_applied_report(audio_runtime, monkeypatch):
+    player, _facts, observe, probe = audio_runtime
+    now = [10]
+    monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
+    observe()
+    player.commands.clear()
+    now[0] = 11
+    observe(read=lambda: {**probe(), "program_stream_error": "temporary pactl timeout"})
+    assert host.get_audio()["mpv_applied"] is False
+    assert player.properties["mute"] is False
+    observe()
+    assert player.commands == []
+    now[0] = 15
+    observe(read=lambda: {})
+    assert player.properties["mute"] is True
+
+
+def test_control_state_reflects_actual_pause_and_expired_route(audio_runtime, monkeypatch):
+    from host_services.control_preferences import ControlPreferences
+
+    player, facts, observe, _probe = audio_runtime
+    monkeypatch.setattr(host, "_preferences", ControlPreferences(None))
+    now = [10]
+    monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
+    facts["audio_output"].update(muted=False, volume_positive=True)
+    facts["program_stream"].update(corked=False, volume_positive=True)
+    observe()
+    assert host.control_snapshot()["speaker"]["kind"] == "program"
+    player.properties["pause"] = True
+    observe()
+    assert host.get_audio()["mpv_applied"] is True
+    assert host.control_snapshot()["speaker"]["kind"] == "none"
+    player.properties["pause"] = False
+    observe()
+    assert host.control_snapshot()["speaker"]["kind"] == "program"
+    now[0] = 14
+    state = host.control_snapshot()
+    assert state["speaker"]["kind"] == "none"
+    assert state["program_audio"]["route_verified"] is False
+    assert host.get_audio()["mpv_applied"] is False
+
+
+def test_steady_route_does_not_report_applied_with_conflicting_pulse_mute(audio_runtime):
+    player, _facts, observe, probe = audio_runtime
+    observe()
+    assert host.get_audio()["mpv_applied"] is True
+
+    def conflicting_read():
+        sample = probe()
+        sample["program_stream"]["muted"] = True
+        return sample
+
+    observe(read=conflicting_read)
+    assert host.get_audio()["mpv_applied"] is False
 
 
 def test_existing_output_is_rechecked_after_volume_write(audio_runtime):

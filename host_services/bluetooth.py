@@ -437,7 +437,7 @@ class AudioSystem:
             await self._on_backend_event()
 
     async def _reconcile_locked(
-        self, facts: dict[str, Any], *, immediate=False
+        self, facts: dict[str, Any], *, immediate=False, preflighted=False
     ) -> None:
         devices = facts.get("devices", [])
         active = [d for d in devices if d.get("connected") and _device_active(d, facts)]
@@ -579,18 +579,19 @@ class AudioSystem:
             self._snapshot["speaker"] = {"device": target_id, "status": "waiting", "route": None}
             return
         preflight = getattr(self.backend, "preflight_speaker_route", None)
-        if preflight is not None:
+        if preflight is not None and not preflighted:
             try:
                 await preflight(target_id)
             except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
                 await self._speaker_fault(target_id, str(exc))
                 return
-        await self._revoke_lighting_source()
-        await self._gate_program(True, verify=True)
-        if self._route is not None:
-            self._route_repair_probes = 0
-        await self._close_route_locked()
+        replaced = self._route
         try:
+            await self._revoke_lighting_source()
+            await self._gate_program(True, verify=True)
+            if replaced is not None:
+                self._route_repair_probes = 0
+            await self._close_route_locked()
             route = await self.backend.set_speaker_route(target_id)
             if not route or not route.get("verified"):
                 raise BackendUnavailable("speaker route readback failed")
@@ -610,11 +611,36 @@ class AudioSystem:
         except Exception as exc:
             reason = str(exc)
             try:
-                await self._close_route_locked()
-                await self._speaker_fault(target_id, reason, failed_signature=route_signature)
+                if not await self._retain_observed_speaker_after_failure():
+                    # Preflight can independently observe a cleared conflict
+                    # or a stable graph. Failed creation gives no such proof.
+                    signature = None if isinstance(exc, (AudioPolicyConflict, AudioInfrastructureUnavailable)) else route_signature
+                    await self._speaker_fault(target_id, reason, failed_signature=signature)
             finally:
                 await self.notify()
             raise BackendUnavailable(reason) from exc
+
+    async def _retain_observed_speaker_after_failure(self) -> bool:
+        try:
+            facts = await self.backend.snapshot()
+            actual = facts.get("speaker_route")
+            if actual and actual.get("verified") and not facts.get("route_error"):
+                await self._gate_program(True)
+                self._route = dict(actual)
+                self._selected = None
+                inspect = getattr(self.backend, "speaker_route_healthy", None)
+                healthy = inspect is None or await inspect(self._route)
+                self._snapshot.update(
+                    speaker={"device": actual["device"], "status": "routed" if healthy else "waiting",
+                             "route": self._route if healthy else None},
+                    digital_target=(facts.get("digital_target") or actual.get("digital_target")) if healthy else None,
+                )
+                return True
+            if "speaker_route" in facts and not facts.get("route_error"):
+                self._route = None
+        except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
+            _log.warning("Unable to re-observe speaker after switch failure: %s", exc)
+        return False
 
     async def _speaker_fault(self, device, reason, *, failed_signature=None):
         if failed_signature is not None:
@@ -783,20 +809,36 @@ class AudioSystem:
     async def set_speaker(self, device_id: str | None) -> dict[str, Any]:
         async with self._lock:
             facts = await self._refresh()
-            if device_id is not None and not any(
-                d.get("id") == device_id and d.get("connected")
-                for d in facts.get("devices", [])
+            target = next(
+                (d for d in facts.get("devices", []) if d.get("id") == device_id and d.get("connected")),
+                None,
+            )
+            if device_id is not None and target is None:
+                raise BackendUnavailable("speaker target must be an accepted connected device")
+            preflighted = False
+            if (
+                device_id is not None
+                and device_id != (self._route or {}).get("device")
+                and target is not None
+                and _device_active(target, facts)
             ):
-                raise BackendUnavailable(
-                    "speaker target must be an accepted connected device"
-                )
+                preflight = getattr(self.backend, "preflight_speaker_route", None)
+                if preflight is not None:
+                    try:
+                        await preflight(device_id)
+                        preflighted = True
+                    except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
+                        if self._route is not None and not await self._retain_observed_speaker_after_failure():
+                            if self._route is None:
+                                await self._speaker_fault(device_id, str(exc))
+                        raise BackendUnavailable(str(exc)) from exc
             self._selected = device_id
             self._failed_route = None
             self._route_repair_probes = 0
             if device_id != self._route_recovery_device:
                 self._route_recovery_hold = False
                 self._route_recovery_device = None
-            await self._reconcile_locked(facts, immediate=True)
+            await self._reconcile_locked(facts, immediate=True, preflighted=preflighted)
             result = self.snapshot()["speaker"]
         await self.notify()
         return result

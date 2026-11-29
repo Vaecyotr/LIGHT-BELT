@@ -105,18 +105,33 @@ def test_program_audio_acceptance_rejects_wrong_sink_and_silent_stream():
     from host_services.runtime_health import program_output_ready
 
     output = {"available": True, "index": 7, "sink": "rt5616", "muted": False, "volume_positive": True}
-    stream = {"pid": 12, "sink_index": 7, "index": 31, "muted": False, "corked": False}
+    stream = {"pid": 12, "sink_index": 7, "index": 31, "muted": False, "corked": False,
+              "volume_positive": True, "pa_generation": 0, "flow_generation": 1}
     program = {
         "pid": 12, "mpv_backend": "pulse", "mpv_audio_device": "pulse/rt5616",
         "has_audio_track": True, "route_verified": True, "gate_requested": False,
         "mpv_muted": False, "mpv_volume": 0.6, "pulse_muted": False, "pulse_volume": 100,
-        "pulse_stream": stream,
+        "pulse_stream": stream, "observation_age_ms": 20, "mpv_paused": False,
     }
     payload = {"ok": True, "data": {
         "video": {"state": "playing", "volume": 0.6, "user_muted": False},
         "speaker": {"kind": "program"}, "audio_output": output, "program_audio": program,
     }}
 
+    assert program_output_ready(payload)
+    for record, field, invalid in (
+        (stream, "volume_positive", False), (stream, "volume_positive", None),
+        (stream, "index", -1), (stream, "pa_generation", None),
+        (program, "mpv_paused", True), (program, "observation_age_ms", -1),
+        (program, "observation_age_ms", float("nan")), (program, "observation_age_ms", 3001),
+        (program, "pulse_volume", True), (program, "pulse_volume", 99.9),
+        (program, "mpv_volume", float("inf")),
+    ):
+        original = record[field]
+        record[field] = invalid
+        assert not program_output_ready(payload), field
+        record[field] = original
+    program["pulse_volume"] = 99.999
     assert program_output_ready(payload)
     stream["sink_index"] = 8
     assert not program_output_ready(payload)

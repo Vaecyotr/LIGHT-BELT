@@ -119,7 +119,7 @@ pactl --format=json list source-outputs
 pactl list short modules
 ```
 
-软件判定使用 `program_audio` 的选轨、mpv `current-ao=pulse`、mpv PID 和真实 sink-input、流级与 sink 静音及音量。用当前流索引和 sink 的 monitor 名称采集已知有声片段。每次重建流后重新读取索引和代际。
+软件判定使用 `program_audio` 的选轨、mpv `current-ao=pulse`、实际暂停状态、当前观测年龄、mpv PID 和真实 sink-input，以及流级与 sink 的静音和音量。用当前流索引和 sink 的 monitor 名称采集已知有声片段。每次重建流后重新读取索引和代际。
 
 ```bash
 # 替换为当前已核对的 monitor 名和节目 sink-input 索引

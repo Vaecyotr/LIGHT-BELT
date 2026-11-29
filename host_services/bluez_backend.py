@@ -359,7 +359,6 @@ class LinuxBluezBackend:
     async def program_audio_facts(self, *, converge: bool = True) -> dict[str, Any]:
         started = time.monotonic()
         generation = self.router.generation
-        revision = self.router.program_topology_revision
         facts = {"audio_output": {"available": False}, "audio_output_available": False,
                  "program_observed_at": started, "program_pa_generation": generation,
                  "program_stream": None, "program_stream_error": None}
@@ -367,6 +366,8 @@ class LinuxBluezBackend:
             server = await self._program_pulse_server() if not converge else None
             output = (await self._audio_output_observation() if converge
                       else await self._audio_output_observation(converge=False))
+            sink_index = output.get("index")
+            sink_generation = self.router.flow_generation("sink", sink_index)
             facts.update(audio_output=output, audio_output_available=output["available"])
             if self.program_pid is None:
                 return facts
@@ -375,11 +376,15 @@ class LinuxBluezBackend:
                 if output.get("observation_error"):
                     raise BackendUnavailable(output.get("reason") or "unable to inspect the program sink")
                 if await self._program_pulse_server() != server:
+                    facts["program_route_changed"] = True
                     raise BackendUnavailable("PulseAudio server or default sink changed during program observation")
                 facts["program_pa_cookie"] = server[0]
-            if (self.router.generation != generation or
-                    not converge and self.router.program_topology_revision != revision):
-                raise BackendUnavailable("PulseAudio changed during program observation")
+            if (self.router.generation != generation
+                    or self.router.flow_generation("sink", sink_index) != sink_generation
+                    or stream is not None and self.router.flow_generation(
+                        "sink-input", stream["index"]) != stream["flow_generation"]):
+                facts["program_route_changed"] = True
+                raise BackendUnavailable("PulseAudio program endpoint changed during observation")
             facts["program_stream"] = stream
             facts["program_pcm"] = self._program_pcm_target(output, stream)
         except (BackendUnavailable, OSError, TimeoutError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -1286,11 +1291,12 @@ class LinuxBluezBackend:
         inputs = json.loads(
             await self.router._runner("--format=json", "list", "sink-inputs")
         )
-        matches = [
-            row for row in inputs
-            if row.get("properties", {}).get("application.name") == "LIGHT-BELT-LocalMedia"
-            and (pid is None or str(row["properties"].get("application.process.id")) == str(pid))
-        ]
+        if pid is None:
+            matches = [row for row in inputs
+                       if row.get("properties", {}).get("application.name") == "LIGHT-BELT-LocalMedia"]
+        else:
+            matches = [row for row in inputs
+                       if str(row.get("properties", {}).get("application.process.id")) == str(pid)]
         if len(matches) > 1:
             raise BackendUnavailable("multiple PulseAudio inputs belong to the mpv process")
         if not matches or (self.program_pid is not None and self.program_pid() != pid):
