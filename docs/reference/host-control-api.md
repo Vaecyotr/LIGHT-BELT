@@ -279,7 +279,16 @@ curl.exe -sS -X PUT "$HostUrl/control/speaker" `
   physical connection, mpv IPC and configured fullscreen video output.
   A failed session or compositor probe yields `null` for the affected field.
   `display.session_error` reports the logind or user environment failure.
-  Hardware acceptance also checks the actual screen.
+  `display.mpv_window` contains the observed width and height in mpv OSD
+  units, or `null` when unavailable. A single-pixel dimension fails the
+  fullscreen readiness check. Persistent degeneration during video interrupts
+  the program and allows standby to recover. Hardware acceptance also checks
+  the actual screen.
+- `POST /api/v1/playback/stop` attempts program media, managed lighting and
+  auxiliary cleanup. An `ENGINE_UNAVAILABLE` response can accompany a
+  successfully stopped player. An `MPV_UNAVAILABLE` response signals that
+  media stop could not be established. A repeated stop retries cleanup.
+  Phone playback, lighting intent and the saved program mute remain independent.
 - WLED device reachability, `lighting.node_submissions` and readback report
   different observations. A submitted DDP packet is local UDP evidence.
   A zero destination count permits the current lighting role and media clock

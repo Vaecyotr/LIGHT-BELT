@@ -103,18 +103,30 @@ def capture_identity(root: Path) -> dict:
         return {'commit': None, 'source_clean': False}
 
 
+WAYLAND_WINDOW_PROPERTIES = ('vo-configured', 'fullscreen', 'options/gpu-context', 'osd-dimensions')
+
+
+def fullscreen_wayland_size(properties: dict) -> tuple[int, int] | None:
+    if (properties.get('vo-configured') is not True or properties.get('fullscreen') is not True
+            or properties.get('options/gpu-context') != 'wayland'):
+        return None
+    dimensions = properties.get('osd-dimensions')
+    if not isinstance(dimensions, dict):
+        return None
+    width, height = dimensions.get('w'), dimensions.get('h')
+    if type(width) is int and type(height) is int and width > 0 and height > 0:
+        return width, height
+    return None
+
+
 def check_mpv(ipc_path: str) -> dict:
     from light_engine.media.mpv_adapter import MpvIPCAdapter
     client = MpvIPCAdapter(ipc_path)
     try:
         client.connect()
-        values = {name: client.get_property(name) for name in (
-            'vo-configured', 'fullscreen', 'idle-active', 'options/gpu-context',
-        )}
-        values['mpv_ready'] = (values['vo-configured'] is True
-                               and values['fullscreen'] is True
-                               and isinstance(values['idle-active'], bool)
-                               and values['options/gpu-context'] == 'wayland')
+        values = {name: client.get_property(name) for name in (*WAYLAND_WINDOW_PROPERTIES, 'idle-active')}
+        size = fullscreen_wayland_size(values)
+        values['mpv_ready'] = (isinstance(values['idle-active'], bool) and size is not None and min(size) > 1)
         return values
     finally:
         client.close()

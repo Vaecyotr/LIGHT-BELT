@@ -1,4 +1,4 @@
-# Real mpv, PulseAudio, and D-Bus integration
+# Real mpv, Wayland, PulseAudio, and D-Bus integration
 
 Run these commands from the repository root on a host with Docker.
 
@@ -47,7 +47,37 @@ mpv process. It plays a generated 440 Hz stereo WAV and validates:
   boundary, a real attached PulseAudio capture, and a real virtual sink that
   is published only after the fault clears. The probe controls elapsed time to
   exercise the recovery schedule and measures PCM from the recovered sink.
+- **Playback lifecycle** through the Host playback adapter, real ffprobe, mpv
+  IPC, Weston and PulseAudio. The probe checks preflight rejection, removal of
+  a file between preflight and load, pause/seek, repeated replacement, stale
+  events, selected embedded/external tracks, silent video and audio-only media.
+  It reads the stopped player's clock and idle state on a separate connection
+  and checks for removal of its PulseAudio sink-input. A sender stop exception
+  and a lost mpv stop are injected at their command boundaries.
+- **Independent lighting stop control.** A real managed sender emits a red
+  DDP frame to an independent UDP receiver on loopback. Injecting mpv stop IPC
+  loss reclaims the player while the same sender continues sending new red
+  frames. An explicit lights-off command then sends a black frame and stops
+  the sender. The test enables only the loopback destination in its profile.
+- **Fullscreen window and recovery.** Weston provides 800×600, 960×540 and
+  1×1 virtual outputs. The probe reads actual rendered window screenshots and
+  verifies that a persistent injected 1×1 report during video retires the old
+  process. The Host brings up a fresh idle player. The probe also closes one
+  compositor and starts a new session, checks restart with the same session
+  identity, and verifies that old players and event readers are gone. It checks
+  volume/mute preference after an mpv rebuild.
+  Session selection and DRM presence are controlled inputs. View the stage 03
+  acceptance record for the GNOME and board-level checks.
 
-The virtual sinks provide no physical speaker or Bluetooth transport evidence.
+In an isolated run, pass either environment variable to `docker run` before
+the image name. Each must exit 1 with the corresponding assertion.
+
+| Environment variable | Suppressed action | Expected assertion |
+| --- | --- | --- |
+| `-e LIGHT_BELT_SUPPRESS_PLAYBACK_STOP=1` | Media stop with a sender stop exception | `STOP_IDLE_ORACLE` |
+| `-e LIGHT_BELT_SUPPRESS_WINDOW_RECOVERY=1` | Reclaiming the old mpv after the injected window fault | `WINDOW_RECOVERY_ORACLE` |
+
+The virtual sinks and software compositor provide no physical speaker,
+Bluetooth transport, GNOME/Mutter, GPU driver or HDMI evidence.
 The NanoPC-T6 acceptance steps live in
 [`docs/current/rk3588-bootstrap.md`](../../../docs/current/rk3588-bootstrap.md).

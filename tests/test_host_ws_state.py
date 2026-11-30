@@ -96,6 +96,7 @@ def test_progress_uses_observed_position_and_initializes_late_subscribers(state_
                 "vo-configured": True,
                 "fullscreen": True,
                 "options/gpu-context": "wayland",
+                "osd-dimensions": {"w": 1920, "h": 1080},
                 "track-list": [{"type": "video", "selected": True}],
                 "time-pos": self.position,
             }[command[1]]}

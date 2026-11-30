@@ -29,6 +29,9 @@ class ReplySocket:
     def close(self):
         pass
 
+    def shutdown(self, how):
+        pass
+
 
 def test_ipc_matches_fragmented_reply_after_unrelated_messages():
     def replies(request_id):
@@ -435,6 +438,28 @@ def test_observer_reads_fragmented_events_and_reports_async_error(monkeypatch):
     observer['thread'].join(2)
 
 
+def test_replacement_observer_drains_old_events_while_play_holds_session_lock(monkeypatch):
+    monkeypatch.setattr(host, '_preferences', None)
+    monkeypatch.setattr(host, '_mpv_observer', None)
+    monkeypatch.setattr(host, 'ENGINE_ADAPTER', 'mock')
+    monkeypatch.setattr(host.socket, 'AF_UNIX', 123, raising=False)
+    sock = ReplySocket(lambda _: [])
+    sock.chunks = iter([
+        b'{"event":"end-file","playlist_entry_id":7,"reason":"stop"}\n',
+        b'{"event":"idle"}\n{"event":"start-file","playlist_entry_id":8}\n',
+        b'{"event":"file-loaded"}\n',
+    ])
+    monkeypatch.setattr(host.socket, 'socket', lambda *_: sock)
+    with host._session_lock:
+        observer = host._start_mpv_observer('socket', host._session_generation)
+        try:
+            assert observer['loaded'].wait(1)
+            assert observer['entry_id'] == 8
+        finally:
+            observer['stop'].set()
+    host._close_mpv_observer()
+
+
 def test_real_play_does_not_report_ready_without_file_loaded(monkeypatch):
     monkeypatch.setattr(host, 'ENGINE_ADAPTER', 'real')
     monkeypatch.setitem(host._state, 'playback_state', 'stopped')
@@ -453,14 +478,43 @@ def test_real_play_does_not_report_ready_without_file_loaded(monkeypatch):
 
 
 def test_stop_reports_failure_when_engine_does_not_exit(monkeypatch):
-    monkeypatch.setitem(host._state, 'playback_state', 'playing')
-    monkeypatch.setattr(host, '_mpv', None)
+    monkeypatch.setattr(host, '_state', dict(host._state, playback_state='playing', show_id='show'))
+    player = MagicMock()
+    monkeypatch.setattr(host, '_mpv', player)
+    monkeypatch.setattr(host, '_mpv_proc', None)
     real = MagicMock()
     real.on_playback_stop.side_effect = RuntimeError('cannot stop')
     monkeypatch.setattr(host, '_real_adapter', real)
     data, error = host.playback_stop()
     assert data is None and error == 'ENGINE_UNAVAILABLE'
     assert host._state['playback_state'] == 'error'
+    assert host._state['show_id'] is None
+    player.stop.assert_called_once()
+
+
+def test_stop_reports_sender_failure_after_stopping_media(monkeypatch):
+    monkeypatch.setattr(host, '_state', dict(host._state, playback_state='playing', show_id='show'))
+    player = MagicMock()
+    monkeypatch.setattr(host, '_mpv', player)
+    monkeypatch.setattr(host, '_mpv_proc', None)
+    adapter = MagicMock()
+    monkeypatch.setattr(host, '_real_adapter', adapter)
+    monkeypatch.setattr(host, '_preferences', object())
+
+    def fail_sender(**_):
+        player.stop.assert_called_once()
+        assert host._session_show is None
+        raise OSError('cannot stop sender')
+
+    monkeypatch.setattr(host, '_sync_lighting', fail_sender)
+    data, error = host.playback_stop()
+
+    assert data is None and error == 'ENGINE_UNAVAILABLE'
+    assert host._state['playback_state'] == 'error'
+    adapter.on_playback_stop.assert_called_once()
+
+    monkeypatch.setattr(host, '_sync_lighting', lambda **_: None)
+    assert host.playback_stop()[0]['playback_state'] == 'stopped'
 
 
 def test_stop_media_failure_preserves_error_state_for_retry(monkeypatch):

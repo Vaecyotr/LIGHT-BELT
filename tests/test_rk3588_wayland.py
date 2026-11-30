@@ -36,7 +36,8 @@ def test_mpv_uses_native_wayland_and_immediate_black_window(monkeypatch, tmp_pat
     client._send.side_effect = lambda cmd: {
         "error": "success",
         "data": {"idle-active": True, "vo-configured": True,
-                 "fullscreen": True, "options/gpu-context": "wayland"}[cmd[-1]],
+                 "fullscreen": True, "options/gpu-context": "wayland",
+                 "osd-dimensions": {"w": 1920, "h": 1080}}[cmd[-1]],
     }
     monkeypatch.setattr(engine_adapter, "MpvClient", lambda _path: client)
     process = MagicMock(stderr=iter([]))
@@ -171,17 +172,63 @@ def test_mutter_probe_reads_logical_monitor_tuple_member(reply, ready):
     assert config.mutter_has_logical_output(reply) is ready
 
 
-@pytest.mark.parametrize("vo,fullscreen,ready", [(True, True, True), (False, True, False), (True, False, False)])
-def test_mpv_health_requires_configured_fullscreen_video(monkeypatch, vo, fullscreen, ready):
+@pytest.mark.parametrize("vo,fullscreen,size,ready", [
+    (True, True, {"w": 1366, "h": 768}, True),
+    (False, True, {"w": 1920, "h": 1080}, False),
+    (True, False, {"w": 1920, "h": 1080}, False),
+    (True, True, {"w": 1, "h": 1}, False),
+    (True, True, None, False),
+])
+def test_mpv_health_requires_configured_fullscreen_video(monkeypatch, vo, fullscreen, size, ready):
     from light_engine.media import mpv_adapter
     client = MagicMock()
     values = {"vo-configured": vo, "fullscreen": fullscreen,
-              "idle-active": True, "options/gpu-context": "wayland"}
+              "idle-active": True, "options/gpu-context": "wayland", "osd-dimensions": size}
     client.get_property.side_effect = values.__getitem__
     monkeypatch.setattr(mpv_adapter, "MpvIPCAdapter", lambda _path: client)
     result = runtime_health.check_mpv("audit.sock")
     assert result["mpv_ready"] is ready
     client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("playback", ["playing", "paused"])
+def test_degenerate_window_retires_current_player_without_replaying(monkeypatch, playback):
+    properties = {
+        "idle-active": False, "vo-configured": True, "fullscreen": True,
+        "options/gpu-context": "wayland", "osd-dimensions": {"w": 1, "h": 1},
+        "track-list": [{"type": "video", "selected": True}], "time-pos": 4.25,
+    }
+    player = MagicMock(display_session_id="seat-1")
+    player._send.side_effect = lambda command: {"error": "success", "data": properties[command[1]]}
+    monkeypatch.setattr(engine_adapter, "_mpv", player)
+    monkeypatch.setattr(engine_adapter, "_mpv_proc", MagicMock(poll=MagicMock(return_value=None)))
+    monkeypatch.setattr(engine_adapter, "_session_generation", 21)
+    monkeypatch.setattr(engine_adapter, "_session_show", {"show_id": "video"})
+    monkeypatch.setattr(engine_adapter, "_display_session_id", "seat-1")
+    monkeypatch.setattr(engine_adapter, "_detect_video_available", lambda: True)
+    monkeypatch.setattr(engine_adapter, "_state", {**engine_adapter._state, "playback_state": playback})
+    monkeypatch.setattr(engine_adapter, "_media_observation", dict(engine_adapter._media_observation))
+    monkeypatch.setattr(engine_adapter, "_real_adapter", None)
+    monkeypatch.setattr(engine_adapter, "_mpv_observer", None)
+    discard = MagicMock()
+    monkeypatch.setattr(engine_adapter, "_discard_mpv", discard)
+
+    engine_adapter.observe_media()
+    assert engine_adapter.get_status()["display"]["mpv_vo"] is False
+    assert engine_adapter._state["playback_state"] == playback
+    properties["osd-dimensions"] = {"w": 1366, "h": 768}
+    engine_adapter.observe_media()
+    assert engine_adapter.get_status()["display"]["mpv_vo"] is True
+    assert engine_adapter._state["playback_state"] == playback
+    discard.assert_not_called()
+
+    properties["osd-dimensions"] = {"w": 1, "h": 1}
+    engine_adapter.observe_media()
+    engine_adapter.observe_media()
+    discard.assert_called_once()
+    assert engine_adapter._state["playback_state"] == "error"
+    assert engine_adapter._session_show is None
+    player.play_file.assert_not_called()
 
 
 def test_paused_mpv_ipc_loss_is_reported_without_replaying(monkeypatch):
@@ -248,7 +295,7 @@ def test_idle_host_retries_mpv_after_graphical_session_appears(monkeypatch):
 def test_idle_player_is_replaced_in_new_graphical_session(monkeypatch):
     facts = {
         "idle-active": True, "vo-configured": True, "fullscreen": True,
-        "options/gpu-context": "wayland",
+        "options/gpu-context": "wayland", "osd-dimensions": {"w": 1920, "h": 1080},
     }
     player = MagicMock(display_session_id="previous-seat")
     player._send.side_effect = lambda command: {"error": "success", "data": facts[command[1]]}

@@ -24,6 +24,7 @@ from pathlib import Path
 from functools import wraps
 from typing import Any, Callable
 from light_engine.effects import get_effect_registration, list_effect_registrations
+from .runtime_health import WAYLAND_WINDOW_PROPERTIES, fullscreen_wayland_size
 from .config import (
     SCENE_MAX_COUNT, SCENE_FILE_PATH, SHOWS_MANIFEST_PATH,
     ENGINE_PROFILE_PATH, ENGINE_ADAPTER, VIDEO_DETECT_ENABLED, MANAGED_PULSE_AUDIO,
@@ -470,7 +471,7 @@ def _enabled_wled_devices():
 
 import urllib.error
 import urllib.request
-from contextlib import closing
+from contextlib import closing, suppress
 
 def _probe_devices() -> None:
     """Collect one batch, then publish it for unchanged device endpoints."""
@@ -660,10 +661,11 @@ def _drm_connection_state() -> str:
 
 _media_observation = {"graphical_session": False, "compositor_output": False,
                       "physical_connection": "unknown", "mpv_ipc": False,
-                      "mpv_vo": False, "mpv_error": None}
+                      "mpv_vo": False, "mpv_window": None, "mpv_error": None}
 _mpv_retry_at = 0.0
 _mpv_retry_delay_s = 1.0
 _display_session_id = None
+_degenerate_window_session = None
 _program_audio_observation: dict[str, Any] = {}
 _program_audio_recovery = None
 _PROGRAM_AUDIO_SETTLE_SECONDS = 8
@@ -671,8 +673,25 @@ _PROGRAM_AUDIO_MAX_RETRY_SECONDS = 32
 _PROGRAM_AUDIO_OBSERVATION_SECONDS = 3
 
 
+def _mpv_wayland_size(media: MpvClient) -> tuple[int, int] | None:
+    properties = {}
+    for name in WAYLAND_WINDOW_PROPERTIES:
+        reply = media._send(["get_property", name])
+        if reply.get("error") != "success":
+            return None
+        properties[name] = reply.get("data")
+        if name in ("vo-configured", "fullscreen") and properties[name] is not True:
+            return None
+        if name == "options/gpu-context" and properties[name] != "wayland":
+            return None
+    return fullscreen_wayland_size(properties)
+
+
 def observe_media(*, probe_program_audio=None) -> None:
     """Collect media and graphical facts outside REST and WS request paths."""
+    from .config import uses_wayland
+
+    global _degenerate_window_session
     graphical = _detect_video_available()
     media = _mpv
     generation = _session_generation
@@ -687,6 +706,7 @@ def observe_media(*, probe_program_audio=None) -> None:
     ipc = False
     ipc_error = None
     mpv_vo = False
+    window = None
     video = False
     position_ms = None
     have_audio_track = None
@@ -697,12 +717,8 @@ def observe_media(*, probe_program_audio=None) -> None:
         if not ipc:
             ipc_error = f"unable to observe mpv IPC: {reply.get('error')}"
         if ipc:
-            vo = media._send(["get_property", "vo-configured"])
-            fs = media._send(["get_property", "fullscreen"])
-            context = media._send(["get_property", "options/gpu-context"])
-            mpv_vo = (vo.get("error") == fs.get("error") == context.get("error") == "success"
-                      and vo.get("data") is True and fs.get("data") is True
-                      and context.get("data") == "wayland")
+            window = _mpv_wayland_size(media)
+            mpv_vo = window is not None and min(window) > 1
         if ipc and reply.get("data") is False:
             tracks = media._send(["get_property", "track-list"])
             if tracks.get("error") == "success" and isinstance(tracks.get("data"), list):
@@ -730,19 +746,38 @@ def observe_media(*, probe_program_audio=None) -> None:
         process_alive = _mpv_proc is None or _mpv_proc.poll() is None
         failure = None if ipc and process_alive else (
             "process_exited" if not process_alive else ("ipc_unavailable" if media else "not_started"))
+        invalid_window = graphical and window is not None and min(window) == 1
+        window_session = (generation, media, _display_session_id) if invalid_window else None
+        persistent_window = window_session is not None and window_session == _degenerate_window_session
+        _degenerate_window_session = window_session
         if failure is None and graphical and not mpv_vo:
-            failure = "video_output_unavailable"
-        _media_observation.update(mpv_ipc=ipc, mpv_vo=mpv_vo, mpv_error=failure)
-        _state.update(video_available=video, audio_available=digital_available or mic_available)
-        if position_ms is not None and _state["playback_state"] in {"playing", "paused"}:
+            failure = "degenerate_video_window" if invalid_window else "video_output_unavailable"
+        _media_observation.update(mpv_ipc=ipc, mpv_vo=mpv_vo, mpv_window=window, mpv_error=failure)
+        _state.update(video_available=video and (not uses_wayland() or (graphical and mpv_vo)),
+                      audio_available=digital_available or mic_available)
+        active = _state["playback_state"] in {"playing", "paused"}
+        if position_ms is not None and active:
             _state["position_ms"] = position_ms
-        if (_state["playback_state"] not in {"playing", "paused"} and _mpv_proc is not None
-                and getattr(media, "display_session_id", None) is not None
-                and media.display_session_id != _display_session_id):
+        previous_session = getattr(media, "display_session_id", None)
+        session_changed = previous_session is not None and previous_session != _display_session_id
+        replaced_session = graphical and _display_session_id is not None and session_changed
+        if active and _mpv_proc is not None and (replaced_session or persistent_window and video):
+            if replaced_session:
+                code, message, failure = ("MPV_DISPLAY_SESSION_CHANGED", "mpv belongs to a previous Wayland session",
+                                          "session_changed")
+            else:
+                code, message, failure = ("MPV_VIDEO_WINDOW_INVALID", f"Fullscreen Wayland window is {window[0]}x{window[1]}",
+                                          "degenerate_video_window")
+            _finalize_playback_error(generation, code, message)
+            _media_observation.update(mpv_ipc=ipc and _mpv is media, mpv_vo=False, mpv_error=failure)
+            _state["video_available"] = False
+            return
+        if not active and _mpv_proc is not None and session_changed:
             from .config import MPV_SOCKET_PATH
             with _program_audio_lock:
                 _discard_mpv(MPV_SOCKET_PATH)
-            _media_observation.update(mpv_ipc=False, mpv_vo=False, mpv_error="session_changed")
+            _media_observation.update(mpv_ipc=False, mpv_vo=False, mpv_window=None,
+                                      mpv_error="session_changed")
             failure = "session_changed"
         if _state["playback_state"] == "paused" and failure in {"process_exited", "ipc_unavailable", "not_started"}:
             _finalize_playback_error(generation, "MPV_UNAVAILABLE",
@@ -922,10 +957,12 @@ def _reconcile_lighting(*, playing=False, start_ms=None, wait=False):
         except EnginePreparationError as exc:
             _log.warning("Managed lighting preparation failed: %s", exc)
             _lighting_error = None
+            return str(exc)
         except (OSError, RuntimeError) as exc:
             if _lighting_error != str(exc):
                 _log.warning("Managed lighting could not reconcile: %s", exc)
             _lighting_error = str(exc)
+            return _lighting_error
         else:
             _lighting_error = None
 
@@ -1422,10 +1459,10 @@ def _close_mpv_observer() -> None:
     observer, _mpv_observer = _mpv_observer, None
     if observer is not None:
         observer["stop"].set()
-        observer["socket"].close()
-        thread = observer.get("thread")
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.5)
+        peer = observer["socket"]
+        with suppress(OSError):
+            peer.shutdown(socket.SHUT_RDWR)
+        peer.close()
 
 
 def _set_playback_error(code: str, message: str) -> None:
@@ -1489,6 +1526,8 @@ def _start_mpv_observer(sock_path: str, generation: int) -> dict:
         while not observer["stop"].is_set():
             try:
                 chunk = sock.recv(4096)
+                if observer["stop"].is_set():
+                    break
                 if not chunk:
                     disconnected = True
                     break
@@ -1508,11 +1547,19 @@ def _start_mpv_observer(sock_path: str, generation: int) -> dict:
                             observer["loaded"].set()
                             if _preferences:
                                 sock.sendall(b'{"command":["observe_property",1,"pause"]}\n')
-                        elif (kind == "end-file" and event.get("playlist_entry_id") == observer["entry_id"]
-                              and event.get("reason") == "error"):
-                            observer["load_error"] = event.get("file_error", "media playback failed")
-                            observer["loaded"].set()
-                        _handle_mpv_event(event, generation, observer)
+                            continue
+                        # Playback waits for this reader while holding the session lock.
+                        if (kind == "end-file" and observer["entry_id"] is not None
+                                and event.get("playlist_entry_id") == observer["entry_id"]
+                                and event.get("reason") in ("error", "eof")):
+                            if not observer["loaded"].is_set():
+                                observer["load_error"] = event.get("file_error", "media ended before loading")
+                                observer["loaded"].set()
+                            else:
+                                _handle_mpv_event(event, generation, observer)
+                        elif (kind == "property-change" and event.get("name") == "pause"
+                              and observer["loaded"].is_set()):
+                            _handle_mpv_event(event, generation, observer)
             except socket.timeout:
                 continue
             except (OSError, ValueError) as exc:
@@ -1689,6 +1736,16 @@ def _ensure_mpv() -> MpvClient:
     wayland = uses_wayland()
     session_env = None
 
+    previous_session = getattr(_mpv, "display_session_id", None)
+    if wayland and ENGINE_ADAPTER == "real" and previous_session is not None:
+        try:
+            session_env = wayland_session_environment()
+        except WaylandSessionProbeError as exc:
+            raise MpvUnavailableError(f"Cannot establish the pi GNOME Wayland session: {exc}") from exc
+        if session_env and session_env.get("XDG_SESSION_ID") != previous_session:
+            with _program_audio_lock:
+                _discard_mpv(sock)
+
     if os.path.exists(sock):
         # Probe whether mpv is actually alive behind the socket.
         try:
@@ -1794,14 +1851,10 @@ def _ensure_mpv() -> MpvClient:
             _discard_mpv(sock)
             raise MpvUnavailableError(f"mpv IPC did not answer startup probe: {handshake.get('error')}")
         if wayland:
-            properties = {
-                name: _mpv._send(["get_property", name])
-                for name in ("vo-configured", "fullscreen", "options/gpu-context")
-            }
-            if not (all(reply.get("error") == "success" for reply in properties.values())
-                    and properties["vo-configured"].get("data") is True
-                    and properties["fullscreen"].get("data") is True
-                    and properties["options/gpu-context"].get("data") == "wayland"):
+            def window_ready():
+                size = _mpv_wayland_size(_mpv)
+                return size is not None and min(size) > 1
+            if not window_ready() and not _wait_until(window_ready):
                 _discard_mpv(sock)
                 raise MpvUnavailableError("mpv IPC is live but fullscreen Wayland video output is not ready")
         try:
@@ -1850,7 +1903,7 @@ def _stop_adapter_playback(adapter) -> dict | None:
 
 @_serialized_session
 def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=False) -> tuple[dict | None, str | None]:
-    global _session_generation, _session_show
+    global _session_generation, _session_show, _media_loading_generation
     show = _find_show(show_id)
     if show is None:
         return None, "NOT_FOUND"
@@ -1874,7 +1927,7 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
     # current media directly; stopping mpv first is unnecessary.
     if _mpv and not show.get("media_path"):
         try:
-            _mpv.stop()
+            _stop_program_media(_mpv)
         except MpvUnavailableError:
             return None, "MPV_UNAVAILABLE"
     auxiliary_error = None
@@ -1903,12 +1956,14 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
             mpv.play_file(show["media_path"])
             if ENGINE_ADAPTER == "real":
                 observer = _mpv_observer
-                if not observer["loaded"].wait(5.0) or observer["load_error"]:
+                loaded = observer["loaded"].wait(5.0)
+                _media_loading_generation = None
+                if not loaded or observer["load_error"]:
                     _log.error("media failed to load: %s", observer["load_error"] or "timeout")
                     _session_generation += 1
                     _close_mpv_observer()
                     try:
-                        mpv.stop()
+                        _stop_program_media(mpv)
                     except MpvUnavailableError:
                         _log.exception("cannot stop media after loading failure")
                         _set_playback_error("MPV_UNAVAILABLE", "media cleanup failed after loading timeout")
@@ -1940,7 +1995,7 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
             cleanup_mpv = _mpv if _mpv is not None else mpv
             if cleanup_mpv is not None:
                 try:
-                    cleanup_mpv.stop()
+                    _stop_program_media(cleanup_mpv)
                 except MpvUnavailableError:
                     _log.exception("cannot stop media after start failure")
                     _set_playback_error("MPV_UNAVAILABLE", "media cleanup failed after playback start")
@@ -1965,7 +2020,7 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
                     _log.exception("cannot stop engine after playback start failure")
                     _set_playback_error("ENGINE_UNAVAILABLE", "engine cleanup failed after playback start")
                 try:
-                    mpv.stop()
+                    _stop_program_media(mpv)
                 except MpvUnavailableError:
                     _log.exception("cannot stop media after engine start failure")
                     _set_playback_error("MPV_UNAVAILABLE", "media cleanup failed after engine start")
@@ -2013,34 +2068,63 @@ def playback_resume() -> tuple[dict | None, str | None]:
     return _playback_data(), None
 
 
-@_serialized_session
+def _stop_program_media(mpv: MpvClient) -> None:
+    if _mpv_proc is None:
+        mpv.stop()
+        return
+    try:
+        if _mpv_proc.poll() is None:
+            mpv.stop()
+
+            def idle():
+                reply = mpv._send(["get_property", "idle-active"])
+                if reply.get("error") != "success":
+                    raise MpvUnavailableError(f"mpv stop readback failed: {reply.get('error')}")
+                return reply.get("data") is True
+            if _wait_until(idle):
+                return
+            raise MpvUnavailableError("mpv did not enter idle after stop")
+    except MpvUnavailableError as exc:
+        _log.warning("Stopping owned mpv process %s: %s", _mpv_proc.pid, exc)
+    with _program_audio_lock:
+        _discard_mpv(mpv._sock_path)
+
+
 def playback_stop() -> tuple[dict | None, str | None]:
-    global _session_generation, _session_show
-    auxiliary_error = None
-    if _real_adapter is not None:
+    global _session_generation, _session_show, _media_loading_generation
+    with _session_lock:
+        _session_generation += 1
+        _media_loading_generation = None
+        _close_mpv_observer()
+        _session_show = None
+        media_error = None
         try:
-            auxiliary_error = _stop_adapter_playback(_real_adapter)
-        except RuntimeError as exc:
-            _log.error("cannot stop engine: %s", exc)
-            _set_playback_error("ENGINE_UNAVAILABLE", str(exc))
-            return None, "ENGINE_UNAVAILABLE"
-    if _mpv:
-        try:
-            _mpv.stop()
-        except MpvUnavailableError:
-            _set_playback_error("MPV_UNAVAILABLE", "mpv did not confirm stop")
+            if _mpv is not None:
+                _stop_program_media(_mpv)
+        except MpvUnavailableError as exc:
+            media_error = str(exc)
+            _set_playback_error("MPV_UNAVAILABLE", media_error)
+        else:
+            _state.update(playback_state="stopped", show_id=None, position_ms=0, duration_ms=0)
+
+        engine_error = _reconcile_lighting()
+        auxiliary_error = None
+        if _real_adapter is not None:
+            try:
+                auxiliary_error = _stop_adapter_playback(_real_adapter)
+            except (OSError, RuntimeError) as exc:
+                _log.error("cannot stop playback auxiliary triggers: %s", exc)
+                engine_error = str(exc) if engine_error is None else f"{engine_error}; {exc}"
+        if engine_error is not None:
+            _set_playback_error("ENGINE_UNAVAILABLE", engine_error)
+        if media_error is not None:
             return None, "MPV_UNAVAILABLE"
-    _session_generation += 1
-    _close_mpv_observer()
-    _session_show = None
-    _state["playback_state"] = "stopped"
-    _state["show_id"] = None
-    _state["position_ms"] = 0
-    _state["duration_ms"] = 0
-    result = _playback_data()
-    if auxiliary_error:
-        result["auxiliary_error"] = auxiliary_error
-    return result, None
+        if engine_error is not None:
+            return None, "ENGINE_UNAVAILABLE"
+        result = _playback_data()
+        if auxiliary_error:
+            result["auxiliary_error"] = auxiliary_error
+        return result, None
 
 
 @_serialized_session
@@ -2630,16 +2714,19 @@ _watchdog_stop = threading.Event()
 @_serialized_session
 def _finalize_natural_end(expected_generation: int | None = None) -> None:
     """等价于一次 playback_stop。如果 mpv 进程已死，顺带清理引用以便下次重建。"""
-    global _mpv, _mpv_proc, _session_show
+    global _mpv, _mpv_proc, _session_show, _session_generation, _media_loading_generation
     if expected_generation is not None and expected_generation != _session_generation:
         return
+    _session_generation += 1
+    _media_loading_generation = None
+    _close_mpv_observer()
+    _session_show = None
     if _real_adapter is not None:
         try:
             _stop_adapter_playback(_real_adapter)
-        except RuntimeError as exc:
+        except (OSError, RuntimeError) as exc:
             _set_playback_error("ENGINE_UNAVAILABLE", str(exc))
             return
-    _session_show = None
     _state["playback_state"] = "stopped"
     _state["show_id"] = None
     _state["position_ms"] = 0
@@ -2659,9 +2746,12 @@ def _finalize_natural_end(expected_generation: int | None = None) -> None:
 
 @_serialized_session
 def _finalize_playback_error(generation: int, code: str, message: str) -> None:
+    global _session_show
     if generation != _session_generation:
         return
-    if _mpv_proc is not None and code in {"MPV_EXITED", "MPV_UNAVAILABLE", "MPV_EVENTS_LOST"}:
+    if _mpv_proc is not None and code in {
+        "MPV_EXITED", "MPV_UNAVAILABLE", "MPV_EVENTS_LOST", "MPV_VIDEO_WINDOW_INVALID", "MPV_DISPLAY_SESSION_CHANGED",
+    }:
         from .config import MPV_SOCKET_PATH
         try:
             with _program_audio_lock:
@@ -2670,14 +2760,15 @@ def _finalize_playback_error(generation: int, code: str, message: str) -> None:
             _log.exception("could not reclaim mpv after playback failure")
     elif _mpv is not None:
         try:
-            _mpv.stop()
+            _stop_program_media(_mpv)
         except MpvUnavailableError:
             _log.exception("could not stop mpv after playback failure")
     if _real_adapter is not None:
         try:
             _stop_adapter_playback(_real_adapter)
-        except RuntimeError:
+        except (OSError, RuntimeError):
             _log.exception("could not stop engine after playback failure")
+    _session_show = None
     _set_playback_error(code, message)
 
 def _natural_end_watchdog() -> None:

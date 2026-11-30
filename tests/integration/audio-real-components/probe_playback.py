@@ -1,0 +1,391 @@
+"""Host playback lifecycle with real mpv, Weston, ffprobe and PulseAudio."""
+
+import asyncio
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from host_services import config, engine_adapter as host, runtime_health
+from host_services.audio_routing import PulseAudioRouter
+from host_services.bluez_backend import LinuxBluezBackend
+from host_services.control_preferences import ControlPreferences
+from host_services.managed_adapter import ManagedAdapter
+from probe import pactl, read_pcm, wait_for, write_tone
+
+
+@contextmanager
+def compositor(root, width, height):
+    runtime = root / f"wayland-{width}"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    env = {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "probe-wayland",
+           "XDG_SESSION_ID": runtime.name, "XDG_SESSION_TYPE": "wayland"}
+    socket = runtime / env["WAYLAND_DISPLAY"]
+    log = runtime / "weston.log"
+    child = subprocess.Popen([
+        "weston", "--no-config", "--backend=headless-backend.so", "--use-gl",
+        "--shell=kiosk-shell.so", f"--width={width}", f"--height={height}",
+        f"--socket={socket.name}", f"--log={log}", "--idle-time=0",
+    ], env={**os.environ, **env, "LIBGL_ALWAYS_SOFTWARE": "1"})
+    try:
+        wait_for(lambda: socket.is_socket(), lambda: log.read_text())
+        with patch.object(config, "wayland_session_environment", lambda: env), \
+                patch.object(host, "_detect_video_available", lambda: True), \
+                patch.dict(os.environ, {"LIBGL_ALWAYS_SOFTWARE": "1"}):
+            host._display_session_id = env["XDG_SESSION_ID"]
+            yield child
+    except Exception:
+        print(log.read_text())
+        raise
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+
+def generate_media(root):
+    tone = root / "tone.wav"
+    first = root / "first.mp4"
+    silent = root / "silent.mp4"
+    write_tone(str(tone))
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24",
+        "-i", str(tone), "-shortest", "-c:v", "mpeg4", "-c:a", "aac", str(first),
+    ], check=True, timeout=20)
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(first), "-map", "0:v", "-c", "copy", str(silent),
+    ], check=True, timeout=10)
+    disappearing = root / "disappearing.mp4"
+    shutil.copyfile(first, disappearing)
+    damaged = root / "damaged.mp4"
+    damaged.write_text("invalid media")
+    return {
+        name: {"show_id": name, "media_path": str(media), "duration_ms": 20_000, **extras}
+        for name, media, extras in (
+            ("first", first, {}), ("external", silent, {"audio_path": str(tone)}), ("audio-only", tone, {}),
+            ("silent", silent, {}), ("damaged", damaged, {}),
+            ("missing", root / "missing.mp4", {}), ("disappearing", disappearing, {}),
+        )
+    }
+
+
+def invoke_play(name, position=None):
+    data, error = host.playback_play(name, position)
+    assert error is None and data["show_id"] == name, (name, error, data)
+
+
+def inspect(endpoint, name):
+    # Use an independent connection even when the Host's IO is faulted.
+    with runtime_client(endpoint) as client:
+        return client.get_property(name)
+
+
+@contextmanager
+def runtime_client(endpoint):
+    from light_engine.media.mpv_adapter import MpvIPCAdapter
+    client = MpvIPCAdapter(endpoint)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def window_snapshot(endpoint, output):
+    client = host.MpvClient(endpoint)
+    client._command(["screenshot-to-file", str(output), "window"])
+    blob = output.read_bytes()
+    assert blob.startswith(b"\x89PNG\r\n\x1a\n")
+    return struct.unpack(">II", blob[16:24])
+
+
+def assert_idle(endpoint, pid):
+    assert inspect(endpoint, "idle-active") is True, "STOP_IDLE_ORACLE: mpv still plays media"
+    clock = host.MpvClient(endpoint)._send(["get_property", "time-pos"])
+    assert clock.get("error") == "property unavailable", clock
+    rows = json.loads(pactl("--format=json", "list", "sink-inputs"))
+    assert all(row["properties"].get("application.process.id") != str(pid) for row in rows), rows
+
+
+def stop_during_replacement(endpoint, pid):
+    entered_load = threading.Event()
+    issue_load = threading.Event()
+    requested_stop = threading.Event()
+    real_load = host.MpvClient.play_file
+
+    def delay_load(player, path):
+        entered_load.set()
+        assert issue_load.wait(5), "probe failed to release its load barrier"
+        real_load(player, path)
+
+    def request_stop():
+        requested_stop.set()
+        return host.playback_stop()
+
+    with patch.object(host.MpvClient, "play_file", delay_load), ThreadPoolExecutor(max_workers=2) as pool:
+        play = pool.submit(host.playback_play, "external", None)
+        try:
+            assert entered_load.wait(5)
+            stop = pool.submit(request_stop)
+            assert requested_stop.wait(5)
+            assert not stop.done()
+        finally:
+            issue_load.set()
+        assert play.result(timeout=10)[1] is None
+        assert stop.result(timeout=10)[1] is None
+    assert_idle(endpoint, pid)
+    wait_for(lambda: all(t.name != "mpv-events" for t in threading.enumerate()), "cancelled observer remains")
+
+
+def exercise_lighting_during_stop(root, endpoint, adapter):
+    from light_engine.outputs.ddp_output import DDP_HEADER_LEN
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(0.2)
+        source = Path("/work/config")
+        config = yaml.safe_load((source / "profiles/rk3588-host-service.yaml").read_text(encoding="utf-8"))
+        config["outputs"]["ddp"]["port"] = receiver.getsockname()[1]
+        config["system"]["audio"]["source"]["kind"] = "disabled"
+        profile = root / "config/profiles/loopback.yaml"
+        profile.parent.mkdir(parents=True)
+        for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
+            shutil.copyfile(source / name, profile.parent.parent / name)
+        profile.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+        def find_frame(check):
+            try:
+                packet = receiver.recv(4096)
+            except TimeoutError:
+                return False
+            payload = packet[DDP_HEADER_LEN:]
+            return bool(payload) and check(payload)
+
+        def red(payload):
+            return payload[0] > 0 and not any(payload[1:3])
+
+        preferences = host._preferences
+        target = {"target_id": "strip_32", "effect_type": "static", "color": [1, 0, 0]}
+        preferences.set_intent("manual", preferences.token, targets={"strip_32": target})
+        with patch.object(adapter, "_profile", str(profile)), patch.object(
+            host, "_prepare_wled_destinations", lambda **_: adapter.set_ddp_destinations({1: "127.0.0.1"}),
+        ):
+            assert host._reconcile_lighting(playing=True, wait=True) is None, adapter.status
+            wait_for(lambda: find_frame(red), "manual light did not emit red DDP before Stop")
+            sender = adapter.sender
+            with patch.object(host._mpv, "stop", side_effect=host.MpvUnavailableError("injected IPC loss")):
+                assert host.playback_stop()[1] is None
+            assert host.program_mpv_pid() is None and not Path(endpoint).exists()
+            assert adapter.sender is sender and sender.poll() is None
+            receiver.setblocking(False)
+            try:
+                while receiver.recv(4096):
+                    pass
+            except BlockingIOError:
+                pass
+            receiver.settimeout(0.2)
+            wait_for(lambda: find_frame(red), "independent light stopped emitting red DDP")
+            preferences.set_intent("off", preferences.token)
+            assert host._reconcile_lighting() is None
+            wait_for(lambda: find_frame(lambda payload: not any(payload)), "sender did not emit a safe black DDP frame")
+            assert sender.poll() is not None
+        preferences.set_intent("follow", preferences.token)
+    print("DDP_MANUAL_SURVIVES_MPV_STOP_FAULT; EXPLICIT_OFF_SENDS_BLACK")
+
+
+def exercise(root, endpoint, shows, adapter):
+    backend = LinuxBluezBackend(
+        bus=object(), router=PulseAudioRouter(), sink="rt5616",
+        program_pid=host.program_mpv_pid, require_program_pid=True,
+    )
+
+    def audio_facts():
+        return asyncio.run(backend.program_audio_facts(converge=False))
+
+    def applied():
+        host.observe_media(probe_program_audio=audio_facts)
+        facts = host.get_audio()
+        return audio_facts()["program_pcm"] if facts["mpv_applied"] else None
+
+    def hear_program():
+        target = wait_for(applied, lambda: repr(host._program_audio_observation))
+        assert inspect(endpoint, "current-ao") == "pulse"
+        rms = read_pcm(target["device"], index=target["monitor_stream"])
+        assert rms > 50, rms
+        return rms
+
+    assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE", "no graphical session"
+    assert host.playback_play("audio-only", None)[1] == "MPV_UNAVAILABLE", "no black curtain"
+    with compositor(root, 800, 600):
+        host._ensure_mpv()
+        assert runtime_health.check_mpv(endpoint)["mpv_ready"]
+        assert inspect(endpoint, "idle-active") is True
+        invoke_play("first")
+        pid = host.program_mpv_pid()
+        screenshot = root / "active.png"
+        assert window_snapshot(endpoint, screenshot) == (800, 600)
+        pixels = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(screenshot), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ], timeout=10)
+        assert len(pixels) == 800 * 600 * 3 and max(pixels) - min(pixels) > 100
+        first_rms = hear_program()
+        first_generation = host._session_generation
+        for rejected in ("missing", "damaged"):
+            assert host.playback_play(rejected, None)[1] == "CONTENT_NOT_READY"
+            assert inspect(endpoint, "path") == shows["first"]["media_path"]
+            assert host._session_generation == first_generation
+        assert host.playback_pause()[1] is None
+        paused = inspect(endpoint, "time-pos")
+        time.sleep(0.2)
+        assert inspect(endpoint, "time-pos") == paused
+        stale = host._mpv_observer
+        invoke_play("external", 2200)
+        stale["thread"].join(2)
+        assert not stale["thread"].is_alive()
+        host._handle_mpv_event({"event": "end-file", "reason": "eof",
+                                "playlist_entry_id": stale["entry_id"]}, first_generation, stale)
+        assert inspect(endpoint, "pause") is False and inspect(endpoint, "time-pos") >= 2
+        assert any(track.get("selected") and track.get("external") for track in inspect(endpoint, "track-list"))
+        external_rms = hear_program()
+        invoke_play("silent")
+        assert not any(track.get("selected") and track["type"] == "audio"
+                       for track in inspect(endpoint, "track-list"))
+        invoke_play("first")
+
+        def fd_counts():
+            return len(list(Path("/proc/self/fd").iterdir())), len(list(Path(f"/proc/{pid}/fd").iterdir()))
+
+        baseline_fds = fd_counts()
+        for name in ("first", "first", "external", "silent") * 3:
+            invoke_play(name)
+        invoke_play("first")
+        assert host.program_mpv_pid() == pid
+        wait_for(lambda: sum(t.name == "mpv-events" for t in threading.enumerate()) == 1,
+                 "obsolete observers accumulated")
+        wait_for(lambda: all(current <= initial for current, initial in zip(fd_counts(), baseline_fds)),
+                 lambda: f"descriptor count grew across replacement: {baseline_fds} -> {fd_counts()}")
+        real_preflight = host._validate_playback_content
+
+        def remove_after_preflight(show):
+            result = real_preflight(show)
+            assert result is None
+            Path(show["media_path"]).unlink()
+            return result
+
+        with patch.object(host, "_validate_playback_content", remove_after_preflight):
+            assert host.playback_play("disappearing", None)[1] == "MEDIA_NOT_READY"
+        assert_idle(endpoint, pid)
+        invoke_play("first")
+        hear_program()
+        with patch.object(adapter, "_close_sender", side_effect=OSError("injected sender stop failure")):
+            if os.getenv("LIGHT_BELT_SUPPRESS_PLAYBACK_STOP") == "1":
+                with patch.object(host, "_stop_program_media"):
+                    assert host.playback_stop()[1] == "ENGINE_UNAVAILABLE"
+            else:
+                assert host.playback_stop()[1] == "ENGINE_UNAVAILABLE"
+        assert_idle(endpoint, pid)
+        assert host.playback_stop()[1] is None
+        invoke_play("first")
+        stop_during_replacement(endpoint, pid)
+        invoke_play("first")
+        assert host.audio_set(0.43, True, 0)[1] is None
+        exercise_lighting_during_stop(root, endpoint, adapter)
+        invoke_play("first")
+        before = host._mpv_proc
+        assert before.pid != pid
+        assert inspect(endpoint, "mute") is True and abs(inspect(endpoint, "volume") - 43) < 0.01
+        # Reproduce the field IPC geometry while using a real player; this does not claim
+        # to reproduce the original compositor/driver fault.
+        send = host._mpv._send
+
+        def degenerate(command):
+            if command == ["get_property", "osd-dimensions"]:
+                return {"error": "success", "data": {"w": 1, "h": 1}}
+            return send(command)
+
+        with patch.object(host._mpv, "_send", degenerate):
+            host.observe_media(probe_program_audio=audio_facts)
+            assert host.get_status()["display"]["mpv_vo"] is False
+            assert before.poll() is None
+            if os.getenv("LIGHT_BELT_SUPPRESS_WINDOW_RECOVERY") == "1":
+                with patch.object(host, "_discard_mpv"):
+                    host.observe_media(probe_program_audio=audio_facts)
+            else:
+                host.observe_media(probe_program_audio=audio_facts)
+        assert before.poll() is not None, "WINDOW_RECOVERY_ORACLE: old mpv process is still alive"
+        assert host.get_playback_state()["playback_state"] == "error"
+        host.observe_media(probe_program_audio=audio_facts)
+        host.observe_media(probe_program_audio=audio_facts)
+        assert inspect(endpoint, "idle-active") is True
+        assert runtime_health.check_mpv(endpoint)["mpv_ready"]
+        wait_for(lambda: all(t.name != "mpv-events" for t in threading.enumerate()), "old observer remains")
+        invoke_play("audio-only")
+        assert host.audio_set(None, False, 0)[1] is None
+        hear_program()
+        invoke_play("first")
+        old_compositor_player = host._mpv_proc
+        print(f"PLAYBACK_LIFECYCLE_PASS PCM_FIRST={first_rms:.2f} PCM_EXTERNAL={external_rms:.2f} VO=800x600")
+
+    with compositor(root, 960, 540):
+        host.observe_media(probe_program_audio=audio_facts)
+        wait_for(lambda: old_compositor_player.poll() is not None, "old Wayland player survived into the next session")
+        host.observe_media(probe_program_audio=audio_facts)
+        host.observe_media(probe_program_audio=audio_facts)
+        assert inspect(endpoint, "idle-active") is True
+        invoke_play("first")
+        assert window_snapshot(endpoint, root / "new-session.png") == (960, 540)
+        same_session_player = host._mpv_proc
+        print("WESTON_SESSION_REPLACED new_window=960x540")
+
+    with compositor(root, 960, 540):
+        wait_for(lambda: same_session_player.poll() is not None, "mpv survived compositor exit")
+        wait_for(lambda: host.get_playback_state()["playback_state"] == "error", "mpv exit was not reported")
+        host.observe_media(probe_program_audio=audio_facts)
+        assert inspect(endpoint, "idle-active") is True
+        assert runtime_health.check_mpv(endpoint)["mpv_ready"]
+        host.shutdown()
+        print("WESTON_SAME_SESSION_RESTART_REBUILT_IDLE_PLAYER")
+
+    with compositor(root, 1, 1):
+        try:
+            host._ensure_mpv()
+        except host.MpvUnavailableError as exc:
+            assert "fullscreen Wayland video output is not ready" in str(exc), exc
+        else:
+            raise AssertionError("1x1 output passed Host startup")
+        assert host.program_mpv_pid() is None and not Path(endpoint).exists()
+        print("WESTON_1X1_STARTUP_REJECTED")
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="light-belt-playback-") as directory:
+        root = Path(directory)
+        endpoint = str(root / "mpv.sock")
+        shows = generate_media(root)
+        adapter = ManagedAdapter("unused", endpoint)
+        host._preferences = ControlPreferences(root / "preferences.json")
+        host._real_adapter = adapter
+        host.MANAGED_PULSE_AUDIO = True
+        host.ENGINE_ADAPTER = "real"
+        host._enabled_wled_devices = lambda: []
+        host._find_show = shows.get
+        with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
+                patch.object(config, "wayland_session_environment", lambda: None):
+            try:
+                exercise(root, endpoint, shows, adapter)
+            finally:
+                host.shutdown()
+
+
+if __name__ == "__main__":
+    main()

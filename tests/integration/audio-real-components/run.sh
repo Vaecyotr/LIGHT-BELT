@@ -23,5 +23,7 @@ pactl load-module module-null-sink sink_name=decoy sink_properties=device.descri
 pactl set-default-sink decoy
 mpv --version | sed -n '1p'
 pulseaudio --version
+weston --version
+python3 /work/tests/integration/audio-real-components/probe_playback.py
 python3 /work/tests/integration/audio-real-components/probe.py
 python3 /work/tests/integration/audio-real-components/probe_rt5616.py
