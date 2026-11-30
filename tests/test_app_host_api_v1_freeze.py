@@ -49,6 +49,16 @@ _REST_PATHS = {
     "/api/v1/brightness/set",
 }
 
+# Added after the released baseline: local accounts for the cabin tablet.
+_ACCOUNT_PATHS = {
+    "/api/v1/auth/register",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/password",
+    "/api/v1/auth/current",
+}
+_REST_PATHS |= _ACCOUNT_PATHS
+
 _FORBIDDEN_INTERNAL_TERMS = (
     "coherent_noise_field",
     "parameter_modulation",
@@ -70,7 +80,7 @@ def _documented_operations() -> dict[str, set[str]]:
     return {
         path: {method.lower()}
         for method, path in re.findall(
-            r"^### (GET|POST) (/api/v1/[^\s]+)",
+            r"^### (GET|POST|PUT) (/api/v1/[^\s]+)",
             _MARKDOWN.read_text(encoding="utf-8"),
             re.M,
         )
@@ -198,7 +208,7 @@ def test_app_v1_facade_matches_pre_phase32_historical_baseline() -> None:
     assert set(baseline["rest_paths"]) - _REST_PATHS == {
         "/api/v1/auth/pair", "/api/v1/auth/refresh",
     }
-    assert _REST_PATHS <= set(baseline["rest_paths"])
+    assert _REST_PATHS - _ACCOUNT_PATHS <= set(baseline["rest_paths"])
     assert list(APP_V1_EFFECT_TYPES) == [
         e["effect_type"] for e in baseline["app_visible_effects"]
     ] + baseline["special_effect_types"]

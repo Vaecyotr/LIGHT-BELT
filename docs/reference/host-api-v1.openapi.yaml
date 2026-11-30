@@ -47,6 +47,8 @@ tags:
     description: 音量与静音控制
   - name: Scenes
     description: 场景管理
+  - name: Auth
+    description: 账号与当前用户
 security: []
 paths:
   /status:
@@ -810,6 +812,155 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "500":
           $ref: "#/components/responses/ErrorResponse"
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: 注册新账号（不会登录）
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+            example:
+              username: zhangsan
+              password: Pass@123
+              display_name: 张三
+      responses:
+        "200":
+          description: 账号已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterResponse"
+              example:
+                ok: true
+                request_id: req-reg-001
+                data:
+                  user_id: user_a1b2c3d4
+                  username: zhangsan
+                  display_name: 张三
+                  created: true
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 登录，成功即成为当前用户
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              username: zhangsan
+              password: Pass@123
+      responses:
+        "200":
+          description: 已登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+              example:
+                ok: true
+                request_id: req-login-001
+                data:
+                  user_id: user_a1b2c3d4
+                  username: zhangsan
+                  display_name: 张三
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: 注销，当前用户变为空
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: 已注销
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutResponse"
+              example:
+                ok: true
+                request_id: req-logout-001
+                data:
+                  logged_out: true
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/password:
+    put:
+      tags: [Auth]
+      summary: 修改密码（用户名 + 原密码校验）
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChangeRequest"
+            example:
+              username: zhangsan
+              old_password: Pass@123
+              new_password: NewPass@456
+      responses:
+        "200":
+          description: 密码已修改
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordChangeResponse"
+              example:
+                ok: true
+                request_id: req-pwd-001
+                data:
+                  updated: true
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/current:
+    get:
+      tags: [Auth]
+      summary: 查询当前用户
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: 当前用户；没有人登录时 current_user 为 null
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentUserResponse"
+              example:
+                ok: true
+                request_id: req-cur-001
+                data:
+                  current_user:
+                    user_id: user_a1b2c3d4
+                    username: zhangsan
+                    display_name: 张三
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
 components:
   parameters:
     XRequestId:
@@ -887,6 +1038,9 @@ components:
         - ENGINE_UNAVAILABLE
         - MPV_UNAVAILABLE
         - SCENE_LIMIT_EXCEEDED
+        - USERNAME_EXISTS
+        - USER_LIMIT_EXCEEDED
+        - LOGIN_FAILED
         - INTERNAL_ERROR
     SystemState:
       type: string
@@ -1882,3 +2036,107 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/SceneDeleteData"
+    Username:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: '^\S+$'
+    Password:
+      type: string
+      minLength: 1
+      maxLength: 128
+    RegisterRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          $ref: "#/components/schemas/Username"
+        password:
+          $ref: "#/components/schemas/Password"
+        display_name:
+          type: string
+          maxLength: 32
+          description: 省略时等于 username
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          $ref: "#/components/schemas/Username"
+        password:
+          $ref: "#/components/schemas/Password"
+    PasswordChangeRequest:
+      type: object
+      required: [username, old_password, new_password]
+      properties:
+        username:
+          $ref: "#/components/schemas/Username"
+        old_password:
+          $ref: "#/components/schemas/Password"
+        new_password:
+          $ref: "#/components/schemas/Password"
+    User:
+      type: object
+      required: [user_id, username, display_name]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        display_name:
+          type: string
+    UserResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/User"
+    RegisterResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              allOf:
+                - $ref: "#/components/schemas/User"
+                - type: object
+                  required: [created]
+                  properties:
+                    created:
+                      type: boolean
+    LogoutResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [logged_out]
+              properties:
+                logged_out:
+                  type: boolean
+    PasswordChangeResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [updated]
+              properties:
+                updated:
+                  type: boolean
+    CurrentUserResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [current_user]
+              properties:
+                current_user:
+                  allOf:
+                    - $ref: "#/components/schemas/User"
+                  nullable: true

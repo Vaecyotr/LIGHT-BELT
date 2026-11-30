@@ -118,7 +118,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
 from .routers import status, state, shows, capabilities
 from .routers import playback, lights, effects, audio, scenes, brightness
 from . import ws
-from .routers import control
+from .routers import control, auth
 
 app.include_router(control.router)
 
@@ -132,6 +132,7 @@ app.include_router(effects.router)
 app.include_router(audio.router)
 app.include_router(scenes.router)
 app.include_router(brightness.router)
+app.include_router(auth.router)
 app.include_router(ws.router)
 
 
@@ -246,12 +247,14 @@ async def _start_runtime():
     from . import engine_adapter
     from .bluetooth import AudioSystem, create_backend
     from .control_preferences import ControlPreferences, control_dir
+    from . import accounts
 
     real = engine_adapter.ENGINE_ADAPTER == "real"
     app.state.ready = False
     app.state.software_health = {}
     directory = control_dir() if real or "LIGHT_BELT_CONTROL_DIR" in os.environ else None
     prefs = ControlPreferences(directory)
+    accounts._store = None  # 重启后没人登录；账号文件在第一次用到时再读
     engine_adapter._preferences = prefs
     engine_adapter._route_gate = real
     await _run_in_thread(engine_adapter.startup)

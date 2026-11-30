@@ -99,3 +99,22 @@ class SceneDeleteRequest(BaseModel):
 class BrightnessSetRequest(BaseModel):
     brightness_scale: float = Field(ge=0.0, le=1.0)
     transition_ms: Optional[float] = Field(default=0, ge=0)
+
+# ────────────────── Accounts ──────────────────
+
+_Username = Field(min_length=1, max_length=32, pattern=r"^\S+$")
+_Password = Field(min_length=1, max_length=128)
+
+class RegisterRequest(BaseModel):
+    username: str = _Username
+    password: str = _Password
+    display_name: Optional[str] = Field(default=None, max_length=32)
+
+class LoginRequest(BaseModel):
+    username: str = _Username
+    password: str = _Password
+
+class PasswordChangeRequest(BaseModel):
+    username: str = _Username
+    old_password: str = _Password
+    new_password: str = _Password

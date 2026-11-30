@@ -1408,6 +1408,249 @@ Response 字段解释：
 - `INVALID_ARGUMENT`（`brightness_scale` 超出范围）
 - `INTERNAL_ERROR`
 
+### 账号与当前用户
+
+账号保存在 RK3588 本地，上限 1000 个。RK3588 同一时间只有一个当前用户：登录即成为当前用户，注销后为空。这些接口不发 token。RK3588 重启后没有人登录。
+
+### POST /api/v1/auth/register
+
+用途：注册新账号。注册不会登录，注册后需调用 `/auth/login`。
+
+| 项目 | 值 |
+|---|---|
+| URL | `https://192.168.31.236:8443/api/v1/auth/register` |
+| Method | `POST` |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
+
+Request JSON 示例：
+
+```json
+{
+  "username": "zhangsan",
+  "password": "Pass@123",
+  "display_name": "张三"
+}
+```
+
+Request 字段解释：
+
+| 字段 | 必填 | 类型 | 枚举/范围 | 说明 |
+|---|---:|---|---|---|
+| `username` | 是 | string | 1~32 字符，不含空白 | 用户名，全局唯一。 |
+| `password` | 是 | string | 1~128 字符 | 密码。 |
+| `display_name` | 否 | string | 最多 32 字符 | 显示名；省略时等于 `username`。 |
+
+Response JSON 示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-reg-001",
+  "data": {
+    "user_id": "user_a1b2c3d4",
+    "username": "zhangsan",
+    "display_name": "张三",
+    "created": true
+  }
+}
+```
+
+Response 字段解释：
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---:|---|---|
+| `user_id` | 是 | string | 用户 ID，注册时由 RK3588 生成。 |
+| `username` | 是 | string | 用户名。 |
+| `display_name` | 是 | string | 显示名。 |
+| `created` | 是 | boolean | 账号已创建。 |
+
+可能的 `error.code`：
+
+- `INVALID_ARGUMENT`
+- `USERNAME_EXISTS`（用户名已存在）
+- `USER_LIMIT_EXCEEDED`（已达 1000 个账号上限）
+- `INTERNAL_ERROR`
+
+### POST /api/v1/auth/login
+
+用途：用户名密码登录；成功即成为当前用户，覆盖之前的当前用户。
+
+| 项目 | 值 |
+|---|---|
+| URL | `https://192.168.31.236:8443/api/v1/auth/login` |
+| Method | `POST` |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
+
+Request JSON 示例：
+
+```json
+{
+  "username": "zhangsan",
+  "password": "Pass@123"
+}
+```
+
+Request 字段解释：
+
+| 字段 | 必填 | 类型 | 枚举/范围 | 说明 |
+|---|---:|---|---|---|
+| `username` | 是 | string | 1~32 字符，不含空白 | 用户名，全局唯一。 |
+| `password` | 是 | string | 1~128 字符 | 密码。 |
+
+Response JSON 示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-login-001",
+  "data": {
+    "user_id": "user_a1b2c3d4",
+    "username": "zhangsan",
+    "display_name": "张三"
+  }
+}
+```
+
+Response 字段解释：
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---:|---|---|
+| `user_id` | 是 | string | 用户 ID，注册时由 RK3588 生成。 |
+| `username` | 是 | string | 用户名。 |
+| `display_name` | 是 | string | 显示名。 |
+
+可能的 `error.code`：
+
+- `INVALID_ARGUMENT`
+- `LOGIN_FAILED`（用户名不存在或密码错误）
+- `INTERNAL_ERROR`
+
+### POST /api/v1/auth/logout
+
+用途：注销，当前用户变为空。没有人登录时调用也返回成功。
+
+| 项目 | 值 |
+|---|---|
+| URL | `https://192.168.31.236:8443/api/v1/auth/logout` |
+| Method | `POST` |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
+
+Request JSON 示例：
+
+```json
+{}
+```
+
+Response JSON 示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-logout-001",
+  "data": {
+    "logged_out": true
+  }
+}
+```
+
+Response 字段解释：
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---:|---|---|
+| `logged_out` | 是 | boolean | 已注销。 |
+
+可能的 `error.code`：
+
+- `INTERNAL_ERROR`
+
+### PUT /api/v1/auth/password
+
+用途：修改密码，用用户名和原密码校验。
+
+| 项目 | 值 |
+|---|---|
+| URL | `https://192.168.31.236:8443/api/v1/auth/password` |
+| Method | `PUT` |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
+
+Request JSON 示例：
+
+```json
+{
+  "username": "zhangsan",
+  "old_password": "Pass@123",
+  "new_password": "NewPass@456"
+}
+```
+
+Request 字段解释：
+
+| 字段 | 必填 | 类型 | 枚举/范围 | 说明 |
+|---|---:|---|---|---|
+| `username` | 是 | string | 1~32 字符，不含空白 | 用户名，全局唯一。 |
+| `old_password` | 是 | string | 1~128 字符 | 原密码。 |
+| `new_password` | 是 | string | 1~128 字符 | 新密码。 |
+
+Response JSON 示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-pwd-001",
+  "data": {
+    "updated": true
+  }
+}
+```
+
+Response 字段解释：
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---:|---|---|
+| `updated` | 是 | boolean | 密码已修改。 |
+
+可能的 `error.code`：
+
+- `INVALID_ARGUMENT`
+- `LOGIN_FAILED`（用户名不存在或原密码错误）
+- `INTERNAL_ERROR`
+
+### GET /api/v1/auth/current
+
+用途：查询当前用户。平板重连或重启后用它确认现在是谁登录着。
+
+| 项目 | 值 |
+|---|---|
+| URL | `https://192.168.31.236:8443/api/v1/auth/current` |
+| Method | `GET` |
+| Header | `X-Request-Id` 可选 |
+
+Response JSON 示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-cur-001",
+  "data": {
+    "current_user": {
+      "user_id": "user_a1b2c3d4",
+      "username": "zhangsan",
+      "display_name": "张三"
+    }
+  }
+}
+```
+
+Response 字段解释：
+
+| 字段 | 必填 | 类型 | 说明 |
+|---|---:|---|---|
+| `current_user` | 是 | object/null | 当前用户，字段同 `/auth/login` 的响应；没有人登录时为 `null`。 |
+
+可能的 `error.code`：
+
+- `INTERNAL_ERROR`
+
 ## 6. WebSocket 说明
 
 连接地址：
@@ -1780,5 +2023,8 @@ data 字段解释：
 | `SHOW_NOT_LOADED` | 当前没有已加载节目。 | 先调用 `/playback/play` 指定 `show_id`。 |
 | `PLAYBACK_NOT_READY` | 播放控制暂不可执行。 | 读取 `/state`，在状态变为 `ready` 或 `running` 后重试。 |
 | `MPV_UNAVAILABLE` | mpv 播放器不可用（进程启动失败或 socket 目录不存在）。 | 检查设备上 mpv 是否已安装及 `/run/light-belt` 目录是否存在（systemd `RuntimeDirectory=light-belt`）。 |
+| `USERNAME_EXISTS` | 注册时用户名已存在。 | 提示换一个用户名。 |
+| `USER_LIMIT_EXCEEDED` | 已达账号上限（1000 个）。 | 提示无法再注册。 |
+| `LOGIN_FAILED` | 用户名不存在或密码错误。 | 提示重新输入。 |
 | `SCENE_LIMIT_EXCEEDED` | 已达场景上限（32 条）。 | 先删除不需要的场景，再重试保存。 |
 | `INTERNAL_ERROR` | 服务端内部错误。 | 记录 `request_id` 和错误信息，稍后重试。 |
