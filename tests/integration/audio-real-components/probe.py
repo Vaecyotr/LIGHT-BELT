@@ -446,6 +446,7 @@ async def exercise_phone_switch(router):
         await system._on_backend_event()
         assert system.snapshot()["speaker"]["status"] == "routed"
         print("PHONE_ACTIVE_ROUTE_OTHER_SINK_PRESERVED_TARGET_CONFLICT_CLOSED_AND_RECOVERED")
+        await exercise_route_recovery(system, router)
     finally:
         try:
             await system.close()
@@ -454,6 +455,52 @@ async def exercise_phone_switch(router):
         for feed in feeds:
             feed.terminate()
             feed.wait(timeout=5)
+
+
+async def exercise_route_recovery(system, router):
+    target = "B" if system.snapshot()["speaker"]["device"] == "A" else "A"
+    attempts = []
+    suppress_recovery = os.environ.get("LIGHT_BELT_SUPPRESS_ROUTE_RECOVERY") == "1"
+
+    async def lose_load_reply(*args):
+        if args[:2] == ("load-module", "module-loopback"):
+            if not attempts:
+                attempts.append(await pactl_with_installed_bt_policy(*args))
+                raise TimeoutError("injected loss of successful PulseAudio load reply")
+            attempts.append(None)
+            if suppress_recovery:
+                return "4294967294"
+        return await pactl_with_installed_bt_policy(*args)
+
+    router._runner = lose_load_reply
+    try:
+        try:
+            await system.set_speaker(target)
+        except BackendUnavailable as exc:
+            assert "loss of successful PulseAudio load reply" in str(exc), exc
+        else:
+            raise AssertionError("lost load reply was accepted as a verified route")
+        assert system.snapshot()["speaker"]["status"] == "fault"
+        assert "light_belt.route_owner=" not in pactl("list", "short", "modules")
+        await system._on_backend_event()
+        assert len(attempts) == 1, attempts
+
+        # Advance the retry deadline without replacing real PA or its observations.
+        system._failed_route_retry_at = asyncio.get_running_loop().time()
+        try:
+            await system._on_backend_event()
+        except BackendUnavailable as exc:
+            raise AssertionError("F02 recovery failed real PulseAudio route readback") from exc
+        speaker = system.snapshot()["speaker"]
+        assert speaker["device"] == target and speaker["status"] == "routed", speaker
+        route = speaker["route"]
+        assert route["module_id"] != attempts[0]
+        assert pactl("list", "short", "modules").count("light_belt.route_owner=") == 1
+        rms = await asyncio.to_thread(read_pcm, route["monitor_source"], index=route["sink_input_index"])
+        assert rms > 50, rms
+        print(f"F02_LOST_LOAD_REPLY_CLEANED_AND_RETRIED directed_pcm={rms:.2f} attempts={len(attempts)}")
+    finally:
+        router._runner = pactl_with_installed_bt_policy
 
 
 if __name__ == "__main__":

@@ -623,6 +623,54 @@ def test_route_failure_with_confirmed_clear_output_restores_program():
     asyncio.run(exercise())
 
 
+def test_same_signature_route_failure_is_retried_after_cooldown(monkeypatch):
+    monkeypatch.setattr("host_services.bluetooth._ROUTE_FAILURE_RETRY_SECONDS", 0)
+
+    async def exercise():
+        backend = Backend()
+        backend.speaker_active = {"a": False, "b": False}
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda value: _record(gates, value))
+        try:
+            await system.start()
+            backend.fail_open = True
+            backend.speaker_active["a"] = True
+            with pytest.raises(BackendUnavailable, match="open failed"):
+                await system.set_speaker("a")
+            assert backend.calls == [("open", "a")]
+
+            backend.fail_open = False
+            await backend.callbacks()
+            assert backend.calls == [("open", "a"), ("open", "a")]
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            assert gates[-1] is True
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
+def test_active_phone_open_failure_during_boot_preserves_bluetooth_service(monkeypatch):
+    monkeypatch.setattr("host_services.bluetooth._ROUTE_FAILURE_RETRY_SECONDS", 0)
+
+    async def exercise():
+        backend = Backend()
+        backend.fail_open = True
+        system = AudioSystem(backend, gate_mpv=_noop)
+        try:
+            await system.start()
+            assert system.software_status()["ready"]
+            assert system.snapshot()["speaker"]["status"] == "fault"
+            backend.fail_open = False
+            await backend.callbacks()
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            assert backend.calls == [("open", "a"), ("open", "a")]
+        finally:
+            await system.close()
+
+    asyncio.run(exercise())
+
+
 def test_stale_avrcp_playing_status_does_not_keep_an_idle_transport_routed():
     async def exercise():
         backend = Backend()

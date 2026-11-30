@@ -214,9 +214,12 @@ Host state.
    owned PulseAudio route. Sink availability remains true with no phone connected
    when the idle sink is present and its port is available.
 
-5. Repeat pairing for a second phone if needed. At most two phones can connect;
-   choose one audible winner with `PUT /control/speaker`. A third admission must
-   return `409 CONNECTION_LIMIT`. Disconnect and forget explicitly:
+5. Repeat pairing for a second phone if needed. Host allows two simultaneous
+   admissions and returns `409 CONNECTION_LIMIT` for a third admission request.
+   BlueZ can report more than two existing connections when Host starts. If
+   their admission order is unknown, disconnect one device before selecting a
+   new audible route with `PUT /control/speaker`. Explicit disconnect keeps the
+   BlueZ pairing record. Forget removes that device's local record:
 
    ```powershell
    Invoke-Control POST '/control/bluetooth/devices/AA:BB:CC:DD:EE:FF/disconnect' $null

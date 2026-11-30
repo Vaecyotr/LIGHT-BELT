@@ -114,7 +114,7 @@ def test_pairing_guard_waits_for_adapter_then_initializes_it_once(monkeypatch):
     async def close_window(enabled):
         changes.append(enabled)
 
-    monkeypatch.setattr(backend, "set_pairing_window", close_window)
+    monkeypatch.setattr(backend, "_set_pairing_window", close_window)
 
     async def scenario():
         await backend._ensure_pairing_guard()

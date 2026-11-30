@@ -103,6 +103,63 @@ def test_audio_software_status_is_ready_when_backend_starts_without_devices():
     asyncio.run(run())
 
 
+def test_cold_overflow_keeps_backend_running_and_recovers_after_disconnect():
+    class ConnectedBackend(Backend):
+        async def disconnect(self, device_id):
+            await super().disconnect(device_id)
+            next(device for device in self.devices if device['id'] == device_id)['connected'] = False
+
+        async def assert_no_phone_route(self):
+            pass
+
+    async def run():
+        backend = ConnectedBackend()
+        backend.devices[2].update(paired=True, connected=True)
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda muted: _record(gates, muted))
+        await system.start()
+        try:
+            assert system.software_status()['ready']
+            assert system.snapshot()['bluetooth']['connected_count'] == 3
+            assert gates[-1] is False
+            assert not backend.calls
+            await system.disconnect('c')
+            assert system.snapshot()['bluetooth']['connected_count'] == 2
+            assert system.software_status()['ready']
+            with pytest.raises(BackendUnavailable, match='capacity'):
+                await system.connect('c')
+            assert ('connect', 'c') not in backend.calls
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
+def test_overflow_after_owner_change_does_not_evict_from_previous_generations():
+    class RestartedBackend(Backend):
+        generation = 1
+
+        async def snapshot(self):
+            return dict(await super().snapshot(), admission_generation=self.generation)
+
+    async def run():
+        backend = RestartedBackend()
+        system = AudioSystem(backend, gate_mpv=_gate)
+        await system.start()
+        try:
+            backend.devices[2].update(paired=True, connected=True)
+            await system._on_backend_event()
+            assert backend.calls == [('disconnect', 'c')]
+            backend.generation += 1
+            await system._on_backend_event()
+            assert backend.calls == [('disconnect', 'c')]
+            assert 'admission_generation' not in system.snapshot()['bluetooth']
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
 def test_shutdown_releases_backend_when_pulseaudio_route_is_lost():
     class LostRouteBackend(Backend):
         async def close_speaker_route(self):

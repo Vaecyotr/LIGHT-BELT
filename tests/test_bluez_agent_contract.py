@@ -202,6 +202,10 @@ def test_cancelled_challenge_cannot_be_answered_late():
             pass
 
         backend._dbus = (None, None, Rejected)
+        backend._pair_window_active = True
+        backend._objects["/org/bluez/hci0"] = {
+            "org.bluez.Adapter1": {"Powered": True, "Pairable": True}
+        }
         pending = asyncio.create_task(backend._challenge(device, "confirm", "000042"))
         await asyncio.sleep(0)
         challenge_id = next(iter(backend._challenges))
@@ -210,5 +214,249 @@ def test_cancelled_challenge_cannot_be_answered_late():
             await backend.answer_challenge(challenge_id, "00:11:22:33:44:55", True, None)
         with pytest.raises(Rejected):
             await pending
+
+    asyncio.run(run())
+
+
+def test_admission_generation_tracks_bluez_owner_transitions_and_adapter():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        assert backend._owner_generation == 0
+        backend._objects["/org/bluez/hci1"] = {
+            "org.bluez.Adapter1": {"Powered": True}
+        }
+        assert backend._adapter_path() == "/org/bluez/hci1"
+        await backend._owner_changed(False)
+        assert backend._owner_generation == 1
+        await backend._owner_changed(False)
+        assert backend._owner_generation == 1
+        await backend._owner_changed(True)
+        assert backend._owner_generation == 2
+        await backend.close()
+
+    asyncio.run(run())
+
+
+def test_successful_idle_pairing_releases_inbound_capacity_reservation():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        device = "/org/bluez/hci0/dev_00_11_22_33_44_55"
+        backend._incoming_reservations["00:11:22:33:44:55"] = {
+            "path": device,
+            "owner_generation": 0,
+            "started": 10.0,
+            "paired": False,
+        }
+
+        async def call(*_args):
+            return {
+                device: {DEVICE_IFACE: {
+                    "Address": "00:11:22:33:44:55",
+                    "Paired": True,
+                    "Connected": False,
+                }}
+            }
+
+        backend._call = call
+        backend._refresh_sources = lambda: asyncio.sleep(0)
+        await backend._read_objects()
+        assert not backend._incoming_reservations
+
+    asyncio.run(run())
+
+
+def test_abandoned_inbound_pair_reservation_expires_after_pair_timeout():
+    backend = LinuxBluezBackend(bus=object(), pair_timeout=5)
+    backend._incoming_reservations["00:11:22:33:44:55"] = {
+        "path": "/org/bluez/hci0/dev_00_11_22_33_44_55",
+        "owner_generation": 0,
+        "started": 1.0,
+        "paired": False,
+    }
+    backend._expire_incoming_reservations()
+    assert not backend._incoming_reservations
+
+
+def test_same_adapter_pairability_change_is_closed_again_without_overriding_host_window():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        adapter = "/org/bluez/hci0"
+        backend._objects[adapter] = {
+            "org.bluez.Adapter1": {
+                "Powered": True,
+                "Pairable": False,
+                "Discoverable": False,
+            }
+        }
+        closes = []
+
+        async def close_window(enabled):
+            assert enabled is False
+            closes.append(adapter)
+            props = backend._objects[adapter]["org.bluez.Adapter1"]
+            props.update(Pairable=False, Discoverable=False)
+
+        backend._set_pairing_window = close_window
+        await backend._ensure_pairing_guard()
+        backend._objects[adapter]["org.bluez.Adapter1"].update(
+            Pairable=True, Discoverable=True
+        )
+        await backend._ensure_pairing_guard()
+        assert closes == [adapter, adapter]
+        assert backend._objects[adapter]["org.bluez.Adapter1"]["Powered"] is True
+        assert backend._pair_window_previous == (False, False)
+
+        backend._pair_window_previous = (False, False)
+        backend._pair_window_active = True
+        backend._objects[adapter]["org.bluez.Adapter1"].update(
+            Pairable=True, Discoverable=True
+        )
+        await backend._ensure_pairing_guard()
+        assert closes == [adapter, adapter]
+
+    asyncio.run(run())
+
+
+def test_previously_paired_device_can_complete_user_confirmed_repair():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        device = "/org/bluez/hci0/dev_00_11_22_33_44_55"
+        address = "00:11:22:33:44:55"
+        backend._objects[device] = {
+            DEVICE_IFACE: {"Address": address, "Paired": True}
+        }
+        backend._dbus = (None, None, RuntimeError)
+        backend._pair_devices["repair-1"] = address
+        pending = asyncio.create_task(
+            backend._challenge(device, "confirm", "004281")
+        )
+        await asyncio.sleep(0)
+        challenge = next(iter(backend._challenges.values()))
+        assert address not in backend._incoming_reservations
+        await backend.answer_challenge(challenge["id"], address, True, None)
+        assert await pending is None
+        assert not backend._incoming_reservations
+
+    asyncio.run(run())
+
+
+def test_stale_denial_callback_cannot_release_new_attempt_reservation():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        device = "/org/bluez/hci0/dev_00_11_22_33_44_55"
+        address = "00:11:22:33:44:55"
+        backend._objects[device] = {
+            DEVICE_IFACE: {"Address": address, "Paired": False}
+        }
+
+        class Rejected(Exception):
+            pass
+
+        backend._dbus = (None, None, Rejected)
+        backend._pair_window_previous = (False, False)
+        backend._pair_window_active = True
+        backend._objects["/org/bluez/hci0"] = {
+            "org.bluez.Adapter1": {"Pairable": True, "Powered": True}
+        }
+        old = asyncio.create_task(backend._challenge(device, "confirm", None))
+        await asyncio.sleep(0)
+        old_reservation = backend._incoming_reservations[address]
+        backend._invalidate_challenges(lambda _challenge: True)
+        new = asyncio.create_task(backend._challenge(device, "confirm", None))
+        await asyncio.sleep(0)
+        assert backend._incoming_reservations[address] is old_reservation
+        backend._incoming_reservations[address] = {
+            **old_reservation,
+            "started": old_reservation["started"] + 1,
+        }
+        new_reservation = backend._incoming_reservations[address]
+        with pytest.raises(Rejected):
+            await old
+        assert backend._incoming_reservations[address] is new_reservation
+        backend._invalidate_challenges(lambda _challenge: True)
+        with pytest.raises(Rejected):
+            await new
+
+    asyncio.run(run())
+
+
+def test_power_or_bluez_owner_loss_ends_authorized_pairing_window():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        adapter = "/org/bluez/hci0"
+        backend._objects[adapter] = {
+            "org.bluez.Adapter1": {"Powered": False}
+        }
+        backend._pair_window_active = True
+        backend._pair_window_previous = (False, False)
+        backend._last_discovery = True
+        challenge = asyncio.get_running_loop().create_future()
+        backend._challenges["inflight"] = {"operation_id": None}
+        backend._challenge_waiters["inflight"] = challenge
+        calls = []
+
+        async def close_window(enabled):
+            calls.append(enabled)
+            backend._objects[adapter]["org.bluez.Adapter1"].update(
+                Pairable=False, Discoverable=False
+            )
+
+        backend._set_pairing_window = close_window
+        await backend._ensure_pairing_guard()
+        assert not backend._pair_window_active
+        assert not backend._last_discovery
+        assert "inflight" not in backend._challenges
+        assert await challenge == (False, None)
+        backend._objects[adapter]["org.bluez.Adapter1"]["Powered"] = True
+        await backend._ensure_pairing_guard()
+        assert calls == [False]
+        assert backend._pair_window_active is False
+
+        backend._pair_window_active = True
+        backend._last_discovery = True
+        await backend._owner_changed(False)
+        assert backend._pair_window_active is False
+        assert backend._last_discovery is False
+        assert backend._owner_generation == 1
+
+    asyncio.run(run())
+
+
+def test_paired_inbound_challenge_still_requires_host_window_and_capacity():
+    async def run():
+        backend = LinuxBluezBackend(bus=object(), max_connections=1)
+        device = "/org/bluez/hci0/dev_00_11_22_33_44_55"
+        address = "00:11:22:33:44:55"
+        backend._objects[device] = {
+            DEVICE_IFACE: {"Address": address, "Paired": True}
+        }
+
+        class Rejected(Exception):
+            pass
+
+        backend._dbus = (None, None, Rejected)
+        with pytest.raises(Rejected, match="window is closed"):
+            await backend._challenge(device, "confirm", None)
+
+        backend._pair_window_active = True
+        backend._objects["/org/bluez/hci0"] = {
+            "org.bluez.Adapter1": {"Powered": True, "Pairable": True}
+        }
+        backend._objects["/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"] = {
+            DEVICE_IFACE: {"Address": "AA:BB:CC:DD:EE:FF", "Connected": True}
+        }
+        with pytest.raises(Rejected, match="capacity is full"):
+            await backend._challenge(device, "confirm", None)
+
+    asyncio.run(run())
+
+
+def test_bluez_unique_owner_replacement_advances_admission_generation():
+    async def run():
+        backend = LinuxBluezBackend(bus=object())
+        await backend._owner_changed(True, ":1.42")
+        first = backend._owner_generation
+        await backend._owner_changed(True, ":1.73")
+        assert backend._owner_generation == first + 1
 
     asyncio.run(run())

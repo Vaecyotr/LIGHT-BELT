@@ -73,6 +73,8 @@ class LinuxBluezBackend:
         self._agent_registration_lock = asyncio.Lock()
         self._agent_retry_task: asyncio.Task | None = None
         self._owner = True
+        self._owner_generation = 0
+        self._bluez_owner_name: str | None = None
         self._agent_registered = False
         self._started = False
         self._closing = False
@@ -85,8 +87,10 @@ class LinuxBluezBackend:
         self._last_discovery = False
         self._sources: dict[str, str] = {}
         self._source_identities: dict[str, tuple[str, int, int]] = {}
-        self._incoming_reservations: set[str] = set()
+        self._incoming_reservations: dict[str, dict[str, Any]] = {}
         self._pair_window_previous: tuple[bool, bool] | None = None
+        self._pair_window_active = False
+        self._pairing_window_lock = asyncio.Lock()
         self._guarded_adapter: str | None = None
         self._pairing_guard_error: str | None = None
         self._profile_lock = asyncio.Lock()
@@ -236,7 +240,8 @@ class LinuxBluezBackend:
             for label, cleanup in (
                 ("speaker route", self.close_speaker_route if self._route is not None else None),
                 ("pairing window", lambda: self.set_pairing_window(False)
-                 if self._pair_window_previous is not None and self._owner else None),
+                 if self._owner and (self._pair_window_active or self._adapter_bool("Pairable")
+                                     or self._adapter_bool("Discoverable")) else None),
                 ("default Agent", lambda: self._agent_manager.call_unregister_agent(AGENT_PATH)
                  if self._agent_manager is not None and self._agent_registered and self._owner else None),
             ):
@@ -251,6 +256,7 @@ class LinuxBluezBackend:
             self._started = self._owner = self._agent_registered = False
             self._route = self._route_device = self._agent_manager = None
             self._pair_window_previous = self._guarded_adapter = None
+            self._pair_window_active = self._last_discovery = False
             self._incoming_reservations.clear()
             self._objects.clear()
             if self.bus is not None:
@@ -319,6 +325,7 @@ class LinuxBluezBackend:
             digital_error = audio_facts.get("program_stream_error")
         return {
             "available": bool(self._owner and self._agent_registered),
+            "admission_generation": [self._owner_generation, self._adapter_path()],
             **audio_facts,
             "audio_error": audio_output.get("reason"),
             "digital_audio_error": digital_error,
@@ -673,8 +680,14 @@ class LinuxBluezBackend:
         await self._emit()
 
     async def set_pairing_window(self, enabled: bool) -> None:
+        async with self._pairing_window_lock:
+            await self._set_pairing_window(enabled)
+
+    async def _set_pairing_window(self, enabled: bool) -> None:
         if enabled and self._pairing_guard_error:
             raise BackendUnavailable(self._pairing_guard_error)
+        if not enabled:
+            self._end_inbound_pairing()
         _, Variant, _ = self._dbus
         adapter = await self._interface(
             BLUEZ, self._adapter_path(), "org.freedesktop.DBus.Properties"
@@ -702,28 +715,49 @@ class LinuxBluezBackend:
         ):
             raise BackendUnavailable("BlueZ pairing-window properties did not settle")
         if not enabled:
-            self._add_window_generation += 1
             self._pair_window_previous = None
-            self._incoming_reservations.clear()
-            self._invalidate_challenges(
-                lambda challenge: challenge.get("operation_id") is None
-            )
+        self._pair_window_active = enabled
         await self._emit()
 
+    def _end_inbound_pairing(self) -> None:
+        self._pair_window_active = False
+        self._add_window_generation += 1
+        self._incoming_reservations.clear()
+        self._invalidate_challenges(
+            lambda challenge: challenge.get("operation_id") is None
+        )
+
     async def _ensure_pairing_guard(self) -> None:
-        path = self._adapter_path()
-        if path not in self._objects or not self._adapter_bool("Powered"):
-            self._guarded_adapter = self._pairing_guard_error = None
-            return
-        if path == self._guarded_adapter:
-            return
-        try:
-            await asyncio.wait_for(self.set_pairing_window(False), timeout=4)
-        except Exception as exc:
-            self._pairing_guard_error = str(exc)
-        else:
-            self._pairing_guard_error = None
-            self._guarded_adapter = path
+        async with self._pairing_window_lock:
+            path = self._adapter_path()
+            if path not in self._objects or not self._adapter_bool("Powered"):
+                if self._pair_window_active or self._incoming_reservations:
+                    self._end_inbound_pairing()
+                self._last_discovery = False
+                self._pair_window_previous = (False, False)
+                self._guarded_adapter = self._pairing_guard_error = None
+                return
+            if self._guarded_adapter is not None and path != self._guarded_adapter:
+                self._end_inbound_pairing()
+                self._last_discovery = False
+                self._pair_window_previous = (False, False)
+            window_open = self._pair_window_active
+            if path == self._guarded_adapter and (
+                window_open
+                or (not self._adapter_bool("Pairable")
+                    and not self._adapter_bool("Discoverable"))
+            ):
+                self._pairing_guard_error = None
+                return
+            try:
+                await asyncio.wait_for(self._set_pairing_window(False), timeout=4)
+                if not window_open:
+                    self._pair_window_previous = (False, False)
+            except Exception as exc:
+                self._pairing_guard_error = str(exc)
+            else:
+                self._pairing_guard_error = None
+                self._guarded_adapter = path
 
     async def set_speaker_route(self, device_id: str) -> dict[str, Any] | None:
         source = self._source_for(device_id)
@@ -825,24 +859,22 @@ class LinuxBluezBackend:
         self._route_error = None
 
     async def _challenge(self, device_path: str, kind: str, value: str | None):
+        self._expire_incoming_reservations()
         device_id = self._device_id(device_path)
         operation_id = next((op for op, target in self._pair_devices.items() if target == device_id), None)
         generation = self._add_window_generation
         props = self._objects.get(device_path, {}).get(DEVICE_IFACE, {})
         outgoing = device_id in self._pair_devices.values()
-        if (
-            not outgoing
-            and not props.get("Paired")
-            and (
-                self._pair_window_previous is None or not self._adapter_bool("Pairable")
-            )
+        if not outgoing and (
+            not self._pair_window_active
+            or not self._adapter_bool("Powered")
+            or not self._adapter_bool("Pairable")
         ):
             raise self._dbus[2](
                 "org.bluez.Error.Rejected", "Inbound pairing window is closed"
             )
         if (
-            not props.get("Paired", False)
-            and operation_id is None
+            operation_id is None
             and device_id not in self._incoming_reservations
         ):
             occupied = {
@@ -856,7 +888,13 @@ class LinuxBluezBackend:
                 raise self._dbus[2](
                     "org.bluez.Error.Rejected", "Bluetooth connection capacity is full"
                 )
-            self._incoming_reservations.add(device_id)
+            self._incoming_reservations[device_id] = {
+                "path": device_path,
+                "owner_generation": self._owner_generation,
+                "started": time.monotonic(),
+                "paired": bool(props.get("Paired", False)),
+            }
+        reservation = self._incoming_reservations.get(device_id)
         challenge_id = f"{device_id}:{time.monotonic_ns()}"
         future = asyncio.get_running_loop().create_future()
         challenge = {
@@ -877,7 +915,7 @@ class LinuxBluezBackend:
             self._challenges.pop(challenge_id, None)
             self._challenge_waiters.pop(challenge_id, None)
             await self._emit()
-            self._incoming_reservations.discard(device_id)
+            self._release_failed_incoming_attempt(device_id, reservation)
             raise self._dbus[2](
                 "org.bluez.Error.Rejected", "Pairing confirmation timed out"
             )
@@ -889,7 +927,7 @@ class LinuxBluezBackend:
                 or (operation_id is None and generation != self._add_window_generation)
                 or current_operation != operation_id
                 or self._device_path(device_id) != device_path):
-            self._incoming_reservations.discard(device_id)
+            self._release_failed_incoming_attempt(device_id, reservation)
             raise self._dbus[2](
                 "org.bluez.Error.Rejected", "Pairing rejected by local user"
             )
@@ -1021,13 +1059,38 @@ class LinuxBluezBackend:
             }
             for path, interfaces in raw.items()
         }
-        connected_ids = {
-            self._device_id(path)
-            for path, ifaces in self._objects.items()
-            if DEVICE_IFACE in ifaces and ifaces[DEVICE_IFACE].get("Connected")
-        }
-        self._incoming_reservations.difference_update(connected_ids)
+        for device_id, reservation in list(self._incoming_reservations.items()):
+            path = reservation["path"]
+            props = self._objects.get(path, {}).get(DEVICE_IFACE, {})
+            identity_changed = self._device_path(device_id) != path
+            generation_changed = reservation["owner_generation"] != self._owner_generation
+            pairing_completed = (
+                not reservation["paired"] and props.get("Paired", False)
+            )
+            if identity_changed or generation_changed or props.get("Connected") or pairing_completed:
+                self._release_incoming_reservations({device_id})
+        self._expire_incoming_reservations()
         await self._refresh_sources()
+
+    def _release_incoming_reservations(self, device_ids):
+        for device_id in device_ids:
+            self._incoming_reservations.pop(device_id, None)
+
+    def _release_failed_incoming_attempt(self, device_id, reservation):
+        if reservation is None or self._incoming_reservations.get(device_id) is not reservation:
+            return
+        if any(challenge.get("device_id") == device_id for challenge in self._challenges.values()):
+            return
+        self._incoming_reservations.pop(device_id, None)
+
+    def _expire_incoming_reservations(self):
+        cutoff = time.monotonic() - self.pair_timeout
+        expired = {
+            device_id
+            for device_id, reservation in self._incoming_reservations.items()
+            if reservation["started"] <= cutoff
+        }
+        self._release_incoming_reservations(expired)
 
     def _message_handler(self, message):
         if (
@@ -1035,7 +1098,12 @@ class LinuxBluezBackend:
             and message.member == "NameOwnerChanged"
         ):
             if len(message.body) == 3 and message.body[0] == BLUEZ:
-                asyncio.create_task(self._owner_changed(bool(message.body[2])))
+                asyncio.create_task(
+                    self._owner_changed(
+                        bool(message.body[2]),
+                        str(message.body[2] or message.body[1] or ""),
+                    )
+                )
         elif message.member in {
             "InterfacesAdded",
             "InterfacesRemoved",
@@ -1044,18 +1112,29 @@ class LinuxBluezBackend:
             self._schedule_emit()
         return False
 
-    async def _owner_changed(self, present: bool):
+    async def _owner_changed(self, present: bool, owner_name: str | None = None):
+        owner_replaced = (
+            present and owner_name is not None and owner_name != self._bluez_owner_name
+        )
+        if present != self._owner or owner_replaced:
+            self._owner_generation += 1
+        if owner_name is not None:
+            self._bluez_owner_name = owner_name if present else None
         self._owner = present
         self._agent_registered = False
         self._guarded_adapter = None
         self._agent_error = None
-        if not present:
+        if not present or owner_replaced:
             self._objects.clear()
+            self._end_inbound_pairing()
+            self._last_discovery = False
+            self._pair_window_previous = (False, False)
             self._cancel_challenges()
-        else:
-            if self._started and not self._closing:
-                if self._agent_retry_task is None or self._agent_retry_task.done():
-                    self._agent_retry_task = asyncio.create_task(self._retry_agent_registration())
+            for task in self._pair_tasks.values():
+                task.cancel()
+        if present and self._started and not self._closing:
+            if self._agent_retry_task is None or self._agent_retry_task.done():
+                self._agent_retry_task = asyncio.create_task(self._retry_agent_registration())
         await self._emit()
 
     async def _register_default_agent(self):

@@ -9,4 +9,5 @@
 /scripts/*.sh text eol=lf
 /scripts/deploy/**/*.sh text eol=lf
 /scripts/maintenance/*.sh text eol=lf
+/tests/integration/audio-real-components/run.sh text eol=lf
 /kiosk/**/*.html text eol=lf

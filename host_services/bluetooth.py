@@ -15,6 +15,7 @@ AUDIO_SINK_STATES = {"IDLE", "RUNNING", "SUSPENDED"}
 UNAVAILABLE_PORT_STATES = {"no", "not available"}
 _ROUTE_SETTLE_SECONDS = 2.0
 _ROUTE_STABLE_SECONDS = 8.0
+_ROUTE_FAILURE_RETRY_SECONDS = 30.0
 
 
 def audio_output_waiting_for_port(output: dict | None) -> bool:
@@ -154,11 +155,12 @@ class AudioSystem:
         self._sweep = None
         self._closed = False
         self._started = False
-        self._admitted = set()
-        self._admission_known = False
+        self._admitted: set[str] | None = None
+        self._admission_generation = None
         self._pause_delay = pause_delay
         self._release_deadline = None
         self._failed_route = None
+        self._failed_route_retry_at = None
         self._route_fault_since = None
         self._route_healthy_since = None
         self._route_repair_probes = 0
@@ -256,6 +258,7 @@ class AudioSystem:
         self._software_reason = f"audio observer stopped: {error or 'unexpected exit'}"
 
     async def _initialize_backend(self) -> bool:
+        self._admitted = None
         try:
             await self.backend.start(self._on_backend_event)
             facts = await self._refresh()
@@ -269,7 +272,7 @@ class AudioSystem:
                     "route": self._route,
                 }
                 self._snapshot["digital_target"] = facts.get("digital_target")
-            await self._reconcile_locked(facts, immediate=True)
+            await self._reconcile_locked(facts, immediate=True, report_route_failure=False)
         except Exception as exc:
             policy_fault = isinstance(exc, AudioPolicyConflict)
             self._software_state = "fault" if policy_fault else "initializing"
@@ -353,6 +356,12 @@ class AudioSystem:
 
     async def _refresh(self) -> dict[str, Any]:
         facts = await self.backend.snapshot()
+        generation = facts.get("admission_generation")
+        if generation != self._admission_generation:
+            self._admitted = None
+            self._admission_generation = generation
+        if not facts.get("available") or facts.get("powered") is False:
+            self._admitted = None
         operations = facts.get("operations", {})
         for operation_id, result in operations.items():
             if result.get("state") in {"succeeded", "failed", "cancelled"}:
@@ -367,6 +376,7 @@ class AudioSystem:
                 key: val for key, val in facts.items() if key not in (
                     "devices", "program_stream", "program_stream_error", "program_pcm",
                     "program_observed_at", "program_pa_generation", "program_pa_cookie", "route_generation",
+                    "admission_generation",
                 )
             } | {"devices": [
                 {key: val for key, val in device.items()
@@ -437,21 +447,32 @@ class AudioSystem:
             await self._on_backend_event()
 
     async def _reconcile_locked(
-        self, facts: dict[str, Any], *, immediate=False, preflighted=False
+        self, facts: dict[str, Any], *, immediate=False, preflighted=False, report_route_failure=True
     ) -> None:
         devices = facts.get("devices", [])
-        active = [d for d in devices if d.get("connected") and _device_active(d, facts)]
         connected = {device["id"] for device in devices if device.get("connected")}
-        if len(connected) > self.max_connections:
-            if self._admission_known:
-                old = self._admitted & connected
-                arrivals = sorted(connected - old)
-                for extra in arrivals[max(0, self.max_connections - len(old)) :]:
+        if len(connected) <= self.max_connections:
+            if facts.get("available") and facts.get("powered") is not False:
+                self._admitted = connected
+            eligible = connected
+        elif self._admitted is None:
+            # A restart loses the admission order. Keep a verified existing
+            # route eligible while waiting for the operator or peer to disconnect.
+            route = self._route or {}
+            eligible = {route.get("device")} if route.get("verified") else set()
+        else:
+            self._admitted &= connected
+            arrivals = sorted(connected - self._admitted)
+            for extra in arrivals[self.max_connections - len(self._admitted) :]:
+                try:
                     await self.backend.disconnect(extra)
-            raise BackendUnavailable(
-                "controller exceeded simultaneous connection limit"
-            )
-        self._admitted, self._admission_known = connected, True
+                except (BackendUnavailable, OSError, TimeoutError) as exc:
+                    _log.warning("Bluetooth overflow disconnect failed for %s: %s", extra, exc)
+            eligible = self._admitted
+        active = [
+            device for device in devices
+            if device["id"] in eligible and device.get("connected") and _device_active(device, facts)
+        ]
         policy_error = facts.get("bluetooth_policy_error")
         if self._route is not None and policy_error:
             device = self._route.get("device")
@@ -546,6 +567,7 @@ class AudioSystem:
             self._selected = target_id
         if target_id is None:
             self._failed_route = None
+            self._failed_route_retry_at = None
             self._route_fault_since = self._route_healthy_since = None
             self._route_repair_probes = 0
             self._route_recovery_hold = False
@@ -575,9 +597,12 @@ class AudioSystem:
         if self._failed_route:
             failed_signature, reason = self._failed_route
             if route_signature == failed_signature:
-                await self._speaker_fault(target_id, reason)
-                return
+                now = asyncio.get_running_loop().time()
+                if self._failed_route_retry_at is None or now < self._failed_route_retry_at:
+                    await self._speaker_fault(target_id, reason)
+                    return
             self._failed_route = None
+            self._failed_route_retry_at = None
             self._route_repair_probes = 0
         if audio_output_waiting_for_port(facts.get("audio_output")):
             if self._route is not None:
@@ -607,6 +632,7 @@ class AudioSystem:
             route["device"] = target_id
             self._route = route
             self._failed_route = None
+            self._failed_route_retry_at = None
             self._route_fault_since = self._route_healthy_since = None
             self._selected = None
             self._route_recovery_hold = False
@@ -626,7 +652,9 @@ class AudioSystem:
                     await self._speaker_fault(target_id, reason, failed_signature=signature)
             finally:
                 await self.notify()
-            raise BackendUnavailable(reason) from exc
+            if report_route_failure:
+                raise BackendUnavailable(reason) from exc
+            _log.warning("Bluetooth route could not be restored during startup: %s", reason)
 
     async def _retain_observed_speaker_after_failure(self) -> bool:
         try:
@@ -653,6 +681,9 @@ class AudioSystem:
     async def _speaker_fault(self, device, reason, *, failed_signature=None):
         if failed_signature is not None:
             self._failed_route = (failed_signature, reason)
+            self._failed_route_retry_at = (
+                asyncio.get_running_loop().time() + _ROUTE_FAILURE_RETRY_SECONDS
+            )
         await self._restore_program_if_clear()
         self._snapshot["speaker"] = {"device": device, "status": "fault", "route": None, "reason": reason}
 
@@ -780,10 +811,7 @@ class AudioSystem:
 
     async def add(self) -> None:
         facts = await self._refresh()
-        if (
-            int(facts.get("connected_count", 0)) + len(self._pending)
-            >= self.max_connections
-        ):
+        if len(self._occupied(facts)) >= self.max_connections:
             raise BackendUnavailable("Bluetooth connection capacity is full")
         try:
             await self.backend.set_pairing_window(True)
@@ -802,9 +830,9 @@ class AudioSystem:
                 self._add_timer.cancel()
             self._add_timer = None
         try:
-            await self.backend.scan(False)
-        finally:
             await self.backend.set_pairing_window(False)
+        finally:
+            await self.backend.scan(False)
         await self.notify()
 
     async def _expire_add_window(self) -> None:
@@ -842,6 +870,7 @@ class AudioSystem:
                         raise BackendUnavailable(str(exc)) from exc
             self._selected = device_id
             self._failed_route = None
+            self._failed_route_retry_at = None
             self._route_repair_probes = 0
             if device_id != self._route_recovery_device:
                 self._route_recovery_hold = False
