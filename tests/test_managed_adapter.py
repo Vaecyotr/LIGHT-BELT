@@ -48,7 +48,7 @@ def test_lighting_audio_rebind_can_revoke_and_replace_source_during_session_lock
     monkeypatch.setattr(host, "_audio_system", SimpleNamespace(snapshot=lambda: route))
     monkeypatch.setattr(host, "_route_gate", True)
     adapter.configure({"role": "show", "mode": "auto", "target": route["digital_target"],
-                       "program_target": None, "video_generation": 7, "seek_generation": 3,
+                       "program_playing": False, "video_generation": 7, "seek_generation": 3,
                        "await_media": True})
     with ThreadPoolExecutor() as workers, host._session_lock:
         route.update(speaker={"status":"switching"}, digital_target=None)
@@ -63,6 +63,53 @@ def test_lighting_audio_rebind_can_revoke_and_replace_source_during_session_lock
     assert [cmd["n"] for cmd in commands] == [1, 2, 3]
     assert all(cmd["video_generation"] == 7 and cmd["seek_generation"] == 3
                and cmd["await_media"] for cmd in commands)
+
+
+def test_program_analysis_uses_the_selected_track_not_the_declared_sidecar(monkeypatch, tmp_path):
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from host_services import engine_adapter as host
+
+    adapter = ManagedAdapter(profile_path="test", mpv_socket_path="test")
+    pipe = io.BytesIO()
+    adapter.sender = SimpleNamespace(stdin=pipe, poll=lambda: None)
+    media = str(tmp_path / "program.mp4")
+    sidecar = str(tmp_path / "program.flac")
+    embedded = {"type": "audio", "id": 1, "codec": "aac", "selected": True}
+    external = {"type": "audio", "id": 2, "codec": "flac", "selected": True,
+                "external": True, "external-filename": sidecar}
+    properties = {"idle-active": False, "path": media, "track-list": [external],
+                  "time-pos": 2.0, "osd-dimensions": {"w": 800, "h": 600}}
+    mpv = SimpleNamespace(_send=lambda command: {"error": "success", "data": properties.get(command[1])})
+    old_target = {"kind": "program_pcm", "source_id": "old"}
+    monkeypatch.setattr(host, "_audio_system", SimpleNamespace(snapshot=lambda: {"digital_target": old_target}))
+    monkeypatch.setattr(host, "_detect_video_available", lambda: True)
+    monkeypatch.setattr(host, "_real_adapter", adapter)
+    monkeypatch.setattr(host, "_mpv", mpv)
+    monkeypatch.setattr(host, "_mpv_proc", None)
+    monkeypatch.setattr(host, "_mpv_observer", {"audio_epoch": 0})
+    monkeypatch.setattr(host, "_session_generation", 17)
+    show = {"media_path": media, "audio_path": sidecar}
+    monkeypatch.setattr(host, "_session_show", show)
+    monkeypatch.setattr(host, "_route_gate", False)
+    monkeypatch.setattr(host, "MANAGED_PULSE_AUDIO", True)
+    monkeypatch.setattr(host, "_observe_program_audio", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(host, "_program_audio_observation", {})
+    monkeypatch.setitem(host._state, "playback_state", "playing")
+    adapter.configure({"role": "show", "mode": "auto", "show": show,
+                       "program_playing": True, "video_generation": 17})
+
+    host.observe_media()
+    assert adapter.command["target"]["path"] == sidecar
+
+    # A player that has fallen back to embedded audio cannot keep the old
+    # file or adopt an unrelated snapshot from an earlier PA stream.
+    properties["track-list"] = [embedded, dict(external, selected=False)]
+    host.observe_media()
+    assert adapter.command["target"] == {"kind": "none"}
+    assert [json.loads(line)["target"]["kind"] for line in pipe.getvalue().splitlines()][-2:] == ["file", "none"]
 
 
 def test_prepare_timeout_remains_visible_through_configuration_until_engine_ack(monkeypatch):

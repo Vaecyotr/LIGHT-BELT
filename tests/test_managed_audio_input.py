@@ -68,6 +68,23 @@ def test_managed_file_input_returns_legacy_features_and_music_state(tmp_path):
     source.close()
 
 
+def test_finished_sidecar_is_silent_while_program_clock_continues(tmp_path):
+    rate = 48000
+    path = tmp_path / "short.wav"
+    wavfile.write(path, rate, (.3 * np.sin(2 * np.pi * 300 * np.arange(rate) / rate)).astype("float32"))
+    source = ManagedAudioInput(Config())
+    try:
+        source.configure("auto", {"kind": "file", "path": str(path)})
+        assert not source.poll(.5)[0].silence
+        for position in (1.1, 2.0):
+            features, _ = source.poll(position)
+            assert features is not None and features.silence and not features.beat
+            assert source.status()["effective"] == "file"
+            assert source.status()["silent"] is True
+    finally:
+        source.close()
+
+
 def test_managed_none_source_does_not_manufacture_silence_state():
     source = ManagedAudioInput(Config())
     source.configure("none", {"kind": "none"})
@@ -218,6 +235,120 @@ def test_managed_pcm_rebinds_when_pulse_server_generation_changes():
     assert second > first
     assert len(calls) == 2
     source.close()
+
+
+def test_managed_program_pcm_rebinds_when_media_timeline_changes():
+    calls = []
+
+    class Capture:
+        sample_rate = 48000
+
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+        def read_latest(self):
+            return None
+
+        def status(self):
+            return {"running": True}
+
+    source = ManagedAudioInput(Config(), capture_factory=Capture)
+    from light_engine.managed import _audio_target_for_timeline
+
+    target = {
+        "kind": "program_pcm", "device": "sink.monitor",
+        "monitor_stream": 19, "pa_generation": 1,
+    }
+    first = source.configure("device", _audio_target_for_timeline(target, (7, 0)))
+    second = source.configure("device", _audio_target_for_timeline(target, (7, 1)))
+
+    assert second > first
+    assert len(calls) == 2
+    source.close()
+
+
+def test_managed_phone_pcm_keeps_capture_across_media_timeline_changes():
+    calls = []
+
+    class Capture:
+        sample_rate = 48000
+
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+        def read_latest(self):
+            return None
+
+        def status(self):
+            return {"running": True}
+
+    source = ManagedAudioInput(Config(), capture_factory=Capture)
+    from light_engine.managed import _audio_target_for_timeline
+
+    target = {"kind": "phone_pcm", "device": "phone.monitor", "monitor_stream": 19}
+    first = source.configure("device", _audio_target_for_timeline(target, (7, 0)))
+    second = source.configure("device", _audio_target_for_timeline(target, (7, 1)))
+
+    assert second == first
+    assert len(calls) == 1
+    source.close()
+
+
+def test_pcm_fault_clears_last_accepted_window_immediately():
+    now = [1_000_000_000]
+
+    class Capture:
+        sample_rate = 48000
+
+        def __init__(self, **kwargs):
+            self.failed = False
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+        def read_latest(self):
+            if self.failed:
+                return None
+            self.failed = True
+            return PCMChunk(
+                np.ones((4800, 2), dtype=np.float32) * 0.1,
+                sample_seq=1,
+                received_ns=now[0],
+            )
+
+        def status(self):
+            return {"running": not self.failed, "phase": "fault" if self.failed else "running",
+                    "error": "parec exited" if self.failed else None}
+
+    source = ManagedAudioInput(Config(), capture_factory=Capture, clock_ns=lambda: now[0])
+    source.configure("device", {"kind": "phone_pcm", "device": "phone.monitor", "monitor_stream": 19})
+    try:
+        first, _ = source.poll(0.0)
+        assert first is not None and source.status()["quality"] == "fresh"
+
+        assert source.poll(0.0) == (None, None)
+        source._capture_cleanup.result(timeout=1)
+        assert source.poll(0.0) == (None, None)
+        assert source.status()["quality"] == "fault"
+        assert source.status()["effective"] is None
+        assert source.status()["sample_seq"] is None
+    finally:
+        source.close()
 
 
 def test_switching_pcm_source_does_not_wait_for_retired_capture_close():

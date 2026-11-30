@@ -51,6 +51,7 @@ def test_parec_capture_uses_targeted_stereo_raw_command_and_decodes_frames():
         "--rate=48000",
         "--channels=2",
         "--device=bluez_source.phone.monitor",
+        "--latency-msec=1",
         "--monitor-stream=42",
     ]
     assert chunk is not None
@@ -130,6 +131,40 @@ def test_valid_target_proof_matches_pa_sink_and_mpv_stream_identity():
     assert validate_pulse_target(target, run=run)
     target["device"] = "other.monitor"
     assert not validate_pulse_target(target, run=run)
+
+
+def test_target_proof_rejects_reused_indices_from_a_different_pa_server_cookie():
+    outputs = {
+        ("--format=json", "info"): '{"cookie":1234}',
+        ("--format=json", "list", "sinks"): '[{"index":2,"name":"rt5616","monitor_source":"rt5616.monitor"}]',
+        ("--format=json", "list", "sink-inputs"): '[{"index":19,"sink":2,"owner_module":7,"properties":{"application.process.id":"2468"}}]',
+        ("list", "short", "modules"): "",
+    }
+
+    class Result:
+        returncode = 0
+
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(tuple(command[1:]))
+        return Result(outputs[tuple(command[1:])])
+
+    target = {
+        "monitor_stream": 19,
+        "device": "rt5616.monitor",
+        "pa_sink": "rt5616",
+        "pa_sink_index": 2,
+        "pa_monitor_source": "rt5616.monitor",
+        "pa_owner_pid": 2468,
+        "pa_cookie": 9876,
+    }
+
+    assert not validate_pulse_target(target, run=run)
+    assert ("--format=json", "info") in calls
 
 
 def test_capture_closed_during_spawn_reaps_late_process(monkeypatch):

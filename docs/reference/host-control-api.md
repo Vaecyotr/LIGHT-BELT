@@ -90,6 +90,13 @@ of interest are:
   sampled independently from mpv property reads and can briefly differ during
   a transition. `data.lighting.analysis` describes the selected analysis source
   and capture state.
+- In `auto` analysis mode, the routed phone takes priority. Local programs
+  analyze a matching selected WAV, FLAC or MP3 file, or the verified directed
+  PCM of mpv's selected track. File analysis follows the media position
+  independently of program output volume and user mute. A valid silent PCM
+  window can keep its source applied. A missing or failed capture can leave the
+  base Show or video effect active while analysis waits or reports a fault.
+  Select `mic` explicitly to use the configured microphone.
 - `data.preferences.audio_recovery_required`: the stored mute preference could
   not be read or validated. The Host uses a muted recovery state until the
   operator explicitly submits `muted` to `POST /api/v1/audio/set`. Saving a

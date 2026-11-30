@@ -162,14 +162,14 @@ def test_audio_change_between_volume_and_release_preserves_mute(audio_runtime, m
     assert host._program_audio_observation["route_verified"] is False
 
 
-def test_stale_observation_and_live_ao_wait_without_rebuilding(audio_runtime, monkeypatch):
+def test_stale_observation_and_short_missing_stream_wait_without_rebuilding(audio_runtime, monkeypatch):
     player, facts, observe, probe = audio_runtime
     now = [10]
     monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
     observe(read=lambda: {**probe(), "program_observed_at": 1})
     assert player.properties["mute"] is True
     facts["program_stream"] = None
-    for now[0] in (11, 14, 20, 40):
+    for now[0] in (11, 14, 18):
         observe()
     assert ["ao-reload"] not in player.commands
     assert not any(command[1:] == ["audio-device", "null/"] for command in player.commands)
@@ -179,6 +179,30 @@ def test_stale_observation_and_live_ao_wait_without_rebuilding(audio_runtime, mo
     }
     observe()
     assert player.properties["mute"] is False
+
+
+def test_current_server_without_program_stream_recovers_even_if_old_ao_answers(audio_runtime, monkeypatch):
+    player, facts, observe, _probe = audio_runtime
+    now = [10]
+    monkeypatch.setattr(host.time, "monotonic", lambda: now[0])
+    observe()
+    assert player.properties["mute"] is False
+    replacement_stream = dict(facts["program_stream"], flow_generation=2)
+    facts.update(program_pa_cookie="1234:beef", program_stream=None)
+    observe()
+    assert player.properties["mute"] is player.properties["ao-mute"] is True
+
+    def new_ao():
+        if player.commands[-1] == ["ao-reload"]:
+            facts["program_stream"] = replacement_stream
+
+    player.on_command = new_ao
+    now[0] = 19
+    observe()
+    observe()
+    assert player.properties["mute"] is False
+    assert player.commands.count(["ao-reload"]) == 1
+    assert host.get_audio()["mpv_applied"] is True
 
 
 def test_delayed_device_activation_then_confirmed_failure_limits_reload_frequency(audio_runtime, monkeypatch):

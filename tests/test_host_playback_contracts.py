@@ -590,6 +590,19 @@ def test_mpv_restores_embedded_track_when_external_selection_is_not_confirmed(mo
     assert ["set_property", "aid", 2] in commands
 
 
+def test_mpv_keeps_its_track_when_the_previous_audio_id_cannot_be_read(monkeypatch):
+    client = host.MpvClient("test")
+    commands = []
+
+    def send(command):
+        commands.append(command)
+        return {"error": "injected read failure"}
+
+    monkeypatch.setattr(client, "_send", send)
+    assert "injected read failure" in client.select_external_audio("external.wav")
+    assert commands == [["get_property", "current-tracks/audio/id"]]
+
+
 def test_mpv_load_resets_a_previous_programs_disabled_audio_selection(monkeypatch):
     client = host.MpvClient("unused")
     selected = {"aid": "no"}

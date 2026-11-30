@@ -288,9 +288,11 @@ class MpvClient:
         self._command(["audio-add", path, "select"])
 
     def select_external_audio(self, path: str) -> str | None:
-        previous = None
         try:
             previous = _mpv_audio_property(self, "current-tracks/audio/id")
+        except MpvUnavailableError as exc:
+            return f"external audio {path}: {exc}"
+        try:
             self.add_audio_track(path)
             selected = _mpv_audio_property(self, "current-tracks/audio/external-filename")
             if isinstance(selected, str) and Path(selected).resolve() == Path(path).resolve():
@@ -695,6 +697,8 @@ def observe_media(*, probe_program_audio=None) -> None:
     graphical = _detect_video_available()
     media = _mpv
     generation = _session_generation
+    observer = _mpv_observer
+    audio_epoch = observer.get("audio_epoch", 0) if observer is not None else None
     audio_system = _audio_system
     audio = audio_system.snapshot() if audio_system is not None else {}
     digital = audio.get("digital_target") or {}
@@ -711,6 +715,7 @@ def observe_media(*, probe_program_audio=None) -> None:
     position_ms = None
     have_audio_track = None
     audio_track = None
+    audio_tracks = []
     if media is not None:
         reply = media._send(["get_property", "idle-active"])
         ipc = reply.get("error") == "success"
@@ -722,8 +727,9 @@ def observe_media(*, probe_program_audio=None) -> None:
         if ipc and reply.get("data") is False:
             tracks = media._send(["get_property", "track-list"])
             if tracks.get("error") == "success" and isinstance(tracks.get("data"), list):
-                selected = [track for track in tracks["data"]
-                            if isinstance(track, dict) and track.get("selected")]
+                valid_tracks = [track for track in tracks["data"] if isinstance(track, dict)]
+                selected = [track for track in valid_tracks if track.get("selected")]
+                audio_tracks = [track for track in valid_tracks if track.get("type") == "audio"]
                 video = any(track.get("type") == "video" and not track.get("albumart")
                             for track in selected)
                 audio_track = next((track for track in selected if track.get("type") == "audio"), None)
@@ -756,6 +762,10 @@ def observe_media(*, probe_program_audio=None) -> None:
         _state.update(video_available=video and (not uses_wayland() or (graphical and mpv_vo)),
                       audio_available=digital_available or mic_available)
         active = _state["playback_state"] in {"playing", "paused"}
+        if active and _session_show and observer is not None and observer is _mpv_observer:
+            if audio_epoch == observer.get("audio_epoch", 0):
+                observer["program_analysis"] = (audio_epoch, _program_analysis_target(_session_show, audio_tracks))
+            _refresh_lighting_audio()
         if position_ms is not None and active:
             _state["position_ms"] = position_ms
         previous_session = getattr(media, "display_session_id", None)
@@ -982,13 +992,6 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False):
             and adapter.command["role"] == "music"
         )
         playback = "playing" if playing else _state["playback_state"]
-        program_target = None
-        media = (show or {}).get("media_path")
-        if show and playback == "playing":
-            path = show.get("audio_path")
-            if not path and media and Path(media).suffix.lower() in {".flac",".mp3",".wav"}:
-                path = media
-            program_target = {"kind":"file","path":path} if path else {"kind":"program_pcm"}
         intent = _preferences.data["intent"]
         after_end = "music" if phone else "none"
         role = intent
@@ -1005,7 +1008,7 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False):
         spec = {"role":role,"role_on_video_end":after_end,"show":show,
                 "video_generation":_session_generation,"seek_generation":adapter.seek_generation,
                 "targets":list(_preferences.data["targets"].values()) if role=="manual" else [],
-                "mode":_preferences.data["mode"],"program_target":program_target,
+                "mode":_preferences.data["mode"],"program_playing":bool(show and playback == "playing"),
                 "mic_sender":os.environ.get("LIGHT_BELT_MIC_SENDER")}
         spec["target"] = _lighting_audio_target(spec)
         if _preference("brightness") == 0:
@@ -1037,19 +1040,49 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False):
                 _confirmed_off_hosts = None
 
 
+def _program_analysis_target(show, audio_tracks):
+    track = next((track for track in audio_tracks if track.get("selected")), None)
+    if not track or type(track.get("id")) is not int:
+        return None
+    external = track.get("external") is True
+    path = show.get("audio_path" if external else "media_path")
+    if path:
+        suffix = Path(path).suffix.lower()
+        codec = track.get("codec") or ""
+        file_codec = ((suffix == ".flac" and codec == "flac")
+                      or (suffix == ".mp3" and codec == "mp3")
+                      or (suffix == ".wav" and codec.startswith("pcm_")))
+        if file_codec:
+            file_tracks = [candidate for candidate in audio_tracks if
+                           (candidate.get("external") is True) == external and
+                           candidate.get("external-filename") == track.get("external-filename")]
+            filename = track.get("external-filename")
+            if len(file_tracks) == 1 and (not external or isinstance(filename, str)
+                                          and Path(filename).resolve() == Path(path).resolve()):
+                return {"kind": "file", "path": path, "track_id": track["id"]}
+    return {"kind": "program_pcm", "track_id": track["id"]}
+
+
 def _lighting_audio_target(spec):
     facts = _audio_system.snapshot() if _audio_system else {}
     speaker = facts.get("speaker", {}).get("status")
     digital = facts.get("digital_target") or {}
-    program = spec["program_target"]
     if spec["mode"] == "auto":
         if speaker == "routed" and digital.get("kind") == "phone_pcm":
             return digital
-        if speaker not in ("routed", "switching") and not _route_gate and program:
-            if program["kind"] == "file":
+        if (speaker not in ("routed", "switching") and not _route_gate and spec["program_playing"]
+                and spec["video_generation"] == _session_generation):
+            observer = _mpv_observer or {}
+            epoch, program = observer.get("program_analysis", (None, None))
+            if program is None or epoch != observer.get("audio_epoch", 0):
+                return {"kind": "none"}
+            if program.get("kind") == "file":
                 return program
-            if digital.get("kind") == "program_pcm":
-                return digital
+            proof = _program_audio_observation
+            target = proof.get("program_pcm")
+            if (target and (proof.get("track") or {}).get("id") == program["track_id"]
+                    and _program_observation_age() is not None):
+                return target
     return {"kind": "none"}
 
 
@@ -1171,14 +1204,8 @@ def _recover_program_output(client, requested, configured, backend, audio):
         return False
     if now < recovery["retry_at"]:
         return False
-    # mpv's PulseAudio control targets its live sink-input. If that input
-    # responds but pactl hasn't located it yet, wait for observation.
-    if configured == requested and backend == "pulse" and not audio.get("program_stream"):
-        try:
-            if type(_mpv_audio_property(client, "ao-mute")) is bool:
-                return False
-        except MpvUnavailableError:
-            pass
+    # ao-mute reads the connection already held by mpv. That connection can
+    # still answer after Host has switched to a different PulseAudio server.
     recovery["delay"] = min(recovery["delay"] * 2,
                             _PROGRAM_AUDIO_MAX_RETRY_SECONDS)
     recovery["retry_at"] = now + recovery["delay"]
@@ -1324,6 +1351,9 @@ def _observe_program_audio(client, audio, has_audio_track, track, *, probe=None,
             observed["confirmed_at"] = fresh["program_observed_at"]
             observed["mpv_paused"] = _mpv_audio_property(client, "pause")
             observed["pulse_output"] = fresh["audio_output"]
+            if (pcm := fresh.get("program_pcm")) is not None:
+                observed["program_pcm"] = dict(pcm, pa_cookie=fresh["program_pa_cookie"],
+                                               audio_epoch=media_identity[2], track_id=media_identity[1])
             observed["route_verified"] = True
             observed["mpv_muted"] = effective
             observed["pulse_muted"] = effective
@@ -1378,7 +1408,8 @@ def control_snapshot():
         program_audio = {}
         if MANAGED_PULSE_AUDIO:
             program_audio = (
-                {key: value for key, value in _program_audio_observation.items() if key != "route_identity"}
+                {key: value for key, value in _program_audio_observation.items()
+                 if key not in {"route_identity", "program_pcm"}}
                 if _program_audio_observation.get("playback_generation") == _session_generation
                 else {"route_verified": False, "reason": "current program audio has not been observed"}
             )
@@ -1979,6 +2010,14 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
                     mpv.add_audio_track(show["audio_path"])
             if show.get("audio_selection_error"):
                 _log.warning("show %s: %s", show_id, show["audio_selection_error"])
+            if ENGINE_ADAPTER == "real" and _preferences and _mpv_observer is not None:
+                observer = _mpv_observer
+                epoch = observer.get("audio_epoch", 0)
+                tracks = mpv._send(["get_property", "track-list"])
+                if tracks.get("error") == "success" and isinstance(tracks.get("data"), list):
+                    audio_tracks = [track for track in tracks["data"]
+                                    if isinstance(track, dict) and track.get("type") == "audio"]
+                    observer["program_analysis"] = (epoch, _program_analysis_target(show, audio_tracks))
             if start_ms and start_ms > 0:
                 if not _wait_until(lambda: mpv.get_duration() > 0, timeout_s=2.0):
                     _log.warning("mpv did not report duration in time; seeking anyway")

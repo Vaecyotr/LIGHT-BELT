@@ -37,6 +37,11 @@ def validate_pulse_target(
         return result.stdout
 
     try:
+        expected_cookie = target.get("pa_cookie")
+        if expected_cookie is not None:
+            info = json.loads(pactl("--format=json", "info"))
+            if not isinstance(info, dict) or str(info.get("cookie")) != str(expected_cookie):
+                return False
         sinks = json.loads(pactl("--format=json", "list", "sinks"))
         inputs = json.loads(pactl("--format=json", "list", "sink-inputs"))
         sink = next(
@@ -147,6 +152,7 @@ class ParecCapture:
             f"--rate={self.sample_rate}",
             f"--channels={self.channels}",
             f"--device={self.device}",
+            f"--latency-msec={self.block_ms}",
         ]
         if self.monitor_stream is not None:
             command.append(f"--monitor-stream={self.monitor_stream}")

@@ -68,6 +68,23 @@ mpv process. It plays a generated 440 Hz stereo WAV and validates:
   volume/mute preference after an mpv rebuild.
   Session selection and DRM presence are controlled inputs. View the stage 03
   acceptance record for the GNOME and board-level checks.
+- **Audio, picture and lighting together.** Generated WAV/AAC tracks have
+  distinct frequency markers and the picture changes from red to blue at
+  known positions. Read the selected track from mpv, estimate the actual
+  frequency from an independent targeted recording, and check the audio,
+  picture and fusion colors in separately received production DDP packets.
+  The probe covers external audio, switching to an embedded track, failure
+  before and after external preflight, a shifted Matroska sidecar, a sidecar
+  ending during video, seek, pause, resume, silent video, audio-only media,
+  zero volume and user mute, two controlled phone sources, natural silence,
+  and terminating and reopening the actual managed recorder.
+- **PA server replacement without disconnecting the old AO.** Two private PA
+  services publish sinks with the same names. A Unix socket switch changes
+  the server for new clients. The probe checks the old AO can still answer
+  mute, the old stream is silent, and the new service has no program stream.
+  It then checks the new owned live stream and targeted PCM, as well as the
+  most recent user volume and mute. It records recovery and verification
+  times separately.
 
 In an isolated run, pass either environment variable to `docker run` before
 the image name. Each must exit 1 with the corresponding assertion.
@@ -76,6 +93,26 @@ the image name. Each must exit 1 with the corresponding assertion.
 | --- | --- | --- |
 | `-e LIGHT_BELT_SUPPRESS_PLAYBACK_STOP=1` | Media stop with a sender stop exception | `STOP_IDLE_ORACLE` |
 | `-e LIGHT_BELT_SUPPRESS_WINDOW_RECOVERY=1` | Reclaiming the old mpv after the injected window fault | `WINDOW_RECOVERY_ORACLE` |
+
+Select only the AV probe with `-e LIGHT_BELT_COMPONENT_ONLY=av`, or only
+the private PA server probe with `-e LIGHT_BELT_COMPONENT_ONLY=program-recovery`.
+Add one of the following environment options to that invocation. Each
+negative control exits 1 at the indicated independent check.
+
+| Selector | Environment option | Suppressed action or substituted input | Expected assertion |
+| --- | --- | --- | --- |
+| `av` | `-e LIGHT_BELT_AV_NEGATIVE=source` | Substitute the embedded file for the selected external recording | `DDP_EXTERNAL_ORACLE` |
+| `av` | `-e LIGHT_BELT_AV_NEGATIVE=stale` | Keep the older file after the player selects the embedded track | `DDP_CURRENT_TRACK_ORACLE` |
+| `av` | `-e LIGHT_BELT_AV_NEGATIVE=capture` | Prevent the real recorder from restarting | `CAPTURE_RECOVERY_ORACLE` |
+| `av` | `-e LIGHT_BELT_AV_NEGATIVE=output` | Suppress delivery to the loopback DDP receiver | `DDP_EXTERNAL_ORACLE` |
+| `program-recovery` | `-e LIGHT_BELT_SUPPRESS_PROGRAM_AO_RELOAD=1` | Suppress the actual mpv AO reload after switching PA | `N10_NEW_SERVER_PCM_ORACLE` |
+
+With the `av` selector, `-e LIGHT_BELT_AV_TIMING=pcm` and
+`-e LIGHT_BELT_AV_TIMING=file` measure the two paths in separate continuous
+plays. They record offsets from the observed mpv media marker to targeted
+PCM arrival and the two DDP colors, with two markers 120 s apart. The
+values are local software timing samples. The probe records variation
+without applying a product timing limit.
 
 The virtual sinks and software compositor provide no physical speaker,
 Bluetooth transport, GNOME/Mutter, GPU driver or HDMI evidence.

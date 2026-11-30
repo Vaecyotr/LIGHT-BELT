@@ -23,6 +23,13 @@ PREPARE_TIMEOUT = 10.0
 FRAME_HOLD_TIMEOUT = 0.5
 
 
+def _audio_target_for_timeline(target, timeline):
+    """Bind media-coupled sources to the playback and seek generations."""
+    if target.get("kind") in {"file", "program_pcm"}:
+        return dict(target, timeline=timeline)
+    return target
+
+
 class FrameHandoff:
     def __init__(self):
         self.lock = Lock()
@@ -186,6 +193,8 @@ class Content:
         self.mpv = MpvIPCAdapter(command["mpv_socket"])
         self.last_video = None
         self.frozen = False
+        self.repeated = False
+        self.frame_audio = None
         self.paused = False
         self.prepared_media = None
         self.show = None
@@ -284,11 +293,13 @@ class Content:
             t = time.monotonic() - self.start
         features, music = audio.poll(media.position if media else t)
         self.frozen = False
+        self.repeated = False
         if (
             self.role == "show"
             and self.frame is not None
             and self.last_time == t
         ):
+            self.repeated = True
             self.frozen = self.paused
             if "managed_media_position" in self.frame.metadata:
                 self.frame.metadata.update(
@@ -351,6 +362,18 @@ class Content:
                 managed_media_observed_at=observed_at,
             )
         return self.frame
+
+    def audio_status(self, status):
+        if not self.repeated:
+            self.frame_audio = status
+        if self.frozen:
+            return dict(status, phase="preparing", effective=None, reason="节目暂停，灯光定格")
+        if self.repeated and status["phase"] == "applied":
+            prior = self.frame_audio
+            if prior and prior["source_epoch"] == status["source_epoch"] and prior["phase"] == "applied":
+                return prior
+            return dict(status, phase="preparing", effective=None, reason="等待节目时间推进")
+        return status
 
 
 def serve(config, commands, report):
@@ -552,8 +575,8 @@ def serve(config, commands, report):
                     target = cfg["target"]
                     if cfg["mode"] == "mic":
                         target = {"kind": "wled", "source_id": cfg.get("mic_sender")}
-                    elif target.get("kind") == "file":
-                        target = dict(target, timeline=timeline)
+                    else:
+                        target = _audio_target_for_timeline(target, timeline)
                     source_key = (
                         cfg["mode"],
                         target,
@@ -585,14 +608,7 @@ def serve(config, commands, report):
                                 ready = None
                         else:
                             now = time.monotonic()
-                            status = audio.status()
-                            if current.frozen:
-                                status = dict(
-                                    status,
-                                    phase="preparing",
-                                    effective=None,
-                                    reason="节目暂停，灯光定格",
-                                )
+                            status = current.audio_status(audio.status())
                             if current is active and (
                                 active_key != key or offered is not None
                             ):

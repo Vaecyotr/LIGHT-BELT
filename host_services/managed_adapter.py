@@ -154,7 +154,7 @@ class ManagedAdapter:
                 self._send_spec(self.command)
 
     def _send_spec(self, spec):
-        if "program_target" in spec:
+        if "program_playing" in spec:
             from .engine_adapter import _lighting_audio_target
             spec = dict(spec, target=_lighting_audio_target(spec))
         if spec == self.command:

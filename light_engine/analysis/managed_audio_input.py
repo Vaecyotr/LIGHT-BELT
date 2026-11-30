@@ -203,6 +203,13 @@ class ManagedAudioInput:
         self._last_observation = None
         self._pcm_timestamp = None
         self._pcm_buffer = np.empty((0, 2), dtype=np.float32)
+        try:
+            self._epoch = self._selector.select(
+                "program_pcm" if self._kind == "monitor" else self._kind,
+                self._source_id,
+            )
+        except ValueError:
+            self._epoch = self._selector.select("none")
         self._fault = f"{type(exc).__name__}: {exc}"
         self._last_quality = "fault"
         self._retry_after_ns = self._clock_ns() + self._retry_delay_ns
@@ -241,6 +248,8 @@ class ManagedAudioInput:
                 window = self._config.get("system.audio.window_size", 0.05)
                 start = max(0.0, media_time_s - window / 2)
                 samples = self._reader.get_window_at(start, window)
+                if samples is None and start >= self._reader.duration:
+                    samples = np.zeros(round(window * self._reader.sample_rate), dtype=np.float32)
                 if samples is not None and len(samples):
                     self._seq += 1
                     repeated = self._last_file_media_time == media_time_s
@@ -498,7 +507,7 @@ class ManagedAudioInput:
                 "beat_phase": music.beat_phase if tempo_valid else None,
                 "tempo_confidence": music.tempo_confidence if tempo_valid else 0.0,
                 "mode": self._mode,
-                "target": dict(self._target),
+                "target": {key: value for key, value in self._target.items() if key != "pa_cookie"},
                 "quality": self._last_quality,
                 "silent": (
                     self._last_observation.features.silence

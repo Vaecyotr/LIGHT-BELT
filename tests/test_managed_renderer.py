@@ -748,6 +748,68 @@ show:
     assert len(engines) == 1
 
 
+def test_repeated_movie_frame_does_not_claim_a_new_audio_epoch_was_rendered(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from light_engine.config import Config
+    from light_engine.managed import Content
+    from light_engine.mapping import Layout
+    from light_engine.media.mpv_adapter import MpvIPCAdapter, MpvState
+    from light_engine.models import AudioFeatures
+
+    show = tmp_path / "source.yaml"
+    show.write_text("""schema_version: 2
+show:
+  id: source
+  duration: 2
+  cues:
+    - id: track
+      start: 0
+      end: 2
+      target: {type: digital_strip, id: strip_32}
+      effect: {mode: fixed, id: static}
+      color_source:
+        type: dominant_frequency_palette
+        frequency_min_hz: 300
+        frequency_max_hz: 1800
+        palette: [[0, 0, 1], [1, 0, 0]]
+        fallback: [0, 1, 0]
+""", encoding="utf-8")
+    profile = Config(Path("config/profiles/rk3588-host-service.yaml").resolve())
+    command = {"role": "show", "mpv_socket": "unused", "target": {"kind": "phone_pcm"},
+               "show": {"show_yaml": str(show), "media_path": "soundtrack.flac"}}
+    paused = False
+    position = 1.0
+    frequency = 300
+    monkeypatch.setattr(MpvIPCAdapter, "read_state", lambda _self: MpvState(position, paused, False))
+
+    class Audio:
+        def poll(self, position):
+            return AudioFeatures(timestamp=position, dominant_frequency=frequency), None
+
+    def pixel(frame):
+        return next(strip.pixels[0] for strip in frame.strips if strip.strip_id == "strip_32")
+
+    content = Content(profile, command, Layout.from_config(profile))
+    try:
+        assert pixel(content.render(Audio(), command))[2] > 0.5
+        first = {"phase": "applied", "effective": "phone_pcm", "source_epoch": 1}
+        assert content.audio_status(first) == first
+        frequency = 1800
+        second = dict(first, source_epoch=2)
+        assert pixel(content.render(Audio(), command))[2] > 0.5
+        assert content.audio_status(second)["effective"] is None
+        position = 1.1
+        updated = pixel(content.render(Audio(), command))
+        assert updated[0] > 0.5
+        assert content.audio_status(second) == second
+        paused, frequency = True, 300
+        assert pixel(content.render(Audio(), command)) == updated
+        assert content.audio_status(second)["effective"] is None
+    finally:
+        content.close()
+
+
 @pytest.mark.parametrize("position", [304.9, 305.0, 305.3, 305.620998])
 def test_energy_wakeup_tail_ready_and_eof_transfer_to_music(
     monkeypatch, position
