@@ -163,6 +163,8 @@ APT/dpkg 事务运行时会拒绝部署，不杀进程。正常的 `unattended-u
 
 生产用户服务启用 `LIGHT_BELT_MANAGED_PULSE_AUDIO=1`。在 `~/.config/light-belt/host.env` 中用 `LIGHT_BELT_AUDIO_SINK` 指定现场 sink 名称。未指定时使用 RT5616 自动选择。蓝牙 loopback 与本地 mpv 使用同一枚举结果。mpv 在目标暂不可用时以空输出维持播放，Host 在看到目标和实际流后应用用户音量和静音。默认设备变化后的迁移由 Host 读回并纠正。
 
+目标 RT5616 sink 缺失时，Host 可尝试恢复存在的声卡 profile。同一声卡连续尝试三次后转为低频重试，目标 sink 发布并可用后结束恢复。检测到该卡有录音流连接时暂缓变更 profile。节目解除临时静音前，Host 检查选定输出及送入该输出的监视器链路，排除现有蓝牙回放竞争。部署验收仍检查自动 A2DP loopback 配置与旧服务。现场观察项见[阶段 01 音频验收](../acceptance/stage-01-audio-output-policy.md)。
+
 PulseAudio 可能恢复程序历史 mute、volume 或设备。对标识为 `LIGHT-BELT-LocalMedia` 且属于 Host mpv PID 的输入，Host 明确请求 sink 并对该流校准 PA 增益和 mute。用户节目音量由 mpv 软件音量应用。保留其它应用的流状态和整份 PulseAudio 数据库。全局 sink 静音或零音量通过状态报告，由现场操作员按实际系统音量设置处理。
 
 从 `1108`、`1121-video-shock` 等旧版首次迁移时使用本发布的 bootstrap，记录旧发布提交与部署备份。迁移后核对运行 Host 提交、已加载的 user unit、有效 `module-bluetooth-policy` 参数和实际 loopback 清单。发现来源未知的旧 loopback 或 unit 时，按实际所有者检查并停用对应入口，再运行同一 bootstrap 和 verifier。部署失败使用 bootstrap 留下的原 unit、PulseAudio 配置和恢复文件恢复原发布。

@@ -452,6 +452,14 @@ class AudioSystem:
                 "controller exceeded simultaneous connection limit"
             )
         self._admitted, self._admission_known = connected, True
+        policy_error = facts.get("bluetooth_policy_error")
+        if self._route is not None and policy_error:
+            device = self._route.get("device")
+            await self._gate_program(True)
+            await self._revoke_lighting_source()
+            await self._close_route_locked()
+            await self._speaker_fault(device, policy_error)
+            return
         if self._route_recovery_hold:
             recovering = next((d for d in devices if d["id"] == self._route_recovery_device), None)
             if (recovering is None or not recovering.get("connected")

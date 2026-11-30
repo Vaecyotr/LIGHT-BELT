@@ -278,6 +278,8 @@ class LinuxBluezBackend:
         audio_output = audio_facts["audio_output"]
         try:
             await self.router.assert_exclusive_policy()
+            if self._route is not None:
+                await self.router.assert_no_phone_route(ignore_owned=True, target_sink=self._route["sink"])
         except AudioPolicyConflict as exc:
             self._policy_error = str(exc)
         except (OSError, BackendUnavailable, asyncio.TimeoutError) as exc:
@@ -411,13 +413,14 @@ class LinuxBluezBackend:
                     row["name"] for row in rows if row.get("name", "").startswith(RT5616_SINK_PREFIX)
                 ]
                 if not candidates:
+                    reason = "RT5616 audio output sink is absent"
                     if converge:
                         try:
-                            await self._converge_rt5616_profile()
+                            reason = await self._converge_rt5616_profile() or reason
                         except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
                             self._audio_infrastructure_error = str(exc)
                             return {"available": False, "sink": None, "reason": f"RT5616 profile: {exc}"}
-                    return {"available": False, "sink": None, "reason": "RT5616 audio output sink is absent"}
+                    return {"available": False, "sink": None, "reason": reason}
                 if len(candidates) > 1:
                     return {"available": False, "sink": None, "reason": "multiple RT5616 audio output sinks"}
                 sink = candidates[0]
@@ -433,13 +436,14 @@ class LinuxBluezBackend:
                     using_temporary_default = False
             selected = next((row for row in rows if row.get("name") == sink), None)
             if selected is None:
+                reason = "audio output sink is absent"
                 if converge and sink.startswith(RT5616_SINK_PREFIX):
                     try:
-                        await self._converge_rt5616_profile()
+                        reason = await self._converge_rt5616_profile() or reason
                     except (BackendUnavailable, OSError, asyncio.TimeoutError) as exc:
                         self._audio_infrastructure_error = str(exc)
                         return {"available": False, "sink": sink, "reason": f"RT5616 profile: {exc}"}
-                return {"available": False, "sink": sink, "reason": "audio output sink is absent"}
+                return {"available": False, "sink": sink, "reason": reason}
             state = str(selected.get("state", "")).upper()
             active_port = selected.get("active_port")
             port = next(
@@ -478,9 +482,10 @@ class LinuxBluezBackend:
             return {"available": False, "sink": None, "state": None,
                     "reason": str(exc), "observation_error": True}
 
-    async def _converge_rt5616_profile(self) -> None:
-        """Retry profile selection until a sink appears or three attempts fail."""
+    async def _converge_rt5616_profile(self) -> str | None:
+        """Recover a missing sink while preserving attached capture streams."""
         async with self._profile_lock:
+            generation = self.router.generation
             cards = json.loads(await self.router._runner("--format=json", "list", "cards"))
             matches = []
             for card in cards:
@@ -508,36 +513,57 @@ class LinuxBluezBackend:
                 return
             target = choices[0][0]
             index = card.get("index")
-            key = (self.router.generation, card["name"], index,
+            key = (generation, card["name"], index,
                    self.router.flow_generation("card", index), target)
             previous = self._profile_attempted
             now = time.monotonic()
             if previous is not None and previous[0] == key:
-                if now - previous[2] < 2.0:
+                _, attempts, retry_at = previous
+                if now < retry_at:
+                    if attempts >= 3:
+                        return "RT5616 sink still absent after profile recovery; waiting to retry"
                     return
-                if previous[1] >= 3:
-                    raise BackendUnavailable("RT5616 sink was not published after three profile recovery attempts")
-                attempts = previous[1] + 1
             else:
                 if active == target:
-                    self._profile_attempted = (key, 0, now)
+                    self._profile_attempted = (key, 0, now + 2.0)
                     return
-                attempts = 1
+                attempts = 0
+            if int(profiles.get(active, {}).get("sources", 0)) > 0 and await self._rt5616_capture_attached(card):
+                return "RT5616 profile recovery deferred while capture is attached or unverified"
             sinks = json.loads(await self.router._runner("--format=json", "list", "sinks"))
             if any(row.get("name", "").startswith(RT5616_SINK_PREFIX) for row in sinks):
                 return
-            self._profile_attempted = (key, attempts, now)
+            if (generation != self.router.generation
+                    or key[3] != self.router.flow_generation("card", index)):
+                return "RT5616 card changed during profile observation"
+            # ALSA resource recovery need not emit a PA event. Keep the initial
+            # settling cadence, then space out further profile changes.
+            attempts = min(attempts + 1, 3)
+            self._profile_attempted = (key, attempts, now + (30.0 if attempts >= 3 else 2.0))
             if active == target:
                 alternative = next((name for name, _ in choices if name != active), None)
                 off_profile = next((name for name, profile in profiles.items()
                                     if name.lower() == "off" and profile.get("available") is True), None)
                 if off_profile is None and alternative is None:
-                    raise BackendUnavailable("RT5616 active profile has no available reinitialization path")
+                    return "RT5616 active profile has no available reinitialization path"
                 if off_profile is None:
                     await self.router._runner("set-card-profile", card["name"], alternative)
                     return
                 await self.router._runner("set-card-profile", card["name"], off_profile)
             await self.router._runner("set-card-profile", card["name"], target)
+
+    async def _rt5616_capture_attached(self, card: dict[str, Any]) -> bool:
+        outputs = json.loads(await self.router._runner("--format=json", "list", "source-outputs"))
+        if not outputs:
+            return False
+        sources = json.loads(await self.router._runner("--format=json", "list", "sources"))
+        # Jammy pactl reports card owner_module as a string and source owner_module as an integer.
+        owner = card.get("owner_module")
+        owners = {row["index"]: row.get("owner_module") for row in sources}
+        return owner is None or any(
+            row.get("source") not in owners or str(owners[row["source"]]) == str(owner)
+            for row in outputs
+        )
 
     async def pair(self, device_id: str, operation_id: str) -> None:
         path = self._device_path(device_id)
@@ -730,7 +756,7 @@ class LinuxBluezBackend:
         if not output.get("available"):
             raise BackendUnavailable(output.get("reason") or "audio output is unavailable")
         await self.router.assert_exclusive_policy()
-        await self.router.assert_no_phone_route(ignore_owned=True)
+        await self.router.assert_no_phone_route(ignore_owned=True, target_sink=output["sink"])
 
     async def speaker_route_healthy(self, route: dict[str, Any]) -> bool:
         """Use actual loopback endpoints and controls, independent of PCM level."""
@@ -787,7 +813,10 @@ class LinuxBluezBackend:
         }
 
     async def assert_no_phone_route(self) -> None:
-        await self.router.assert_no_phone_route()
+        output = await self._audio_output_observation(converge=False)
+        if not output["available"]:
+            raise BackendUnavailable(output.get("reason") or "audio output is unavailable")
+        await self.router.assert_no_phone_route(target_sink=output["sink"])
 
     async def close_speaker_route(self) -> None:
         await self.router.close()

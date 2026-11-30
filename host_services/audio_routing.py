@@ -39,6 +39,7 @@ class PulseAudioRouter:
         self._watch_callback = None
         self._generation = 0
         self._route_graph_revision = 0
+        self._stream_change_revision = 0
         self._flow_generations: dict[tuple[str, int], int] = {}
         self._flow_generation_counter = itertools.count(1)
 
@@ -58,8 +59,10 @@ class PulseAudioRouter:
         )
         if match:
             action, kind, index = match.groups()
-            if action in {"new", "remove"} and kind in {"sink-input", "source-output", "source", "module"}:
+            if action in {"new", "remove"} and kind in {"sink", "sink-input", "source-output", "source", "module"}:
                 self._route_graph_revision += 1
+            if action == "change" and kind in {"sink-input", "source-output"}:
+                self._stream_change_revision += 1
             if kind not in {"sink", "sink-input", "source-output", "source", "card"}:
                 return True
             key = (kind, int(index))
@@ -190,7 +193,7 @@ class PulseAudioRouter:
     async def open(self, source: str, sink: str, *, device_id: str) -> dict[str, Any]:
         if self._module_id is not None:
             await self.close()
-        await self.assert_no_phone_route()
+        await self.assert_no_phone_route(target_sink=sink)
         args = [
             "load-module",
             "module-loopback",
@@ -343,54 +346,102 @@ class PulseAudioRouter:
         route["monitor_source"] = f"{route['sink']}.monitor"
         return dict(route)
 
-    async def assert_no_phone_route(self, *, ignore_owned: bool = False) -> None:
+    async def assert_no_phone_route(
+        self, *, ignore_owned: bool = False, target_sink: str | None = None
+    ) -> None:
         """Check the capture-to-playback graph for competing Bluetooth output."""
         for _ in range(2):
             revision = (self.generation, self._route_graph_revision)
+            stream_revision = self._stream_change_revision
+            target_name = target_sink or (await self._runner("get-default-sink")).strip()
+            sinks = json.loads(await self._runner("--format=json", "list", "sinks"))
             sources = json.loads(await self._runner("--format=json", "list", "sources"))
             modules = await self._runner("list", "short", "modules")
-            inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
             # A capture can move without a new stream or module.
             source_outputs = json.loads(await self._runner("--format=json", "list", "source-outputs"))
+            inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
+            if stream_revision != self._stream_change_revision:
+                # Volume changes and endpoint moves arrive as the same PA event.
+                new_outputs = json.loads(await self._runner("--format=json", "list", "source-outputs"))
+                new_inputs = json.loads(await self._runner("--format=json", "list", "sink-inputs"))
+                if (self._stream_endpoints(source_outputs, "source") != self._stream_endpoints(new_outputs, "source")
+                        or self._stream_endpoints(inputs, "sink") != self._stream_endpoints(new_inputs, "sink")):
+                    continue
             if (self.generation, self._route_graph_revision) == revision:
                 break
         else:
             raise AudioInfrastructureUnavailable("PulseAudio route graph changed during inspection")
         if any(not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
-               for rows in (sources, source_outputs, inputs)) or any("index" not in row for row in sources):
+               for rows in (sinks, sources, source_outputs, inputs)):
             raise BackendUnavailable("PulseAudio returned a malformed route graph")
+        if any(type(row.get("index")) is not int for row in (*sinks, *sources)):
+            raise BackendUnavailable("PulseAudio returned a malformed sink or source index")
+        sink_indices = {row["index"] for row in sinks}
+        if any(type(row.get("sink")) is not int or row["sink"] not in sink_indices for row in inputs):
+            raise BackendUnavailable("PulseAudio playback stream has no classifiable output sink")
 
         module_names = {fields[0]: fields[1] for line in modules.splitlines()
                         if len(fields := line.split("\t", 2)) >= 2}
+        target = next((row for row in sinks if row.get("name") == target_name), None)
+        if target is None:
+            raise BackendUnavailable("PulseAudio target output is absent from the sink graph")
         source_by_index = {str(row["index"]): row for row in sources}
+        sink_by_monitor = {row["monitor_source"]: row["index"] for row in sinks if row.get("monitor_source")}
         owned = self._route if ignore_owned and self._route and self._module_matches(modules, self._route) else None
-        for stream in inputs:
-            owner = str(stream.get("owner_module", ""))
-            if owned and owner == owned["module_id"]:
+        pending_sinks = [target["index"]]
+        inspected_sinks = set()
+        while pending_sinks:
+            sink_index = pending_sinks.pop()
+            if sink_index in inspected_sinks:
                 continue
-            props = stream.get("properties", {})
-            module = module_names.get(owner)
-            loopback = module == "module-loopback" or stream.get("driver") == "module-loopback.c"
-            if props.get(self.route_property):
-                raise AudioPolicyConflict("an owned Bluetooth playback stream still exists")
-            client = stream.get("client")
-            captures = [
-                row for row in source_outputs if (
-                    owner in module_names and str(row.get("owner_module", "")) == owner
-                    or type(client) is int and 0 <= client < 2**32 - 1 and row.get("client") == client
-                )
-            ]
-            if loopback and not captures:
-                raise AudioPolicyConflict("a playback loopback has no classifiable capture")
-            for capture in captures:
-                source = source_by_index.get(str(capture.get("source")))
-                if not source:
-                    raise AudioPolicyConflict("a playback stream's capture source is unknown")
-                source_props = source.get("properties", {})
-                if (str(source.get("name", "")).lower().startswith("bluez_source.")
-                        or source_props.get("device.api") in {"bluez", "bluez5"}
-                        or source_props.get("device.bus") == "bluetooth"):
-                    raise AudioPolicyConflict("a Bluetooth capture is connected to a playback stream")
+            inspected_sinks.add(sink_index)
+            for stream in inputs:
+                if stream["sink"] != sink_index:
+                    continue
+                owner = str(stream.get("owner_module", ""))
+                if owned and owner == owned["module_id"]:
+                    continue
+                props = stream.get("properties", {})
+                module = module_names.get(owner)
+                loopback = module == "module-loopback" or stream.get("driver") == "module-loopback.c"
+                if props.get(self.route_property):
+                    raise AudioPolicyConflict("an owned Bluetooth playback stream still exists")
+                # Jammy pactl serializes present client IDs as decimal strings.
+                client = str(stream.get("client", ""))
+                valid_client = client.isascii() and client.isdecimal() and int(client) < 2**32 - 1
+                if owner in module_names and not valid_client:
+                    # Filters and combine sinks can forward playback without a capture stream.
+                    pending_sinks.extend(row["index"] for row in sinks if str(row.get("owner_module")) == owner)
+                captures = [
+                    row for row in source_outputs if (
+                        owner in module_names and str(row.get("owner_module", "")) == owner
+                        and (loopback or (not valid_client and row.get("client") is None))
+                        or valid_client and str(row.get("client", "")) == client
+                    )
+                ]
+                if loopback and not captures:
+                    raise AudioPolicyConflict("a playback loopback has no classifiable capture")
+                for capture in captures:
+                    source = source_by_index.get(str(capture.get("source")))
+                    if not source:
+                        raise AudioPolicyConflict("a playback stream's capture source is unknown")
+                    source_props = source.get("properties", {})
+                    source_name = str(source.get("name", ""))
+                    if (source_name.lower().startswith("bluez_source.")
+                            or source_props.get("device.api") in {"bluez", "bluez5"}
+                            or source_props.get("device.bus") == "bluetooth"):
+                        raise AudioPolicyConflict("a Bluetooth capture is connected to a playback stream")
+                    upstream_sink = sink_by_monitor.get(source_name)
+                    if upstream_sink is not None:
+                        pending_sinks.append(upstream_sink)
+                    elif source_name.endswith(".monitor"):
+                        raise AudioPolicyConflict("a playback stream uses an unknown sink monitor")
+
+    @staticmethod
+    def _stream_endpoints(rows, endpoint):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise BackendUnavailable("PulseAudio returned malformed stream endpoints")
+        return [(row.get("index"), row.get(endpoint), row.get("owner_module"), row.get("client")) for row in rows]
 
     async def assert_exclusive_policy(self, *, require_clear: bool = False) -> None:
         if require_clear:
@@ -416,14 +467,6 @@ class PulseAudioRouter:
                     raise AudioPolicyConflict(
                         "native Bluetooth policy may create competing A2DP loopbacks"
                     )
-            if module == "module-loopback":
-                options = dict(
-                    word.split("=", 1) for word in shlex.split(args) if "=" in word
-                )
-                source = options.get("source", "")
-                owned = f"{self.route_property}=" in options.get("sink_input_properties", "")
-                if source.lower().startswith("bluez_source.") and not owned:
-                    raise AudioPolicyConflict("foreign Bluetooth loopback is active")
         if policies != 1:
             raise AudioPolicyConflict(
                 "expected one native Bluetooth policy with automatic routing disabled"

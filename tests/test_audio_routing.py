@@ -134,6 +134,44 @@ def test_route_switch_gates_program_then_closes_old_before_opening_new():
     asyncio.run(_route_switch_gates_program_then_closes_old_before_opening_new())
 
 
+def test_competing_route_releases_owned_output_and_recovers_after_conflict_clears():
+    class CompetingBackend(Backend):
+        conflict = None
+
+        async def snapshot(self):
+            return {**await super().snapshot(), "bluetooth_policy_error": self.conflict}
+
+        async def assert_no_phone_route(self):
+            if self.conflict:
+                raise AudioPolicyConflict(self.conflict)
+
+        async def preflight_speaker_route(self, _device):
+            await self.assert_no_phone_route()
+
+    async def run():
+        backend = CompetingBackend()
+        gates = []
+        system = AudioSystem(backend, gate_mpv=lambda muted: _record(gates, muted))
+        try:
+            await system.start()
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            backend.conflict = "a Bluetooth capture is connected to a playback stream"
+            await backend.callbacks()
+            assert backend.calls == [("open", "a"), ("close",)]
+            assert system.snapshot()["speaker"]["status"] == "fault"
+            assert gates[-1] is True
+            await backend.callbacks()
+            assert backend.calls == [("open", "a"), ("close",)]
+            backend.conflict = None
+            await backend.callbacks()
+            assert backend.calls == [("open", "a"), ("close",), ("open", "a")]
+            assert system.snapshot()["speaker"]["status"] == "routed"
+        finally:
+            await system.close()
+
+    asyncio.run(run())
+
+
 def test_failed_target_preflight_preserves_current_speaker_route_and_target():
     class BUnavailableBackend(Backend):
         async def preflight_speaker_route(self, device_id):
@@ -384,7 +422,7 @@ async def _pulse_router_requires_exact_module_readback_before_reporting_success(
         if args == ("--format=json", "list", "source-outputs"):
             return "[]"
         if args == ("--format=json", "list", "sinks"):
-            return "[]"
+            return '[{"name":"rt5616","index":4}]'
         if args == ("--format=json", "list", "sink-inputs"):
             return "[]"
         if args[:1] == ("load-module",):
@@ -489,7 +527,7 @@ async def _pulse_router_rejects_wrong_readback_and_unloads_partial_module():
         if args == ("--format=json", "list", "source-outputs"):
             return "[]"
         if args == ("--format=json", "list", "sinks"):
-            return "[]"
+            return '[{"name":"rt5616","index":4}]'
         if args == ("--format=json", "list", "sink-inputs"):
             return "[]"
         if args[:1] == ("load-module",):
@@ -678,9 +716,123 @@ def test_pulse_requires_absence_of_competing_loopback_to_release_program(loopbac
     router = PulseAudioRouter(runner=runner)
     if blocked:
         with pytest.raises(BackendUnavailable):
-            asyncio.run(router.assert_no_phone_route())
+            asyncio.run(router.assert_no_phone_route(target_sink="speakers"))
     else:
-        asyncio.run(router.assert_no_phone_route())
+        asyncio.run(router.assert_no_phone_route(target_sink="speakers"))
+
+
+def test_unrelated_playback_sink_does_not_block_program_audio():
+    async def runner(*args):
+        if args == ("--format=json", "list", "sources"):
+            return '[{"name":"bluez_source.A.a2dp_source","index":2}]'
+        if args == ("--format=json", "list", "source-outputs"):
+            return '[{"owner_module":3,"source":2}]'
+        if args == ("list", "short", "modules"):
+            return "3\tmodule-loopback\tsource=bluez_source.A.a2dp_source sink=hdmi\n"
+        if args == ("--format=json", "list", "sink-inputs"):
+            return '[{"owner_module":3,"sink":8}]'
+        if args == ("get-default-sink",):
+            return "speakers\n"
+        if args == ("--format=json", "list", "sinks"):
+            return '[{"name":"speakers","index":4},{"name":"hdmi","index":8}]'
+        raise AssertionError(args)
+
+    asyncio.run(PulseAudioRouter(runner=runner).assert_no_phone_route())
+
+
+def test_explicit_target_sink_is_used_when_system_default_differs():
+    async def runner(*args):
+        if args == ("--format=json", "list", "sources"):
+            return '[{"name":"bluez_source.A.a2dp_source","index":2}]'
+        if args == ("--format=json", "list", "source-outputs"):
+            return '[{"owner_module":3,"source":2}]'
+        if args == ("list", "short", "modules"):
+            return "3\tmodule-loopback\tsource=bluez_source.A.a2dp_source sink=default\n"
+        if args == ("--format=json", "list", "sink-inputs"):
+            return '[{"owner_module":3,"sink":8}]'
+        if args == ("--format=json", "list", "sinks"):
+            return '[{"name":"default","index":8},{"name":"selected","index":4}]'
+        raise AssertionError(args)
+
+    router = PulseAudioRouter(runner=runner)
+    asyncio.run(router.assert_no_phone_route(target_sink="selected"))
+
+
+def test_linked_client_uses_native_pactl_string_id():
+    async def runner(*args):
+        return {
+            ("--format=json", "list", "sinks"): '[{"index": 4, "name": "selected"}]',
+            ("--format=json", "list", "sources"): '[{"index": 2, "name": "bluez_source.A"}]',
+            ("--format=json", "list", "sink-inputs"): '[{"client": "7", "sink": 4}]',
+            ("--format=json", "list", "source-outputs"): '[{"client": "7", "source": 2}]',
+            ("list", "short", "modules"): "",
+        }[args]
+
+    with pytest.raises(AudioPolicyConflict, match="Bluetooth capture"):
+        asyncio.run(PulseAudioRouter(runner=runner).assert_no_phone_route(target_sink="selected"))
+
+
+def test_bluetooth_audio_reaches_target_through_another_sink_monitor():
+    async def runner(*args):
+        if args == ("--format=json", "list", "sources"):
+            return ('[{"name":"bluez_source.A.a2dp_source","index":2},'
+                    '{"name":"unrelated.monitor","index":9}]')
+        if args == ("--format=json", "list", "source-outputs"):
+            return '[{"owner_module":3,"source":2},{"owner_module":4,"source":9}]'
+        if args == ("list", "short", "modules"):
+            return ('3\tmodule-loopback\tsource=bluez_source.A.a2dp_source sink=unrelated\n'
+                    '4\tmodule-loopback\tsource=unrelated.monitor sink=selected\n')
+        if args == ("--format=json", "list", "sink-inputs"):
+            return '[{"owner_module":3,"sink":8},{"owner_module":4,"sink":4}]'
+        if args == ("--format=json", "list", "sinks"):
+            return ('[{"name":"unrelated","index":8,"monitor_source":"unrelated.monitor"},'
+                    '{"name":"selected","index":4}]')
+        raise AssertionError(args)
+
+    with pytest.raises(BackendUnavailable):
+        asyncio.run(PulseAudioRouter(runner=runner).assert_no_phone_route(target_sink="selected"))
+
+
+def test_bluetooth_audio_reaches_target_through_combined_sink():
+    async def runner(*args):
+        return {
+            ("--format=json", "list", "sinks"): (
+                '[{"index":4,"name":"selected"},{"index":8,"name":"combined","owner_module":5}]'
+            ),
+            ("--format=json", "list", "sources"): '[{"index":2,"name":"bluez_source.A"}]',
+            ("--format=json", "list", "sink-inputs"): '[{"owner_module":"5","sink":4},{"owner_module":"3","sink":8}]',
+            ("--format=json", "list", "source-outputs"): '[{"owner_module":"3","source":2}]',
+            ("list", "short", "modules"): "3\tmodule-loopback\t\n5\tmodule-combine-sink\tslaves=selected\n",
+        }[args]
+
+    with pytest.raises(AudioPolicyConflict, match="Bluetooth capture"):
+        asyncio.run(PulseAudioRouter(runner=runner).assert_no_phone_route(target_sink="selected"))
+
+
+@pytest.mark.parametrize("destination", [4, 8])
+def test_graph_inspection_rechecks_endpoint_change_without_treating_volume_as_competition(destination):
+    observed_sink = 8
+
+    async def runner(*args):
+        nonlocal observed_sink
+        if args == ("--format=json", "list", "sink-inputs"):
+            rows = [{"index": 9, "owner_module": "3", "sink": observed_sink}]
+            router._observe_event("Event 'change' on sink-input #9")
+            observed_sink = destination
+            return json.dumps(rows)
+        return {
+            ("--format=json", "list", "sinks"): '[{"index":4,"name":"selected"},{"index":8,"name":"other"}]',
+            ("--format=json", "list", "sources"): '[{"index":2,"name":"bluez_source.A"}]',
+            ("--format=json", "list", "source-outputs"): '[{"owner_module":"3","source":2}]',
+            ("list", "short", "modules"): "3\tmodule-loopback\t\n",
+        }[args]
+
+    router = PulseAudioRouter(runner=runner)
+    if destination == 4:
+        with pytest.raises(AudioPolicyConflict, match="Bluetooth capture"):
+            asyncio.run(router.assert_no_phone_route(target_sink="selected"))
+    else:
+        asyncio.run(router.assert_no_phone_route(target_sink="selected"))
 
 
 def test_preflight_rechecks_prerequisite_without_periodically_gating_program():
@@ -762,10 +914,14 @@ def test_route_conflict_after_preflight_retries_when_fresh_preflight_proves_clea
 def test_phone_recording_without_playback_is_safe_even_with_invalid_bluetooth_policy():
     async def runner(*args):
         return {
-            ("list", "short", "modules"): "3\tmodule-bluetooth-policy\ta2dp_source=true\n",
+            ("list", "short", "modules"): (
+                "3\tmodule-bluetooth-policy\ta2dp_source=true\n1\tmodule-native-protocol-unix\t\n"
+            ),
             ("--format=json", "list", "sources"): '[{"name":"bluez_source.A.a2dp_source","index":2}]',
-            ("--format=json", "list", "source-outputs"): '[{"client":7,"source":2,"corked":false}]',
-            ("--format=json", "list", "sink-inputs"): '[{"client":8,"sink":4}]',
+            ("--format=json", "list", "source-outputs"): '[{"owner_module":"1","client":"7","source":2}]',
+            ("--format=json", "list", "sink-inputs"): '[{"owner_module":"1","client":"8","sink":4}]',
+            ("get-default-sink",): "speakers\n",
+            ("--format=json", "list", "sinks"): '[{"name":"speakers","index":4}]',
         }[args]
 
     router = PulseAudioRouter(runner=runner)

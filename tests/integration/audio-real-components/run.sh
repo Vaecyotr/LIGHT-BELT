@@ -23,3 +23,4 @@ pactl set-default-sink decoy
 mpv --version | sed -n '1p'
 pulseaudio --version
 python3 /work/tests/integration/audio-real-components/probe.py
+python3 /work/tests/integration/audio-real-components/probe_rt5616.py

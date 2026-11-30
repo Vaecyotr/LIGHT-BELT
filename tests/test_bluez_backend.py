@@ -320,6 +320,8 @@ def test_missing_rt5616_sink_retries_profile_on_card_return_or_pulse_restart():
                 return "auto_null"
             if args == ("--format=json", "list", "sinks"):
                 return json.dumps([{"name": "auto_null", "index": 1, "state": "IDLE"}])
+            if args == ("--format=json", "list", "source-outputs"):
+                return "[]"
             if args == ("--format=json", "list", "cards"):
                 if not connected:
                     return "[]"
@@ -355,13 +357,20 @@ def test_profile_command_is_not_success_until_sink_is_published(monkeypatch):
     async def run():
         now = 10.0
         calls = []
+        recovered = published = False
+        selected = "auto_null"
+        sink = "alsa_output.platform-rt5616.stereo"
 
         async def pactl(*args):
+            nonlocal published, selected
             calls.append(args)
             if args == ("get-default-sink",):
-                return "auto_null"
+                return selected
+            if args == ("set-default-sink", sink):
+                selected = sink
+                return ""
             if args == ("--format=json", "list", "sinks"):
-                return json.dumps([{"name": "auto_null", "index": 1, "state": "IDLE"}])
+                return json.dumps([{"name": sink, "index": 5, "state": "IDLE"}] if published else [])
             if args == ("--format=json", "list", "cards"):
                 return json.dumps([{
                     "name": "alsa_card.platform-rt5616", "index": 3,
@@ -372,7 +381,8 @@ def test_profile_command_is_not_success_until_sink_is_published(monkeypatch):
                     },
                 }])
             if args == ("set-card-profile", "alsa_card.platform-rt5616", "output"):
-                return ""  # pactl success does not mean PulseAudio published a sink.
+                published = recovered
+                return ""
             if args == ("set-card-profile", "alsa_card.platform-rt5616", "off"):
                 return ""
             raise AssertionError(args)
@@ -390,7 +400,7 @@ def test_profile_command_is_not_success_until_sink_is_published(monkeypatch):
         now += 2.1
         exhausted = await backend._audio_output_observation()
         assert exhausted["available"] is False
-        assert "three profile recovery attempts" in exhausted["reason"]
+        assert exhausted["reason"]
         assert calls.count(select_profile) == 3
 
         # A server generation change is an actual recovery trigger.
@@ -400,6 +410,65 @@ def test_profile_command_is_not_success_until_sink_is_published(monkeypatch):
         now += 2.1
         await backend._audio_output_observation()
         assert calls.count(select_profile) == 4
+
+        # An open ALSA resource can become available without any card event.
+        now += 2.1
+        await backend._audio_output_observation()
+        now += 2.1
+        await backend._audio_output_observation()
+        assert calls.count(select_profile) == 6
+        for _ in range(10):
+            now += 1
+            assert not (await backend._audio_output_observation())["available"]
+        assert calls.count(select_profile) == 6
+        recovered = True
+        now += 90
+        await backend._audio_output_observation()
+        assert (await backend._audio_output_observation())["available"]
+        for _ in range(3):
+            now += 90
+            assert (await backend._audio_output_observation())["available"]
+        assert calls.count(select_profile) == 7
+
+    asyncio.run(run())
+
+
+def test_missing_rt5616_sink_leaves_connected_capture_intact(monkeypatch):
+    async def run():
+        now = 10.0
+        captures = [{"source": 7, "corked": False}]
+        commands = []
+
+        async def pactl(*args):
+            if args == ("--format=json", "list", "sinks"):
+                return "[]"
+            if args == ("--format=json", "list", "cards"):
+                return json.dumps([{
+                    "name": "alsa_card.platform-rt5616", "index": 3, "owner_module": "12",
+                    "active_profile": "duplex", "profiles": {
+                        "duplex": {"available": True, "sinks": 1, "sources": 1},
+                        "off": {"available": True, "sinks": 0, "sources": 0},
+                    },
+                }])
+            if args == ("--format=json", "list", "sources"):
+                return json.dumps([{"index": 7, "owner_module": 12}, {"index": 8, "owner_module": 13}])
+            if args == ("--format=json", "list", "source-outputs"):
+                return json.dumps(captures)
+            assert args[:2] == ("set-card-profile", "alsa_card.platform-rt5616")
+            commands.append(args[2])
+            return ""
+
+        monkeypatch.setattr("host_services.bluez_backend.time.monotonic", lambda: now)
+        backend = LinuxBluezBackend(bus=object(), sink=RT5616, router=PulseAudioRouter(runner=pactl))
+        await backend._audio_output_observation()
+        now += 3
+        observation = await backend._audio_output_observation()
+        assert not observation["available"]
+        assert not commands
+
+        captures[0]["source"] = 8
+        await backend._audio_output_observation()
+        assert commands == ["off", "duplex"]
 
     asyncio.run(run())
 

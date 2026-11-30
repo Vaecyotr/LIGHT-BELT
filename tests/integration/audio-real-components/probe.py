@@ -14,12 +14,19 @@ from pathlib import Path
 from host_services import engine_adapter as host
 from host_services.audio_routing import PulseAudioRouter
 from host_services.bluez_backend import LinuxBluezBackend
-from host_services.bluetooth import AudioPolicyConflict, AudioSystem, BackendUnavailable
+from host_services.bluetooth import AudioSystem, BackendUnavailable
 from host_services.control_preferences import ControlPreferences
 
 
 def pactl(*args):
     return subprocess.check_output(["pactl", *args], text=True, timeout=5).strip()
+
+
+async def pactl_with_installed_bt_policy(*args):
+    response = await asyncio.to_thread(pactl, *args)
+    if args == ("list", "short", "modules"):
+        response += "\n987654\tmodule-bluetooth-policy\ta2dp_source=false\n"
+    return response
 
 
 def wait_for(predicate, message, seconds=12):
@@ -170,18 +177,86 @@ def exercise_program(player):
 
     asyncio.run(exercise_subscription(backend, client, restored))
 
-    phone_source = "bluez_source.TEST.a2dp_source"
-    pactl("load-module", "module-null-source", f"source_name={phone_source}")
-    asyncio.run(router.assert_no_phone_route())
-    competing = pactl("load-module", "module-loopback", f"source={phone_source}", "sink=rt5616")
+    phone_source = "bluez_source.TEST.monitor"
+    phone_sink = pactl("load-module", "module-null-sink", "sink_name=bluez_source.TEST")
+    unrelated_sink = pactl("load-module", "module-null-sink", "sink_name=unrelated")
+    mic = pactl("load-module", "module-null-source", "source_name=probe_mic")
+    system = AudioSystem(backend, gate_mpv=lambda value: asyncio.to_thread(host.gate_program, value))
+
+    def reconcile():
+        asyncio.run(system._restore_program_if_clear())
+        return system._gate
+
+    feed = subprocess.Popen(["paplay", "--device=bluez_source.TEST", "/tmp/known-tone.wav"])
     try:
-        asyncio.run(router.assert_no_phone_route())
-    except AudioPolicyConflict:
-        pass
-    else:
-        raise AssertionError("live capture-to-playback graph was not detected")
-    pactl("unload-module", competing)
-    asyncio.run(router.assert_no_phone_route())
+        with subprocess.Popen(["parec", "--raw", f"--device={phone_source}", "/dev/null"]) as capture:
+            try:
+                wait_for(lambda: pactl("list", "short", "source-outputs"), "recording did not attach")
+                playback = next(row for row in json.loads(pactl("--format=json", "list", "sink-inputs"))
+                                if row["index"] == restored["index"])
+                recording, = json.loads(pactl("--format=json", "list", "source-outputs"))
+                print("N02_NATIVE_CLIENTS", [(row["owner_module"], row["client"]) for row in (playback, recording)])
+                asyncio.run(backend.assert_no_phone_route())
+                assert not reconcile()
+            finally:
+                capture.terminate()
+                capture.wait(timeout=5)
+        unrelated_route = pactl("load-module", "module-loopback", f"source={phone_source}", "sink=unrelated")
+        try:
+            real_runner = router._runner
+            backend._sources["probe-phone"] = phone_source
+            router._runner = pactl_with_installed_bt_policy
+            try:
+                asyncio.run(backend.preflight_speaker_route("probe-phone"))
+            finally:
+                router._runner = real_runner
+                backend._sources.pop("probe-phone")
+            assert not reconcile()
+            assert read_pcm("unrelated.monitor") > 50
+            assert read_pcm("rt5616.monitor", index=require_applied()["index"]) > 50
+            bridge = pactl("load-module", "module-loopback", "source=unrelated.monitor", "sink=rt5616")
+            try:
+                assert reconcile(), "Bluetooth audio forwarded through a sink monitor must gate mpv"
+            finally:
+                pactl("unload-module", bridge)
+            assert not reconcile()
+            require_applied()
+
+            def endpoint(kind):
+                return next(row["index"] for row in json.loads(pactl("--format=json", "list", kind))
+                            if row["owner_module"] == unrelated_route)
+
+            playback = endpoint("sink-inputs")
+            combined = pactl("load-module", "module-combine-sink", "sink_name=probe_combined", "slaves=rt5616,decoy")
+            try:
+                assert not reconcile()
+                pactl("move-sink-input", str(playback), "probe_combined")
+                assert reconcile(), "Bluetooth audio forwarded through a combine sink must gate mpv"
+                pactl("move-sink-input", str(playback), "unrelated")
+            finally:
+                pactl("unload-module", combined)
+            assert not reconcile()
+            require_applied()
+            pactl("move-sink-input", str(playback), "rt5616")
+            assert reconcile()
+            gated_rms = read_pcm("rt5616.monitor", index=restored["index"])
+            mixed_rms = read_pcm("rt5616.monitor")
+            assert gated_rms <= 1 and mixed_rms > 50, (gated_rms, mixed_rms)
+            capture = endpoint("source-outputs")
+            pactl("move-source-output", str(capture), "probe_mic")
+            assert not reconcile()
+            restored_rms = read_pcm("rt5616.monitor", index=require_applied()["index"])
+            assert restored_rms > 50
+            print(f"N02_RECORD_ONLY_UNRELATED_BRIDGED_MOVED_PCM_PASS gated={gated_rms:.2f} "
+                  f"mixed={mixed_rms:.2f} resumed={restored_rms:.2f}")
+        finally:
+            pactl("unload-module", unrelated_route)
+    finally:
+        feed.terminate()
+        feed.wait(timeout=5)
+        pactl("unload-module", mic)
+        pactl("unload-module", phone_sink)
+        pactl("unload-module", unrelated_sink)
     asyncio.run(exercise_phone_switch(router))
     print("SOFTWARE_ROUTE_AND_TARGETED_PCM_PASS; NOT HARDWARE VERIFIED")
 
@@ -288,6 +363,13 @@ async def exercise_subscription(backend, client, stream):
 async def exercise_phone_switch(router):
     linux = LinuxBluezBackend(bus=object(), router=router, sink="rt5616")
 
+    async def noop():
+        pass
+
+    linux._started = True
+    linux._read_objects = noop
+    linux._ensure_pairing_guard = noop
+
     class VirtualPhones:
         reject_b = True
 
@@ -298,19 +380,17 @@ async def exercise_phone_switch(router):
             await linux.close_speaker_route()
 
         async def snapshot(self):
-            route = linux._route
             return {
+                **await linux.snapshot(),
                 "available": True,
                 "devices": [{"id": device, "connected": True, "transport_state": "active", "source_available": True}
                             for device in ("A", "B")],
-                "speaker_route": route,
-                "digital_target": route.get("digital_target") if route else None,
             }
 
         async def preflight_speaker_route(self, device):
             if device == "B" and self.reject_b:
                 raise BackendUnavailable("injected B preflight failure")
-            await router.assert_no_phone_route(ignore_owned=True)
+            await linux.preflight_speaker_route(device)
 
         def __getattr__(self, name):
             return getattr(linux, name)
@@ -325,6 +405,8 @@ async def exercise_phone_switch(router):
 
     phones = VirtualPhones()
     system = AudioSystem(phones, gate_mpv=lambda value: asyncio.to_thread(host.gate_program, value))
+    real_runner = router._runner
+    router._runner = pactl_with_installed_bt_policy
     try:
         await system.start()
         initial = system.snapshot()["speaker"]
@@ -348,8 +430,27 @@ async def exercise_phone_switch(router):
         switched = await system.set_speaker("B")
         assert switched["device"] == "B" and switched["status"] == "routed", switched
         print(f"PHONE_SWITCH_FAILURE_PRESERVES_A_PCM={rms:.2f}; RETRY_SWITCHED_TO_B")
+        competing = pactl("load-module", "module-loopback", f"source={linux._sources['A']}", "sink=decoy")
+        try:
+            await system._on_backend_event()
+            assert system.snapshot()["speaker"]["device"] == "B"
+            assert system.snapshot()["speaker"]["status"] == "routed"
+            competing_input = next(row["index"] for row in json.loads(pactl("--format=json", "list", "sink-inputs"))
+                                   if row["owner_module"] == competing)
+            pactl("move-sink-input", str(competing_input), "rt5616")
+            await system._on_backend_event()
+            assert system.snapshot()["speaker"]["status"] == "fault"
+            assert linux._route is None and system._gate is True
+        finally:
+            pactl("unload-module", competing)
+        await system._on_backend_event()
+        assert system.snapshot()["speaker"]["status"] == "routed"
+        print("PHONE_ACTIVE_ROUTE_OTHER_SINK_PRESERVED_TARGET_CONFLICT_CLOSED_AND_RECOVERED")
     finally:
-        await system.close()
+        try:
+            await system.close()
+        finally:
+            router._runner = real_runner
         for feed in feeds:
             feed.terminate()
             feed.wait(timeout=5)
