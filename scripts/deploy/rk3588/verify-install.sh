@@ -28,6 +28,16 @@ check_cmd() {
     command -v "$1" >/dev/null 2>&1 && pass "command: $1" || fail "missing command: $1"
 }
 
+check_tool_version() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        fail "missing command: $1"
+    elif timeout 5 "$@" >/dev/null 2>&1; then
+        pass "command runs: $*"
+    else
+        fail "cannot execute $*"
+    fi
+}
+
 printf '%s\n' '===== LIGHT-BELT RK3588 VERIFY ====='
 
 [[ "$(id -un)" == "$LB_USER" ]] && pass "user=$LB_USER" || fail "current user is $(id -un), expected $LB_USER"
@@ -36,6 +46,9 @@ printf '%s\n' '===== LIGHT-BELT RK3588 VERIFY ====='
 for cmd in ssh avahi-resolve iw curl mpv git bluetoothctl pactl gdbus timeout; do
     check_cmd "$cmd"
 done
+check_tool_version ffprobe -version
+check_tool_version ffmpeg -version
+check_tool_version parec --version
 
 systemctl is-enabled ssh >/dev/null 2>&1 && pass "ssh enabled" || fail "ssh not enabled"
 systemctl is-active ssh >/dev/null 2>&1 && pass "ssh active" || fail "ssh not active"

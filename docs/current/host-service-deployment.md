@@ -34,6 +34,8 @@
 WLED 等设备能力由状态接口报告。缺少版本化合同的设备先通过 Git 与新版 bootstrap 迁移，
 再使用事务更新器。
 
+系统包由 bootstrap 的 `setup-system.sh` 安装。Ubuntu 的 `ffmpeg` 包提供节目容器时长探测所用的 `ffprobe`，也提供现场解码和 PCM 分析所用的 `ffmpeg`。`pulseaudio-utils` 提供运行时定向采集所用的 `parec`。默认验收检查这三个命令能否执行版本查询，空素材目录仍可通过软件部署验收。事务更新器同步锁定的 Python 依赖。首次迁移到引入新系统包的版本时使用对应发行版的一键部署迁移流程，现场以 `verify-install.sh` 的结果核对系统包。
+
 ## 节目定义、媒体与可选覆盖清单
 
 Host 从 `assets/<show_id>/` 自动发现节目，视频、音频或 YAML 均可构成可发现条目。目录名参与 `show_id`，不能作为普通资料文件夹随意改名。
@@ -49,7 +51,9 @@ Host 从 `assets/<show_id>/` 自动发现节目，视频、音频或 YAML 均可
 | `duration_ms` | 覆盖已发现时长，单位毫秒 |
 | `media_path` | 指向实际可读媒体的路径 |
 
-以 `shows_loader.py` 的发现及覆盖行为为准。当前 `engine_adapter._load_shows()` 没有传入 `config.py` 中的 `SHOWS_MANIFEST_PATH`；不能承诺修改该声明就能改变加载位置。本轮不改变加载逻辑。媒体、生成配置和运行数据通常不进入 Git，必须在设备上独立准备。
+发现阶段探测失败时节目仍可列出，默认时长为 `0`，诊断写入 Host 日志。播放预检会记录缺少 `ffprobe`、无法启动、探测超时、进程退出失败或时长无效等具体原因，并保留既有 `CONTENT_NOT_READY` 接口语义。实际解码由播放器负责，通过真实媒体验收核实。
+
+`engine_adapter._load_shows()` 使用 `shows_loader.py` 的默认 manifest 路径 `data/shows_manifest.json`。媒体、生成配置和运行数据通常不进入 Git，必须在设备上独立准备。
 
 ## API 接口检查
 

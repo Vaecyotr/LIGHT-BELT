@@ -1,5 +1,6 @@
 import json
 import socket
+import subprocess
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -198,6 +199,55 @@ def test_real_play_rejects_missing_media_before_replacing_session(monkeypatch, t
     assert data is None and error == 'CONTENT_NOT_READY'
     real.on_playback_stop.assert_not_called()
     assert host._state['playback_state'] == 'playing'
+
+
+@pytest.mark.parametrize(('result', 'diagnostic'), [
+    (FileNotFoundError(), 'ffprobe executable not found'),
+    (subprocess.TimeoutExpired('ffprobe', 10), 'ffprobe timed out'),
+    (subprocess.CompletedProcess('ffprobe', 1, stdout=''), 'ffprobe could not probe media'),
+    (subprocess.CompletedProcess('ffprobe', 0, stdout='{"format":{"duration":"N/A"}}'),
+     'ffprobe returned no usable duration'),
+])
+def test_media_probe_failure_is_logged_before_replacing_session(
+    monkeypatch, tmp_path, caplog, result, diagnostic,
+):
+    from host_services import shows_loader
+
+    def probe(*args, **kwargs):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    media = tmp_path / 'new.mp4'
+    media.touch()
+    monkeypatch.setattr(shows_loader.subprocess, 'run', probe)
+    monkeypatch.setattr(host, 'ENGINE_ADAPTER', 'real')
+    monkeypatch.setitem(host._state, 'playback_state', 'playing')
+    monkeypatch.setattr(host, '_find_show', lambda _: {'media_path': str(media), 'duration_ms': 1000})
+    adapter = MagicMock()
+    monkeypatch.setattr(host, '_real_adapter', adapter)
+
+    assert host.playback_play('new', None) == (None, 'CONTENT_NOT_READY')
+    assert diagnostic in caplog.text
+    adapter.on_playback_stop.assert_not_called()
+    assert host._state['playback_state'] == 'playing'
+
+
+def test_discovery_keeps_the_show_when_ffprobe_is_missing(monkeypatch, tmp_path, caplog):
+    from host_services import shows_loader
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError()
+
+    media = tmp_path / 'demo' / 'new.mp4'
+    media.parent.mkdir()
+    media.touch()
+    monkeypatch.setattr(shows_loader.subprocess, 'run', missing)
+
+    [show] = shows_loader.load_shows(tmp_path, tmp_path / 'no-manifest.json')
+    assert show['media_path'] == str(media)
+    assert show['duration_ms'] == 0
+    assert 'ffprobe executable not found' in caplog.text
 
 
 def test_real_yaml_only_is_rejected_before_replacing_session(monkeypatch):

@@ -220,6 +220,7 @@ def test_failed_migration_restores_only_the_previous_boot_service(tmp_path):
     ("--require-program-audio", "false", 1, "[FAIL] Program audio route is not confirmed"),
     ("", "mismatched-unit", 1, "[FAIL] Loaded Host unit differs"),
     ("", "true", 1, "[FAIL] automatic A2DP loopback is not confirmed disabled"),
+    ("", "broken-ffprobe", 1, "[FAIL] cannot execute ffprobe -version"),
 ])
 def test_verifier_accepts_headless_software_and_can_require_graphical_output(tmp_path, flag, audio_policy, expected, message):
     if BASH is None:
@@ -251,6 +252,9 @@ elif [[ "$*" == "list short modules" ]]; then printf '%s\\n' "1 module-bluetooth
         "bin/git": 'printf "%040d\\n" 0',
         "bin/curl": """printf '%s\\n' '{"ok":true,"data":{"service":"light-belt-host","adapter":"real","ready":true,"source_clean":true,"software_health_version":1,"commit":"0000000000000000000000000000000000000000","display":{"graphical_session":true,"compositor_output":false,"physical_connection":"disconnected","mpv_ipc":false,"mpv_vo":false}}}'""",
         "bin/pgrep": "exit 1",
+        "bin/ffprobe": '[[ "$1" == -version && "$FFPROBE_BROKEN" == 0 ]]',
+        "bin/ffmpeg": '[[ "$1" == -version ]]',
+        "bin/parec": '[[ "$1" == --version ]]',
         **{f"bin/{cmd}": "exit 0" for cmd in ("ssh", "avahi-resolve", "iw", "mpv", "gdbus")},
     }
     files = {
@@ -275,7 +279,8 @@ elif [[ "$*" == "list short modules" ]]; then printf '%s\\n' "1 module-bluetooth
         path.write_text("#!/usr/bin/env bash\n" + script + "\n", encoding="utf-8", newline="\n")
         path.chmod(0o755)
     env = {**os.environ, "LIGHT_BELT_HOME": posix(tmp_path), "LIGHT_BELT_REPO": posix(tmp_path),
-           "LIGHT_BELT_USER": "pi", "AUDIO_POLICY": "false" if audio_policy == "mismatched-unit" else audio_policy}
+           "LIGHT_BELT_USER": "pi", "AUDIO_POLICY": "true" if audio_policy == "true" else "false",
+           "FFPROBE_BROKEN": "1" if audio_policy == "broken-ffprobe" else "0"}
     command = f'export PATH="{posix(tmp_path / "bin")}:$PATH"; bash "{posix(deploy / "verify-install.sh")}" {flag}'
     result = subprocess.run([BASH, "-c", command], env=env, capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=20)
@@ -285,7 +290,7 @@ elif [[ "$*" == "list short modules" ]]; then printf '%s\\n' "1 module-bluetooth
     assert "RESULT:" in result.stdout
 
 
-@pytest.mark.parametrize("missing", ["", "mpv", "pulseaudio-utils"])
+@pytest.mark.parametrize("missing", ["", "mpv", "ffmpeg", "pulseaudio-utils"])
 def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_path, missing):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")

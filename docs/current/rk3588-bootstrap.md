@@ -100,7 +100,7 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 )
 ```
 
-已运行包含 `software_health_version=1` 的 Host，确认工作树干净及 upstream 后使用事务更新器：
+已运行包含 `software_health_version=1` 的 Host，确认工作树干净、upstream 正确且系统依赖齐全后使用事务更新器。首次升级到显式声明 FFmpeg 系统包的版本时，先在 `pi` 环境执行 `ffprobe -version`、`ffmpeg -version` 和 `parec --version`。执行失败时按上面的 Git 获取与新版 bootstrap 路径迁移，并传入旧提交供失败回滚。事务更新器同步 Python 锁依赖，APT 系统包由 bootstrap 管理。
 
 ```bash
 (

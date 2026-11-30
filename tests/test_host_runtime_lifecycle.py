@@ -372,7 +372,14 @@ def test_device_wait_keeps_rest_ready_and_software_conflict_does_not(tmp_path, m
 
     monkeypatch.setenv("LIGHT_BELT_CONTROL_DIR", str(tmp_path))
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
-    monkeypatch.setattr(engine_adapter, "_real_adapter", SimpleNamespace(status={}))
+    lighting_commands = []
+    monkeypatch.setattr(engine_adapter, "_real_adapter", SimpleNamespace(
+        status={}, seek_generation=0, sender=None, configure=lighting_commands.append,
+    ))
+    monkeypatch.setattr(engine_adapter, "_devices", [])
+    monkeypatch.setattr(engine_adapter, "_confirmed_off_hosts", frozenset())
+    monkeypatch.setattr(engine_adapter, "_off_request_submitted", False)
+    monkeypatch.setattr(engine_adapter, "_power_error", None)
     for method in ("startup", "shutdown", "_reconcile_lighting", "observe_media", "_probe_devices"):
         monkeypatch.setattr(engine_adapter, method, lambda: None)
     monkeypatch.setattr("host_services.bluetooth.create_backend", lambda **_kwargs: object())
@@ -398,6 +405,11 @@ def test_device_wait_keeps_rest_ready_and_software_conflict_does_not(tmp_path, m
         software.update(ready=False, state="fault", reason="owner mismatch")
         client.portal.call(host._update_readiness)
         assert_status(False, False)
+        lighting = client.put("/control/lighting", json={"intent": "off"})
+        assert lighting.status_code == 200
+        assert lighting.json()["data"]["lighting"]["intent"] == "off"
+        assert lighting_commands[-1]["role"] == "none"
+        assert client.get("/api/v1/status").json()["data"]["ready"] is False
 
         software.update(ready=True, state="ready", reason=None)
         facts["speaker"]["status"] = "fault"

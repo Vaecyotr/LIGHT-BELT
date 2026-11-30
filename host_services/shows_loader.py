@@ -6,7 +6,7 @@ Discovery rules:
     (a video uses a unique external audio file or a unique matching stem).
   - .yaml files → show_yaml (dict-order first if multiple; warning logged).
   - Subdirs with neither media nor yaml are skipped with a warning.
-  - duration_ms probed via ffprobe; 0 on failure (no error raised).
+  - duration_ms probed via ffprobe; discovery logs probe failures and uses 0.
   - data/shows_manifest.json is an optional overlay: dict keyed by show_id;
     each entry overrides / supplements auto-discovered fields for that show,
     and may introduce new shows not in assets/ (legacy fallback).
@@ -37,8 +37,12 @@ def _default_manifest_path() -> Path:
     return _HERE / "data" / "shows_manifest.json"
 
 
+class MediaProbeError(Exception):
+    """A media file's duration could not be obtained by ffprobe."""
+
+
 def _probe_duration_ms(media_path: str) -> int:
-    """Return duration in ms via ffprobe, or 0 on any failure."""
+    """Return a positive container duration, without claiming media decode."""
     try:
         result = subprocess.run(
             [
@@ -51,14 +55,22 @@ def _probe_duration_ms(media_path: str) -> int:
             text=True,
             timeout=10,
         )
-        if result.returncode == 0:
-            data = json.loads(result.stdout)
-            dur = data.get("format", {}).get("duration")
-            if dur is not None:
-                return int(float(dur) * 1000)
-    except Exception:
-        pass
-    return 0
+    except FileNotFoundError as exc:
+        raise MediaProbeError("ffprobe executable not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaProbeError("ffprobe timed out") from exc
+    except OSError as exc:
+        raise MediaProbeError(f"could not start ffprobe: {exc}") from exc
+
+    if result.returncode != 0:
+        raise MediaProbeError(f"ffprobe could not probe media (exit {result.returncode})")
+    try:
+        duration_ms = int(float(json.loads(result.stdout)["format"]["duration"]) * 1000)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise MediaProbeError("ffprobe returned no usable duration") from exc
+    if duration_ms <= 0:
+        raise MediaProbeError("ffprobe returned no usable duration")
+    return duration_ms
 
 
 def _discover_assets(assets_dir: Path) -> dict[str, dict]:
@@ -119,12 +131,12 @@ def _discover_assets(assets_dir: Path) -> dict[str, dict]:
                 )
             show_yaml = str(yaml_files[0])
 
-        if video_files:
-            duration_ms = _probe_duration_ms(str(video_files[0]))
-        elif audio_files:
-            duration_ms = _probe_duration_ms(str(audio_files[0]))
-        else:
-            duration_ms = 0
+        duration_ms = 0
+        if media_path:
+            try:
+                duration_ms = _probe_duration_ms(media_path)
+            except MediaProbeError as exc:
+                _log.warning("shows_loader: %s: %s: %s", show_id, exc, media_path)
 
         shows[show_id] = {
             "show_id": show_id,

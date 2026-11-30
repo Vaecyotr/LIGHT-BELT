@@ -1546,20 +1546,31 @@ def _find_show(show_id: str) -> dict | None:
     return None
 
 
-def _validate_playback_content(show: dict) -> str | None:
+def _media_probe_error(path: str, label: str) -> str | None:
     from pathlib import Path
-    from .shows_loader import _probe_duration_ms
+    from .shows_loader import MediaProbeError, _probe_duration_ms
+
+    if not Path(path).is_file():
+        return f"missing {label}: {path}"
+    try:
+        _probe_duration_ms(path)
+    except MediaProbeError as exc:
+        return f"{label}: {exc}: {path}"
+    return None
+
+
+def _validate_playback_content(show: dict) -> str | None:
     media = show.get("media_path")
     show_yaml = show.get("show_yaml")
     if not media and not show_yaml:
         return "no media or show YAML"
     if not media:
         return "YAML-only playback mode is not configured"
-    if not Path(media).is_file() or _probe_duration_ms(media) <= 0:
-        return f"missing or undecodable media: {media}"
+    if error := _media_probe_error(media, "media"):
+        return error
     external = show.get("audio_path")
-    if external and (not Path(external).is_file() or _probe_duration_ms(external) <= 0):
-        show.update(audio_path=None, audio_selection_error=f"missing or undecodable external audio: {external}")
+    if external and (error := _media_probe_error(external, "external audio")):
+        show.update(audio_path=None, audio_selection_error=error)
     if show_yaml:
         try:
             from light_engine.config import Config
