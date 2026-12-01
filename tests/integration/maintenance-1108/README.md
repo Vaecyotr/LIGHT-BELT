@@ -62,3 +62,7 @@ The PulseAudio sinks are software null sinks named `rt5616` and `decoy`. They
 verify decoded PCM routing and stream mute behavior. This environment does not
 contain the NanoPC-T6 RT5616 codec, speakers, physical display, or WLED
 controllers, so those device outcomes remain **NOT HARDWARE VERIFIED**.
+
+## Round-two acceptance
+
+Run the same wrapper with the PowerShell -Round2 switch. The probe uses a separate log directory and exercises mismatched analysis and playback tracks, paused and repeated seeks, a 30-minute 8 kHz soundtrack, exact source replacement, failed FFmpeg startup, and PulseAudio restart during playback. The local sink and loopback DDP setup are still virtual. The separate idle probe and the physical acceptance procedure are documented in [the RT5616 field runbook](../../../docs/current/maintenance-1108-round2-physical-audio.md).

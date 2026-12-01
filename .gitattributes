@@ -9,3 +9,4 @@
 /scripts/maintenance/*.sh text eol=lf
 /kiosk/**/*.html text eol=lf
 /tests/integration/maintenance-1108/run-isolated.sh text eol=lf
+/tests/integration/maintenance-1108/run-idle-probe.sh text eol=lf

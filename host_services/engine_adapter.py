@@ -21,6 +21,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 from light_engine.effects import get_effect_registration, list_effect_registrations
+from .real_engine_adapter import RealEngineAdapter, is_video_media, media_identity
 from .config import (
     SCENE_MAX_COUNT, SCENE_FILE_PATH, SHOWS_MANIFEST_PATH,
     ENGINE_PROFILE_PATH, ENGINE_ADAPTER, VIDEO_DETECT_ENABLED,
@@ -177,7 +178,7 @@ class MpvClient:
 
     _SEND_TIMEOUT_S = 2.0
 
-    def _send(self, cmd: list) -> dict:
+    def _send(self, cmd: list | dict) -> dict:
         s = None
         try:
             s = (
@@ -219,14 +220,26 @@ class MpvClient:
                 except Exception:
                     pass
 
-    def _command(self, cmd: list) -> dict:
+    def _command(self, cmd: list | dict) -> dict:
         response = self._send(cmd)
         if response.get("error") != "success":
-            raise MpvUnavailableError(f"mpv command {cmd[0]} failed: {response.get('error')}")
+            name = cmd["name"] if isinstance(cmd, dict) else cmd[0]
+            raise MpvUnavailableError(f"mpv command {name} failed: {response.get('error')}")
         return response
 
-    def play_file(self, path: str):
-        self._command(["loadfile", path, "replace"])
+    def play_file(self, path: str, *, indexed_audio: bool = False):
+        if indexed_audio:
+            # Both the main demuxer and audio-add need libavformat numbering.
+            # Named arguments keep the options independent of loadfile's index slot.
+            self._command({
+                "name": "loadfile", "url": path, "flags": "replace",
+                "options": {
+                    "demuxer": "lavf", "audio-demuxer": "lavf", "aid": "auto",
+                    "ao": "pulse", "audio-fallback-to-null": "yes",
+                },
+            })
+        else:
+            self._command(["loadfile", path, "replace"])
 
     def pause(self):
         self._command(["set_property", "pause", True])
@@ -715,9 +728,17 @@ def _validate_playback_content(show: dict) -> str | None:
         return "no media or show YAML"
     if not media:
         return "YAML-only playback mode is not configured"
+    identities = {}
     for path in (media, show.get("audio_path")):
-        if path and (not Path(path).is_file() or _probe_duration_ms(path) <= 0):
+        if not path:
+            continue
+        if not Path(path).is_file() or _probe_duration_ms(path) <= 0:
             return f"missing or undecodable media: {path}"
+        try:
+            identities[path] = media_identity(path)
+        except OSError as exc:
+            return f"cannot read media identity: {exc}"
+    show["_media_identity"] = identities
     if show_yaml:
         try:
             from light_engine.config import Config
@@ -751,8 +772,11 @@ def _wait_until(cond, timeout_s: float = 3.0, interval_s: float = 0.05) -> bool:
 def _mpv_position_matches(mpv: MpvClient, position_ms: float) -> bool:
     reply = mpv._send(["get_property", "time-pos"])
     value = reply.get("data")
-    return (reply.get("error") == "success" and isinstance(value, (int, float))
-            and abs(value * 1000 - position_ms) <= 250)
+    if (reply.get("error") != "success" or not isinstance(value, (int, float))
+            or abs(value * 1000 - position_ms) > 250):
+        return False
+    seeking = mpv._send(["get_property", "seeking"])
+    return seeking.get("error") == "success" and seeking.get("data") is False
 
 
 def _drain_stderr(proc: subprocess.Popen, name: str) -> None:
@@ -826,11 +850,10 @@ def _ensure_mpv() -> MpvClient:
             _Path(__file__).resolve().parent.parent / "config" / "mpv-kiosk-input.conf"
         )
         try:
-            # Use the same demuxer as FFmpeg so ff-index identifies the same stream.
             _mpv_proc = subprocess.Popen(
                 ["mpv", f"--input-ipc-server={sock}", "--idle=yes",
                  "--keep-open=no", "--no-terminal",
-                 "--no-config", "--demuxer=lavf",
+                 "--no-config",
                  "--audio-client-name=LIGHT-BELT-LocalMedia",
                  "--fullscreen",
                  "--ontop",
@@ -880,6 +903,7 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
     show = _find_show(show_id)
     if show is None:
         return None, "NOT_FOUND"
+    show = dict(show)
     if ENGINE_ADAPTER == "real":
         content_error = _validate_playback_content(show)
         if content_error:
@@ -914,7 +938,14 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
             if ENGINE_ADAPTER == "real":
                 _start_mpv_observer(mpv._sock_path, _session_generation)
                 mpv.pause()
-            mpv.play_file(show["media_path"])
+            indexed_audio = (
+                ENGINE_ADAPTER == "real" and show.get("show_yaml")
+                and is_video_media(show["media_path"])
+            )
+            if indexed_audio:
+                mpv.play_file(show["media_path"], indexed_audio=True)
+            else:
+                mpv.play_file(show["media_path"])
             if ENGINE_ADAPTER == "real":
                 observer = _mpv_observer
                 if not observer["loaded"].wait(5.0) or observer["load_error"]:
@@ -932,14 +963,8 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
                 if not _wait_until(lambda: mpv.get_duration() > 0, timeout_s=2.0):
                     _log.warning("mpv did not report duration in time; adding audio track anyway")
                 mpv.add_audio_track(show["audio_path"])
-            if ENGINE_ADAPTER == "real" and (show.get("show_yaml") or show.get("audio_path")):
-                from .real_engine_adapter import is_video_media
-
-                if is_video_media(show["media_path"]):
-                    show = {
-                        **show,
-                        "_video_audio_input": mpv.video_audio_input(show["media_path"], show.get("audio_path")),
-                    }
+            if indexed_audio:
+                show["_video_audio_input"] = mpv.video_audio_input(show["media_path"], show.get("audio_path"))
             if start_ms and start_ms > 0:
                 if not _wait_until(lambda: mpv.get_duration() > 0, timeout_s=2.0):
                     _log.warning("mpv did not report duration in time; seeking anyway")
@@ -1024,19 +1049,22 @@ def playback_resume() -> tuple[dict | None, str | None]:
 @_serialized_session
 def playback_stop() -> tuple[dict | None, str | None]:
     global _session_generation
+    engine_error = None
     if _real_adapter is not None:
         try:
             _real_adapter.on_playback_stop()
         except RuntimeError as exc:
             _log.error("cannot stop engine: %s", exc)
-            _set_playback_error("ENGINE_UNAVAILABLE", str(exc))
-            return None, "ENGINE_UNAVAILABLE"
+            engine_error = str(exc)
     if _mpv:
         try:
             _mpv.stop()
         except MpvUnavailableError:
             _set_playback_error("MPV_UNAVAILABLE", "mpv did not confirm stop")
             return None, "MPV_UNAVAILABLE"
+    if engine_error is not None:
+        _set_playback_error("ENGINE_UNAVAILABLE", engine_error)
+        return None, "ENGINE_UNAVAILABLE"
     _session_generation += 1
     _close_mpv_observer()
     _state["playback_state"] = "stopped"
@@ -1582,11 +1610,38 @@ def _finalize_playback_error(generation: int, code: str, message: str) -> None:
             _log.exception("could not stop engine after playback failure")
     _set_playback_error(code, message)
 
+def _pulse_audio_available() -> bool:
+    """Check the configured user's PulseAudio only after mpv loses its AO."""
+    try:
+        result = subprocess.run(
+            ["pactl", "get-default-sink"], text=True, capture_output=True, timeout=1.0,
+        )
+        return result.returncode == 0 and bool(result.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _recover_program_audio(mpv: MpvClient, generation: int) -> None:
+    reply = mpv._send(["get_property", "current-ao"])
+    if reply.get("error") != "success" or reply.get("data") != "null":
+        return
+    if not _pulse_audio_available():
+        return
+    with _session_lock:
+        # Never issue a recovery command to a replacement player or programme.
+        if (mpv is _mpv and generation == _session_generation
+                and _state["playback_state"] == "playing"):
+            response = mpv._send(["ao-reload"])
+            if response.get("error") != "success":
+                _log.warning("mpv audio output reload was rejected: %s", response.get("error"))
+
+
 def _natural_end_watchdog() -> None:
     streak = 0
     dead_streak = 0
     ipc_streak = 0
     last_generation = None
+    next_audio_check = 0.0
     while not _watchdog_stop.wait(_WATCHDOG_INTERVAL_S):
         try:
             with _session_lock:
@@ -1598,6 +1653,9 @@ def _natural_end_watchdog() -> None:
                           and _media_loading_generation != generation)
                 engine_failure = None
                 engine_proc = adapter._playback_proc if adapter is not None else None
+                recover_audio = (
+                    isinstance(adapter, RealEngineAdapter) and adapter.has_program_soundtrack()
+                )
             position_ms = None
             if engine_proc is not None and engine_proc.poll() is not None and mpv is not None:
                 response = mpv._send(["get_property", "time-pos"])
@@ -1658,6 +1716,10 @@ def _natural_end_watchdog() -> None:
 
             if not bool(r.get("data", False)):
                 streak = 0
+                now = time.monotonic()
+                if recover_audio and now >= next_audio_check:
+                    next_audio_check = now + 3.0
+                    _recover_program_audio(mpv, generation)
                 continue
             streak += 1
             if streak < _WATCHDOG_IDLE_STREAK:

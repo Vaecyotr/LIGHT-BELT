@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import logging
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
 
+from light_engine.media.ffmpeg_audio import FFmpegPCM
 from light_engine.media.mpv_adapter import MpvIPCAdapter, MpvIPCError, MpvState
 
 logger = logging.getLogger(__name__)
@@ -123,12 +121,12 @@ class AudioReader:
     def __init__(self, path: str, *, stream_index: int | None = None):
         if not Path(path).exists():
             raise FileNotFoundError(f"Audio file not found: {path}")
-        self._stream_index = stream_index
         self._path = path
         self._data: Optional[np.ndarray] = None
         self._sample_rate: int = 44100
         self._channels: int = 1
         self._duration: float = 0.0
+        self._stream = FFmpegPCM(path, stream_index, self._sample_rate) if stream_index is not None else None
 
     @property
     def sample_rate(self) -> int:
@@ -136,21 +134,24 @@ class AudioReader:
 
     @property
     def duration(self) -> float:
-        return self._duration
+        return self._stream.duration if self._stream else self._duration
+
+    @property
+    def streaming(self) -> bool:
+        return self._stream is not None
 
     @property
     def channels(self) -> int:
         return self._channels
 
     def open(self) -> AudioReader:
-        if self._stream_index is not None:
-            self._data = self._decode_stream()
-        else:
-            try:
-                sf = _soundfile()
-                self._data, self._sample_rate = sf.read(self._path, dtype="float32")
-            except Exception as e:
-                raise RuntimeError(f"Cannot open audio: {self._path}") from e
+        if self._stream is not None:
+            return self
+        try:
+            sf = _soundfile()
+            self._data, self._sample_rate = sf.read(self._path, dtype="float32")
+        except Exception as e:
+            raise RuntimeError(f"Cannot open audio: {self._path}") from e
         if self._data.ndim == 1:
             self._channels = 1
         else:
@@ -169,31 +170,6 @@ class AudioReader:
         )
         return self
 
-    def _decode_stream(self) -> np.ndarray:
-        # Preserve the audio stream's offset relative to the media timeline.
-        command = [
-            "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
-            "-copyts", "-start_at_zero", "-i", self._path,
-            "-map", f"0:{self._stream_index}",
-            "-vn", "-sn", "-dn", "-ac", "1", "-ar", str(self._sample_rate),
-            "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "pipe:1",
-        ]
-        # A seekable mapping keeps complete soundtracks out of the renderer's heap.
-        # Closing the output pipe also interrupts FFmpeg if the renderer exits.
-        with tempfile.TemporaryFile() as pcm, tempfile.TemporaryFile() as errors:
-            try:
-                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as decoder:
-                    shutil.copyfileobj(decoder.stdout, pcm)
-            except OSError as exc:
-                raise RuntimeError(f"Cannot run FFmpeg for {self._path}: {exc}") from exc
-            if decoder.returncode:
-                errors.seek(0)
-                details = errors.read().decode(errors="replace").strip()
-                raise RuntimeError(f"FFmpeg could not decode audio stream {self._stream_index}: {details}")
-            if not pcm.tell():
-                raise RuntimeError(f"No audio samples decoded from stream {self._stream_index}: {self._path}")
-            return np.memmap(pcm, dtype="<f4", mode="r")
-
     def get_window(
         self, center_time: float, window_size: float
     ) -> Optional[np.ndarray]:
@@ -206,13 +182,15 @@ class AudioReader:
         Returns:
             1D numpy array of samples, or None if outside audio range.
         """
-        if self._data is None:
-            return None
         half = window_size / 2
         start = int((center_time - half) * self._sample_rate)
         end = int((center_time + half) * self._sample_rate)
         if start < 0:
             start = 0
+        if self._stream is not None:
+            return self._stream.read(start, end)
+        if self._data is None:
+            return None
         if end > len(self._data):
             end = len(self._data)
         if start >= end:
@@ -228,20 +206,22 @@ class AudioReader:
         to guarantee consistent window length for every call except
         the final truncated window at end-of-file.
         """
-        if self._data is None:
-            return None
         window_samples = round(window_size * self._sample_rate)
         start = round(start_time * self._sample_rate)
         end = start + window_samples
         if start < 0:
             start = 0
-            end = min(window_samples, len(self._data))
-        if start >= len(self._data):
+            end = window_samples
+        if self._stream is not None:
+            return self._stream.read(start, end)
+        if self._data is None or start >= len(self._data):
             return None
         end = min(end, len(self._data))
         return self._data[start:end].copy()
 
     def close(self) -> None:
+        if self._stream is not None:
+            self._stream.close()
         self._data = None
 
     def __enter__(self):

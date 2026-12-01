@@ -354,7 +354,7 @@ def test_real_start_waits_for_seek_before_starting_engine(monkeypatch):
     mpv.seek.side_effect = lambda _: calls.append('seek')
     mpv.resume.side_effect = lambda: calls.append('resume')
     mpv.get_duration.return_value = 10
-    mpv._send.return_value = {'error': 'success', 'data': 2.0}
+    mpv._send.side_effect = lambda cmd: {'error': 'success', 'data': False if cmd[1] == 'seeking' else 2.0}
     monkeypatch.setattr(host, '_ensure_mpv', lambda: mpv)
     ready = MagicMock()
     ready.wait.return_value = True
@@ -562,15 +562,17 @@ def test_real_play_does_not_report_ready_without_file_loaded(monkeypatch):
     assert host._state['playback_state'] == 'stopped'
 
 
-def test_stop_reports_failure_when_engine_does_not_exit(monkeypatch):
+def test_stop_still_stops_media_when_engine_does_not_exit(monkeypatch):
     monkeypatch.setitem(host._state, 'playback_state', 'playing')
-    monkeypatch.setattr(host, '_mpv', None)
+    mpv = MagicMock()
+    monkeypatch.setattr(host, '_mpv', mpv)
     real = MagicMock()
     real.on_playback_stop.side_effect = RuntimeError('cannot stop')
     monkeypatch.setattr(host, '_real_adapter', real)
     data, error = host.playback_stop()
     assert data is None and error == 'ENGINE_UNAVAILABLE'
     assert host._state['playback_state'] == 'error'
+    mpv.stop.assert_called_once_with()
 
 
 def test_stop_media_failure_preserves_error_state_for_retry(monkeypatch):
@@ -587,6 +589,29 @@ def test_stop_media_failure_preserves_error_state_for_retry(monkeypatch):
     assert host._state['show_id'] == 'show'
 
 
+def test_seek_is_not_ready_while_mpv_reports_seeking():
+    mpv = MagicMock()
+    responses = {"time-pos": 1.234, "seeking": True}
+    mpv._send.side_effect = lambda cmd: {"error": "success", "data": responses[cmd[1]]}
+    assert not host._mpv_position_matches(mpv, 1234)
+    responses["seeking"] = False
+    assert host._mpv_position_matches(mpv, 1234)
+
+
+def test_indexed_demuxer_is_a_per_file_load_option():
+    mpv = host.MpvClient("socket")
+    commands = []
+    mpv._send = lambda command: commands.append(command) or {"error": "success"}
+    mpv.play_file("movie.mkv", indexed_audio=True)
+    mpv.play_file("audio.wav")
+    assert commands == [
+        {"name": "loadfile", "url": "movie.mkv", "flags": "replace",
+         "options": {"demuxer": "lavf", "audio-demuxer": "lavf", "aid": "auto",
+                     "ao": "pulse", "audio-fallback-to-null": "yes"}},
+        ["loadfile", "audio.wav", "replace"],
+    ]
+
+
 def test_seek_pauses_and_restarts_lighting_around_media_seek(monkeypatch):
     monkeypatch.setitem(host._state, 'playback_state', 'playing')
     calls = []
@@ -594,7 +619,7 @@ def test_seek_pauses_and_restarts_lighting_around_media_seek(monkeypatch):
     mpv.pause.side_effect = lambda: calls.append('pause')
     mpv.seek.side_effect = lambda _: calls.append('seek')
     mpv.resume.side_effect = lambda: calls.append('resume')
-    mpv._send.return_value = {'error': 'success', 'data': 1.234}
+    mpv._send.side_effect = lambda cmd: {'error': 'success', 'data': False if cmd[1] == 'seeking' else 1.234}
     monkeypatch.setattr(host, '_ensure_mpv', lambda: mpv)
     real = MagicMock()
     real.on_playback_seek_prepare.side_effect = lambda: calls.append('stop-engine')

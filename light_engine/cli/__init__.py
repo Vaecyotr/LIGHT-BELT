@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,10 @@ from light_engine.engine import Engine
 from light_engine.mapping import Layout
 from light_engine.outputs import health_summary
 from light_engine.show import ShowValidationError, ShowRuntime, TargetCatalog, load_show
+
+
+def _interrupt_renderer(_signum, _frame):
+    raise KeyboardInterrupt
 
 
 def setup_logging(level: str = "INFO") -> None:
@@ -634,6 +639,8 @@ def main() -> None:
     if args.command == "demo":
         sys.exit(cmd_demo(args))
     elif args.command == "run":
+        if os.name == "posix" and args.audio_stream_index is not None:
+            signal.signal(signal.SIGTERM, _interrupt_renderer)
         sys.exit(cmd_run(args))
     elif args.command == "simulator":
         sys.exit(cmd_simulator(args))

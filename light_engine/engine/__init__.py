@@ -14,7 +14,7 @@ from light_engine.analysis import (
     VideoAnalyzer,
     WledAudioSyncV2Source,
 )
-from light_engine.clock import Clock, ClockError, MediaEnded, OfflineRenderClock
+from light_engine.clock import Clock, ClockError, MediaEnded, MpvIPCClock, OfflineRenderClock
 from light_engine.config import Config
 from light_engine.effects.base import BaseEffect, create_effect, list_effects
 from light_engine.mapping import Layout, ZoneDef, PhysicalMapping
@@ -283,6 +283,13 @@ class Engine:
         last_audio_time = -audio_period
         try:
             self._begin_run_session()
+            if isinstance(self._audio_reader, AudioReader) and self._audio_reader.streaming:
+                if isinstance(self._clock, MpvIPCClock):
+                    self._clock.tick()
+                    self._timestamp = self._last_clock_time = self._clock.now()
+                self._audio_reader.get_window_at(
+                    self._timestamp, self._config.get("system.audio.window_size", 0.05)
+                )
             if on_ready is not None:
                 on_ready()
             self._run_start_wall = time.perf_counter()
@@ -477,6 +484,9 @@ class Engine:
                     return self._audio_analyzer.analyze(
                         samples, self._timestamp, self._audio_reader.sample_rate
                     )
+                if isinstance(self._audio_reader, AudioReader) and self._audio_reader.streaming:
+                    # The selected file track has ended while the video continues.
+                    return AudioFeatures(timestamp=self._timestamp)
             return None
         if self._live_audio_source is not None:
             features = self._live_audio_source.poll(self._timestamp)

@@ -16,6 +16,9 @@ weston_pid=""
 
 cleanup() {
     local status=$?
+    if (( status != 0 )) && [[ -f "$tmpbase/project/tmp/maintenance-1108-host.log" ]]; then
+        tail -n 45 "$tmpbase/project/tmp/maintenance-1108-host.log" >&2
+    fi
     [[ -z "$weston_pid" ]] || kill "$weston_pid" 2>/dev/null || true
     [[ -z "$pa_pid" ]] || kill "$pa_pid" 2>/dev/null || true
     case "$tmpbase" in
@@ -48,7 +51,7 @@ for item in host_services light_engine config assets; do
 done
 mkdir -p "$project/scripts/runtime" "$project/tests/integration/maintenance-1108"
 cp -a "$source_root/scripts/runtime/resolve_nodes.py" "$project/scripts/runtime/"
-cp /work/tests/integration/maintenance-1108/probe_av.py \
+cp /work/tests/integration/maintenance-1108/{probe_av.py,probe_round2.py} \
     "$project/tests/integration/maintenance-1108/"
 mkdir -p "$project/tmp"
 
@@ -61,6 +64,7 @@ pulseaudio --system --daemonize=no --exit-idle-time=-1 -n --log-target=stderr \
     --load="module-native-protocol-unix socket=$pulse_socket auth-anonymous=1" \
     >"$tmpbase/pulseaudio.log" 2>&1 &
 pa_pid=$!
+export LIGHT_BELT_PROBE_PA_PID="$pa_pid"
 for _ in $(seq 1 60); do
     pactl info >/dev/null 2>&1 && break
     sleep 0.1
@@ -94,10 +98,17 @@ printf 'FFmpeg %s\n' "$(ffmpeg -version | sed -n '1p')"
 cd "$project"
 export PYTHONPATH="$project"
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
 export MPV_SOCKET_PATH="$tmpbase/mpv.sock"
 python_args=()
-[[ "$mode" != "--baseline" ]] || python_args+=(--baseline)
+probe=probe_av.py
+case "$mode" in
+    --baseline) python_args+=(--baseline) ;;
+    --round2) probe=probe_round2.py ;;
+    "") ;;
+    *) printf 'unknown probe mode: %s\n' "$mode" >&2; exit 2 ;;
+esac
 python_bin="${LIGHT_BELT_PROBE_PYTHON:-/tmp/light-belt-1108-venv/bin/python}"
 [[ -x "$python_bin" ]]
 "$python_bin" \
-    "$project/tests/integration/maintenance-1108/probe_av.py" "${python_args[@]}"
+    "$project/tests/integration/maintenance-1108/$probe" "${python_args[@]}"

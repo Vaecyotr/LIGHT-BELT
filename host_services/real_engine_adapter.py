@@ -41,6 +41,11 @@ def is_video_media(path: str) -> bool:
     return Path(path).suffix.lower() in _VIDEO_SUFFIXES
 
 
+def media_identity(path: str) -> tuple[int, int, int, int]:
+    info = Path(path).stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def _drain_stderr(proc: subprocess.Popen, label: str) -> None:
     """Read proc.stderr line-by-line in a daemon thread and log each line as a warning."""
     def _reader():
@@ -112,6 +117,15 @@ class RealEngineAdapter:
     # ── playback ──────────────────────────────────────────────────────────────
 
     def _playback_command(self, show: dict, show_yaml: str) -> list[str]:
+        # An already-open mpv asset and a newly opened decoder must refer to
+        # the same file version until a new playback request accepts new content.
+        for path, identity in show.get("_media_identity", {}).items():
+            try:
+                current = media_identity(path)
+            except OSError as exc:
+                raise RuntimeError(f"playback media changed or disappeared: {path}") from exc
+            if current != identity:
+                raise RuntimeError(f"playback media changed: {path}")
         cmd = [
             self._python, "-m", "light_engine",
             "--config", self._profile,
@@ -222,6 +236,9 @@ class RealEngineAdapter:
         self._playback_proc = None
 
     # ── manual lights / effects ────────────────────────────────────────────────
+
+    def has_program_soundtrack(self) -> bool:
+        return self._active_show is not None and self._active_show.get("_video_audio_input") is not None
 
     def process_failure(self, position_ms: float | None = None) -> str | None:
         if self._manual_proc is not None:

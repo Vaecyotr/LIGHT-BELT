@@ -371,3 +371,20 @@ def test_playback_start_caches_active_show(adapter):
         adapter.on_playback_start(_SHOW_WITH_YAML, None)
 
     assert adapter._active_show == _SHOW_WITH_YAML
+
+def test_replaced_media_path_is_not_used_for_an_active_playback_rebuild(adapter, tmp_path):
+    audio = tmp_path / "soundtrack.wav"
+    audio.write_bytes(b"first contents")
+    stamp = audio.stat()
+    show = {**_SHOW_WITH_YAML, "_video_audio_input": (str(audio), 0),
+            "_media_identity": {str(audio): (stamp.st_dev, stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)}}
+
+    with patch("host_services.real_engine_adapter.subprocess.Popen", return_value=_make_mock_proc()) as popen:
+        adapter.on_playback_start(show, None)
+        adapter.on_playback_seek_prepare()
+        replacement = tmp_path / "replacement.wav"
+        replacement.write_bytes(b"different contents")
+        replacement.replace(audio)
+        with pytest.raises(RuntimeError, match="media changed"):
+            adapter.on_playback_resume_yaml()
+        popen.assert_called_once()
