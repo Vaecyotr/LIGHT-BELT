@@ -28,13 +28,13 @@
 
 ## 一页速查 Cheat Sheet
 
-### 1. 当前 production software profile 的 Target（共 9 条数字灯带 / 254 组像素）
+### 1. 当前 production software profile 的 Target（共 9 条数字灯带 / 279 组像素）
 这里按当前 profile 的 **`video_zone` 软件分区**列出；`video_zone` 用于视频取色，不等同于对现场物理位置的重新命名。
 
 - **`video_zone: top`**: `strip_11` (10 组), `strip_12` (75 组)
 - **`video_zone: bottom`**: `strip_21` (10 组), `strip_22` (75 组)
 - **`video_zone: left`**: `strip_31` (10 组), `strip_32` (19 组)
-- **`video_zone: right`**: `strip_41` (10 组), `strip_43` (35 组), `strip_44` (10 组)
+- **`video_zone: right`**: `strip_41` (10 组), `strip_43` (35 组), `strip_44` (35 组)
 
 ### 2. 空间坐标原点 (4 种 Origins)
 `origin` 改变的是 **Show 的逻辑坐标映射**，不是 profile 中物理布线的 `direction`：
@@ -201,7 +201,7 @@ show:
 
 # 第 2 章：当前舱体可用 Target 速查表
 
-当前 production software profile（`config/profiles/rk3588-host-service.yaml`）声明 **9 个独立 ESP32/DDP 数字输出目标**，对应 **9 条数字灯带（总计 254 组 WS2811 controllable groups）**。这是软件部署快照；本文不据此宣称九节点实物链路已经完成硬件验收。
+当前 production software profile（`config/profiles/rk3588-host-service.yaml`）声明 **9 个独立 ESP32/DDP 数字输出目标**，对应 **9 条数字灯带（总计 279 组 WS2811 controllable groups）**。这是软件部署快照；本文不据此宣称九节点实物链路已经完成硬件验收。
 
 ### 2.1 当前可用数字灯带速查表
 
@@ -215,10 +215,10 @@ show:
 | `strip_32` | 19 | `left` | `forward` | 软件目标：`strip_32`；安装位置以现场实际布局图纸为准 |
 | `strip_41` | 10 | `right` | `forward` | 软件目标：`strip_41`；安装位置以现场实际布局图纸为准 |
 | `strip_43` | 35 | `right` | `forward` | 软件目标：`strip_43`；安装位置以现场实际布局图纸为准 |
-| `strip_44` | 10 | `right` | `forward` | 软件目标：`strip_44`；安装位置以现场实际布局图纸为准 |
+| `strip_44` | 35 | `right` | `forward` | 软件目标：`strip_44`；安装位置以现场实际布局图纸为准 |
 
 > [!NOTE]
-> - **拓扑快照性质**：上述 9 节点 / 254 组是当前环境的运行快照，并非引擎容量上限。
+> - **拓扑快照性质**：上述 9 节点 / 279 组是当前环境的运行快照，并非引擎容量上限。
 > - **纯数字 DDP 传输**：当前 production profile 中**没有**激活模拟 RGB+CCT 灯带（`analog_zone`）、STM32 或 RS-485 路径。
 > - **`strip_32` 说明**：当前拓扑中 `strip_32` 是一条 19 组像素的**数字灯带**，切勿与历史文档中的模拟 COB `zone_32` 混淆。
 
@@ -1564,7 +1564,7 @@ ScalarSource 只接受**自然归一化**输入，不接受 raw-domain 三项。
 ---
 
 ### 配方 B：一条光束跨多条物理灯带连续奔跑
-利用 `virtual_path` 将 4 条当前 production profile 灯带串联成 47 组像素的长跑道：
+利用 `virtual_path` 将 4 条当前 production profile 灯带串联成 155 组像素的长跑道：
 ```yaml
 # [YAML FRAGMENT]
 virtual_paths:
@@ -1574,7 +1574,7 @@ virtual_paths:
       - { type: digital_strip, id: strip_11 }  # 10 组
       - { type: digital_strip, id: strip_12 }  # 75 组
       - { type: digital_strip, id: strip_43 }  # 35 组
-      - { type: digital_strip, id: strip_44 }  # 10 组
+      - { type: digital_strip, id: strip_44 }  # 35 组
 cues:
   - id: recipe_b_continuous_chase
     start: 0.0
@@ -1889,7 +1889,7 @@ show:
 ---
 
 ### Example 2：45 秒跨灯带连续空间 Show (虚拟路径流动与明暗轨迹)
-通过 `virtual_path` 串联 `video_zone=top` 与 `video_zone=right` 中的 4 条当前 profile strip，共 47 组像素，并叠加明暗轨迹衰减：
+通过 `virtual_path` 串联 `video_zone=top` 与 `video_zone=right` 中的 4 条当前 profile strip，共 155 组像素，并叠加明暗轨迹衰减：
 
 ```yaml
 # [COMPLETE RUNNABLE SHOW]
@@ -1914,7 +1914,7 @@ show:
         - { type: digital_strip, id: strip_11 }  # 10 组
         - { type: digital_strip, id: strip_12 }  # 75 组
         - { type: digital_strip, id: strip_43 }  # 35 组
-        - { type: digital_strip, id: strip_44 }  # 10 组
+        - { type: digital_strip, id: strip_44 }  # 35 组
   brightness_tracks:
     - id: right_wall_accent_dimmer
       target:

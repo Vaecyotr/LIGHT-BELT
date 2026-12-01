@@ -11,7 +11,7 @@
 | F04 · R/S1，已准入节点的 HTTP 暂断 | **保留准入合同，待现场验证。** `/json/info` 失去管理证据后，当前策略从 DDP 候选移除该节点。迟到或换址节点须重新通过 `keep_off=True` 写入并读回。 | TCP 与 UDP 的失效可独立复现。根据现场固件、亮度与超时退回、关灯及实际显光决定是否解耦已准入节点。没有新的 IP 回退或发现手段。 |
 | F10 · D/S2 | **已确认并修复串行等待及无界写入资源增长。** 九节点中的八个超时曾把健康节点排到约 8 秒后。查询和写入现在各用最多 16 个并行 HTTP 任务。节点数仍由 Profile 决定。 | 真 TCP 连接和独立响应端测量。保留单轮快照发布、每节点结果与写后读回。大于并发窗口时仍会分批。 |
 | F11 · C/S3 | **保留当前生产 Profile 合同。** 一节点一输出、`strip_<label>` 推导 mDNS。 | 通用 Layout、PhysicalMapping、DDP 输出和维护 Profile 各自保有原有表达能力。 |
-| 生产像素 · D/S2 | **已实施四项明确配置。** `12/22/32/43` 为 `75/75/19/35`。 | 模板、生成配置、物理映射和 DDP 长度在软件层闭环。`42/44` 另待批准。 |
+| 生产像素 · D/S2 | **已实施五项明确配置。** `12/22/32/43/44` 为 `75/75/19/35/35`。 | 清单 42 的配置经用户确认归属现有 `strip_44`。模板、生成配置、物理映射和 DDP 长度在软件层核对。 |
 | 动态显光 · R/S1–S2 | **待现场证实。** 暂停、持续静态帧、正常空间量化、内容停滞和网络收包间隔分开统计。 | 当前已知只是效果／sender 至软件接收器的结果。WLED 收包、刷新与光学输出待测。 |
 
 ## 身份、输出和兼容
@@ -28,7 +28,7 @@
 | --- | --- | --- | ---: | ---: |
 | 1 | 32 | left | 19 | 57 |
 | 2 | 41 | right | 10 | 30 |
-| 3 | 44 | right | 10 | 30 |
+| 3 | 44 | right | 35 | 105 |
 | 4 | 12 | top | 75 | 225 |
 | 5 | 22 | bottom | 75 | 225 |
 | 6 | 31 | left | 10 | 30 |
@@ -36,7 +36,7 @@
 | 8 | 11 | top | 10 | 30 |
 | 9 | 21 | bottom | 10 | 30 |
 
-共 254 组。请先对照批准设备清单、控制盒 mDNS 名称、现场灯带标牌，以及当前 `strip_44` 的右区、节目和 APP 目标引用。若 42 指向现用的 44，应确认在保留 `strip_44` 对外身份的前提下将它调为 35。真实身份变更需要另批目标迁移。阶段 04 的 AV 探针改用按目标绑定的三个 UDP 接收地址，使 12 与 22 在长度相同后仍各自独立判色。
+共 279 组。清单中标为 42 的像素要求归属现有节点 3 的 `strip_44`，其 mDNS 名称为 `wled-strip-44.local`，继续使用右侧视频区及现有节目和 APP 目标。节点 3 的完整 DDP 数据报为 10 字节头加 105 字节 RGB24 负载。阶段 04 的 AV 探针按目标绑定三个 UDP 接收地址，使 12 与 22 在长度相同后仍各自独立判色。
 
 ## WLED 与显示组件证据
 
@@ -48,7 +48,7 @@
 
 ## 复跑与实测
 
-复跑结果见下文和工作树 `tmp/stage05-*.log`。以下探针使用测试回环或隔离组件。
+复跑结果见下文和工作树 `tmp/stage05-*.log`。下方原阶段测量来自检查点 `53a515a` 的 254 像素 Profile。用户确认 `strip_44` 后的 279 像素配置另见本文末尾验收记录。
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
@@ -123,7 +123,7 @@ Jammy WLED 正向全部退出 0，用时 36.27 s。节点 1 的实际 managed �
 2. 其他节点正常时分别限制一个节点的 TCP 管理和 UDP 4048，保持另一通道可用。分别覆盖已准入、首次发现、离线重入、同名冲突、DHCP 换址与旧址重用、网络换接及 Host 重启。未受影响节点应持续接收当前正确内容，已确认新地址后旧地址不再收当前帧。对应的零亮度应接收全黑数据，自主离开实时模式之后也应核对现场。显式关灯先检查没有后续旧非黑帧，再确认当代 `state.on=false`、`info.live=false` 与实际熄灭，含关灯期间加入、外部 WLED 操作和迟到控制。只在批准的隔离台架进行故障注入。
 3. 分别记录第一个缺失的边界。渲染序号与内容时间落后先查 Host；Host 发出而 WLED 未收先查网络；接收正确而 GPIO 未刷新查实时模式／WLED；总线数据正确但显光不一致查像素映射、电源、接地、信号或灯带。重跑九节点负载与 WLED Audio Sync 组播对照，采集 `mpv time-pos`、主机单调时钟、内容时间/校验、DDP 提交和接收序号与时间、设备刷帧及光学时间。阶段 08 按采样窗口报告重复内容最长持续、P50/P95/P99/最大间隔、跨节点偏差、HTTP 从发起到设备实际应用的时间、批次发布及 Host 持锁时长。正式体验阈值仍由阶段 08 的目标负载和现场数据决定。
 
-阶段 00–04 的现场未结项按各自报告继续保留。即使阶段 06 的独立软件工作获得批准，F04 实机策略、`42/44` 身份选择以及九节点连续和物理关灯放行仍需各自证据。部署沿用现有生成快照机制与正常重启流程。回滚到批准版本时重新生成该版本的 runtime Profile，成对核对实际灯带配置和模板组数。
+阶段 00–04 的现场未结项按各自报告继续保留。F04 实机策略、九节点显光连续性、节点 3 的物理像素映射和关灯放行仍需各自证据。部署沿用现有生成快照机制与正常重启流程。回滚到批准版本时重新生成该版本的 runtime Profile，成对核对实际灯带配置和模板组数。
 
 ## 修改文件
 
@@ -131,3 +131,25 @@ Jammy WLED 正向全部退出 0，用时 36.27 s。节点 1 的实际 managed �
 - 生产拓扑由 `config/profiles/rk3588-host-service.yaml` 声明。随之校正的现行文档为 `CLAUDE.md`、`README.md`、`docs/CLOSED_LOOP_SPEC.md`、`docs/IMPLEMENTATION_PLAN.md`、`docs/current/README.md`、`docs/current/SHOW_AUTHORING_TEAMMATE_MANUAL.md`、`docs/current/cabin-lighting-v3-operator-guide.md`。
 - 回归使用 `tests/test_control_api.py`、`tests/test_single_strip_live_showcase.py`、`tests/test_wled_nine_node_profiles.py`。真实组件和回环探针位于 `tests/integration/audio-real-components/` 的 `probe_av_sync.py`、`probe_wled_management.py`、`probe_wled_motion.py`。
 - 阶段记录为本报告。原始时间序列和复跑日志在工作树的忽略目录 `tmp/`，不影响部署和回滚。
+
+## 节点 3 像素配置补充验收
+
+基线 `53a515a07c6348f1d09c92444b2c55ce221bd48b`。设备清单 42 的 35 像素要求经确认归属现有 `strip_44`。生产模板调整节点 3 的逻辑像素数并同步现行文档。发布时由正常的 Avahi 发现入口从模板生成 runtime Profile。现场验收应读取该节点的实际 WLED 像素配置，并确认 35 组全长从首像素到尾像素按正确顺序显光。**NOT HARDWARE VERIFIED。**
+
+- 配置前专项退出 0，6 通过，3.86 s。将独立期望改为 35 后，旧模板的生成配置回归按预期退出 1，用时 2.62 s，唯一差异为 `strip_44` 仍为 10。
+- 配置、mDNS 生成、DDP 字节、单灯带节目与 APP V1 专项退出 0，60 通过，38.25 s。生成 Profile 到接收地址的逐节点断言核对节点 3 的完整 RGB24 负载为 105 字节。
+- 九节点 Windows 动态回环退出 0，用时 16.51 s。生产 managed sender 到节点 3 的独立接收器收到 77 个动态帧，覆盖 32 个不同像素位置，轨迹误差至多一像素。静止负对照被检出。
+- 最终 Windows 默认生产套件退出 0，1652 通过、1 跳过、1 告警，211.96 s。跳过项依赖目录 symlink。对生产模板另做 YAML 结构比较，唯一差异为 `strip_44.pixel_count` 从 10 改为 35。
+
+```powershell
+$env:LIGHT_BELT_BASH = 'A:\Git\Git\bin\bash.exe'
+$env:PYTHONPYCACHEPREFIX = "$PWD/tmp/stage05-full-pyc"
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+.\.python\Scripts\python.exe -m pytest -q --tb=short tests/test_wled_nine_node_profiles.py tests/test_resolve_nodes.py tests/test_single_strip_live_showcase.py tests/test_phase32_topology_ddp.py tests/test_current_deployment_docs.py tests/test_app_host_api_v1_freeze.py --basetemp tmp/stage05-strip44-target
+.\.python\Scripts\python.exe -m pytest -q -ra --tb=short --basetemp tmp/stage05-strip44-production
+$env:PYTHONPATH = (Get-Location).Path
+.\.python\Scripts\python.exe tests/integration/audio-real-components/probe_wled_motion.py
+```
+
+工作树原始日志为 `tmp/stage05-strip44-target.log`、`tmp/stage05-strip44-production.log` 和 `tmp/stage05-strip44-motion.log`。

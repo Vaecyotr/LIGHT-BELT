@@ -47,7 +47,7 @@ def test_show_contract_and_exact_chapter_boundaries(loaded):
     assert config.get("system.output_fps") == pytest.approx(FPS)
     strip = next(item for item in layout.strips if item.id == TARGET)
     assert strip.pixel_count == 10
-    assert sum(item.pixel_count for item in layout.strips) == 254
+    assert sum(item.pixel_count for item in layout.strips) == 279
     assert all(cue.target.kind == "digital_strip" and cue.target.id == TARGET for cue in show.cues)
     assert all(cue.audio_control is None and cue.audio_modulation is None for cue in show.cues)
     assert all(cue.color_source is None or cue.color_source.type == "spatial_palette" for cue in show.cues)

@@ -27,7 +27,7 @@ layout:
     - {id: strip_31, type: digital, pixel_count: 10, video_zone: left, direction: forward}
     - {id: strip_41, type: digital, pixel_count: 10, video_zone: right, direction: forward}
     - {id: strip_43, type: digital, pixel_count: 35, video_zone: right, direction: forward}
-    - {id: strip_44, type: digital, pixel_count: 10, video_zone: right, direction: forward}
+    - {id: strip_44, type: digital, pixel_count: 35, video_zone: right, direction: forward}
     - {id: strip_11, type: digital, pixel_count: 10, video_zone: top, direction: forward}
     - {id: strip_12, type: digital, pixel_count: 75, video_zone: top, direction: forward}
     - {id: strip_21, type: digital, pixel_count: 10, video_zone: bottom, direction: forward}

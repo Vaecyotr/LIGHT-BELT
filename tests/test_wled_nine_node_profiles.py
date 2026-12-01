@@ -26,7 +26,7 @@ EXPECTED = {
 }
 EXPECTED_WLED_PIXELS = {
     "strip_32": 19, "strip_31": 10, "strip_41": 10,
-    "strip_43": 35, "strip_44": 10, "strip_11": 10,
+    "strip_43": 35, "strip_44": 35, "strip_11": 10,
     "strip_12": 75, "strip_21": 10, "strip_22": 75,
 }
 EXPECTED_MAINTENANCE_PIXELS = {
@@ -60,7 +60,7 @@ def test_default_wled_profile_is_nine_independent_ddp_nodes_without_analog_place
         for output in layout["digital_outputs"]
     } == EXPECTED
     assert {strip["id"]: strip["pixel_count"] for strip in layout["strips"]} == EXPECTED_WLED_PIXELS
-    assert sum(EXPECTED_WLED_PIXELS.values()) == 254
+    assert sum(EXPECTED_WLED_PIXELS.values()) == 279
     assert {strip["id"]: strip["video_zone"] for strip in layout["strips"]} == EXPECTED_VIDEO_ZONES
     assert {strip["id"]: strip["direction"] for strip in layout["strips"]} == {
         strip_id: "forward" for strip_id in EXPECTED.values()
