@@ -17,7 +17,7 @@ STAGES = ["preflight.sh", "setup-python.sh", "setup-update-policy.sh", "setup-sy
 
 
 def run_bootstrap(tmp_path, *arguments, fail="", active=False, legacy=False, previous=False, timer=False,
-                  install_missing_package=False):
+                  install_missing_package=False, plc_active=False):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")
     root = tmp_path / "LIGHT-BELT"
@@ -32,6 +32,7 @@ def run_bootstrap(tmp_path, *arguments, fail="", active=False, legacy=False, pre
     for path, content in {
         ".config/pulse/default.pa": "previous PA profile\n",
         ".config/systemd/user/light-belt-host.service": "previous Host unit\n",
+        ".config/systemd/user/light-belt-plc-status.service": "previous PLC unit\n",
         "system-units/lb-update.service": "previous updater unit\n",
         "bluez.conf": "previous BlueZ config\n",
         "LIGHT-BELT/config/runtime/wled-ddp-mdns.yaml": "previous runtime profile\n",
@@ -46,6 +47,7 @@ printf 'stage %s %s\\n' "$name" "$*" >> "$CASE/events"
 [[ "$name" != "$FAIL_STAGE" || "${1:-}" == --check ]] || exit 9
 if [[ "$name" == install-services.sh ]]; then
     printf 'new Host unit\n' > "$CASE/.config/systemd/user/light-belt-host.service"
+    printf 'new PLC unit\n' > "$CASE/.config/systemd/user/light-belt-plc-status.service"
     printf 'new sink unit\n' > "$CASE/.config/systemd/user/light-belt-audio-default-sink.service"
     printf 'new updater unit\n' > "$CASE/system-units/lb-update.service"
     mkdir -p "$CASE/.config/autostart"
@@ -97,6 +99,14 @@ systemctl)
     esac
     exit
  fi
+ if [[ "${*: -1}" == light-belt-plc-status.service ]]; then
+    case "$1" in
+     is-active|is-enabled) [[ "$PLC_ACTIVE" == 1 ]];;
+     restart) IFS= read -r template < "$CASE/.config/systemd/user/light-belt-plc-status.service"
+              printf 'PLC restarted with %s\\n' "$template" >> "$CASE/events";;
+    esac
+    exit
+ fi
  case "$1" in
  is-active) [[ "${*: -1}" == bluetooth.service ]] || \
             [[ "${*: -1}" == light-belt-host.service && "$(cat "$CASE/active-$scope")" == 1 ]];;
@@ -134,6 +144,7 @@ esac
            "LIGHT_BELT_SYSTEM_UNIT_DIR": posix(tmp_path / "system-units"),
            "LIGHT_BELT_BLUEZ_CONFIG": posix(tmp_path / "bluez.conf"),
            "TIMER": "1" if timer else "0",
+           "PLC_ACTIVE": "1" if plc_active else "0",
            "LEGACY": "1" if legacy else "0"}
     if install_missing_package:
         env["MISSING"] = "pulseaudio-utils"
@@ -196,7 +207,9 @@ def test_policy_failure_prevents_package_and_environment_changes(tmp_path):
 
 
 def test_failed_migration_restores_only_the_previous_boot_service(tmp_path):
-    result, events, active = run_bootstrap(tmp_path, fail="verify-install.sh", legacy=True, previous=True, timer=True)
+    result, events, active = run_bootstrap(
+        tmp_path, fail="verify-install.sh", legacy=True, previous=True, timer=True, plc_active=True,
+    )
     assert result.returncode != 0
     assert active == "0"
     assert (tmp_path / "enabled-user").read_text().strip() == "0"
@@ -212,6 +225,8 @@ def test_failed_migration_restores_only_the_previous_boot_service(tmp_path):
     assert (tmp_path / "active-timer").read_text().strip() == "1"
     assert not (tmp_path / ".config/autostart/light-belt-host-session.desktop").exists()
     assert not (tmp_path / ".config/systemd/user/light-belt-audio-default-sink.service").exists()
+    assert (tmp_path / ".config/systemd/user/light-belt-plc-status.service").read_text() == "previous PLC unit\n"
+    assert events.index("switch -- 1108") < events.index("PLC restarted with previous PLC unit")
 
 
 @pytest.mark.parametrize(("flag", "audio_policy", "expected", "message"), [
@@ -424,7 +439,11 @@ def test_service_installation_is_repeatable_and_keeps_manual_updates(tmp_path, l
 if [[ "$1" == --user ]]; then shift; fi
 case "$1" in
   is-active) exit 1;;
-  cat) [[ "$LEGACY" == 1 ]] || exit 1
+      cat) if [[ "$2" == plc-status-api.service ]]; then
+              [[ "$LEGACY" == 1 ]] && echo 'ExecStart=/opt/old/plc-status-api/server.py' || echo 'ExecStart=/opt/foreign/server.py'
+              exit 0
+          fi
+          [[ "$LEGACY" == 1 ]] || exit 1
       case "$2" in
         bluetooth-auto-agent.service) echo "ExecStart=/usr/bin/python3 $LIGHT_BELT_REPO/scripts/deploy/rk3588/bluetooth-auto-agent.py";;
         bluetooth-public-mode.service) echo "ExecStart=/bin/bash $LIGHT_BELT_REPO/scripts/deploy/rk3588/bluetooth-public-mode.sh";;
@@ -433,7 +452,8 @@ case "$1" in
         light-belt-host.service) echo 'Description=legacy Host';;
         *) exit 1;;
       esac;;
-  *) exit 0;;
+      restart) if [[ "${*: -1}" == light-belt-plc-status.service && "$PLC_RESTART_FAIL" == 1 ]]; then exit 1; fi; exit 0;;
+      *) exit 0;;
 esac''',
         "pactl": '''if [[ "$1" == info ]]; then echo 'Server Name: pulseaudio'; elif [[ "$1" == list ]]; then printf '%s\\n' '1 module-bluetooth-policy a2dp_source=false' '2 module-bluetooth-discover'; fi''',
     }
@@ -443,11 +463,11 @@ esac''',
         path.chmod(0o755)
     env = {**os.environ, "CASE": posix(tmp_path), "LIGHT_BELT_HOME": posix(tmp_path),
            "LIGHT_BELT_REPO": posix(root), "XDG_SESSION_TYPE": "", "WAYLAND_DISPLAY": "",
-           "LEGACY": "1" if legacy else "0"}
+           "LEGACY": "1" if legacy else "0", "PLC_RESTART_FAIL": "1" if not legacy else "0"}
     command = f'export PATH="{posix(tools)}:$PATH"; bash "{posix(deploy / "install-services.sh")}"'
     def install():
         return subprocess.run([BASH, "-c", command], env=env, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=20)
+                              text=True, encoding="utf-8", errors="replace", timeout=60)
     first = install()
     assert first.returncode == 0, first.stdout + first.stderr
     user_units = tmp_path / ".config/systemd/user"
@@ -474,3 +494,11 @@ esac''',
     if legacy:
         assert "disable --now light-belt-host.service" in events
         assert (system_units / "light-belt-host.service").read_text() == "original system Host\n"
+    assert (user_units / "light-belt-plc-status.service").is_file()
+    assert "--user enable light-belt-host.service" in events
+    assert "--user enable light-belt-plc-status.service" in events
+    assert "--user restart light-belt-plc-status.service" in events
+    if legacy:
+        assert "--user disable --now plc-status-api.service" in events
+    else:
+        assert "--user disable --now plc-status-api.service" not in events

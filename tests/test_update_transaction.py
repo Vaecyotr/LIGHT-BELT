@@ -208,13 +208,20 @@ systemctl)
  case "$1" in
  show-environment) [[ "$MODE" != user-manager-absent ]];;
  daemon-reload) [[ !( "$(head)" == b* && "$MODE" == reload-fail ) ]];;
- is-active) [[ "$2" != *.timer && "$(cat "$CASE/active")" == 1 ]];;
- is-enabled) exit 1;;
+ is-active) if [[ "${*: -1}" == light-belt-plc-status.service ]]; then
+                [[ "$PLC_ACTIVE" == 1 ]]
+            else
+                [[ "$2" != *.timer && "$(cat "$CASE/active")" == 1 ]]
+            fi;;
+ is-enabled) [[ "${*: -1}" == light-belt-plc-status.service ]];;
  stop) [[ "$MODE" != stop-fail ]] || exit 1; echo 0 > "$CASE/active";;
  start|restart)
    if [[ "$2" == light-belt-host.service ]]; then
      if [[ "$(head)" == b* && "$MODE" == start-fail ]]; then exit 1; fi
      echo 1 > "$CASE/active"
+   elif [[ "$2" == light-belt-plc-status.service ]]; then
+     IFS= read -r template < "$LIGHT_BELT_USER_UNIT_DIR/$2"
+     printf 'PLC %s %s\n' "$(head)" "$template" >> "$CASE/events"
    fi;;
  esac;;
 curl)
@@ -237,7 +244,7 @@ esac
 '''
 
 
-def run_case(tmp_path: Path, mode: str, entry="scripts/maintenance/update.sh", entry_args=()):
+def run_case(tmp_path: Path, mode: str, entry="scripts/maintenance/update.sh", entry_args=(), *, plc_active=False):
     if BASH is None:
         raise RuntimeError(
             "Update transaction tests require Git Bash on Windows or bash on POSIX; "
@@ -263,6 +270,7 @@ def run_case(tmp_path: Path, mode: str, entry="scripts/maintenance/update.sh", e
     (repo / "uv.lock").write_text("fixture lock\n")
     (repo / "systemd/disabled.timer").write_text("new timer\n")
     (repo / "systemd/user/session.service").write_text("new session unit\n")
+    (repo / "systemd/user/light-belt-plc-status.service").write_text("new PLC unit\n")
     (repo / "systemd/light-belt-host-session.desktop").write_text("new login hook\n")
     desktop = tmp_path / ".config/autostart/light-belt-host-session.desktop"
     desktop.parent.mkdir(parents=True)
@@ -280,13 +288,17 @@ def run_case(tmp_path: Path, mode: str, entry="scripts/maintenance/update.sh", e
     (tmp_path / "active").write_text("0\n" if mode == "python-download-fail" else "1\n")
     (tmp_path / "units").mkdir()
     (tmp_path / "units/disabled.timer").write_text("previous timer\n")
+    if plc_active:
+        (tmp_path / "user-units").mkdir()
+        (tmp_path / "user-units/light-belt-plc-status.service").write_text("previous PLC unit\n")
     (tmp_path / "recovery").mkdir()
     tools = tmp_path / "bin"
     tools.mkdir()
     for name in ("git", "uv", "sudo", "systemctl", "curl", "flock", "id", "pactl"):
         (tools / name).write_text(FAKES, encoding="utf-8", newline="\n")
     env = os.environ.copy()
-    env.update(CASE=posix(tmp_path), MODE=mode, TMPDIR=posix(tmp_path / "recovery"), LIGHT_BELT_REPO=posix(repo),
+    env.update(CASE=posix(tmp_path), MODE=mode, PLC_ACTIVE="1" if plc_active else "0",
+               TMPDIR=posix(tmp_path / "recovery"), LIGHT_BELT_REPO=posix(repo),
                LIGHT_BELT_HOME=posix(tmp_path), LIGHT_BELT_UV=posix(tools / "uv"),
                LIGHT_BELT_SYSTEM_UNIT_DIR=posix(tmp_path / "units"),
                LIGHT_BELT_USER_UNIT_DIR=posix(tmp_path / "user-units"),
@@ -323,6 +335,9 @@ def test_lock_only_update_syncs_stopped_host_and_preserves_disabled_units(tmp_pa
     assert "systemctl enable " not in events and "restart disabled.timer" not in events
     assert (tmp_path / "units/disabled.timer").read_text() == "new timer\n"
     assert (tmp_path / "user-units/session.service").read_text() == "new session unit\n"
+    assert (tmp_path / "user-units/light-belt-plc-status.service").read_text() == "new PLC unit\n"
+    assert "systemctl --user restart light-belt-plc-status.service" in events
+    assert f"PLC {NEW} new PLC unit\n" in events
     assert (tmp_path / ".config/autostart/light-belt-host-session.desktop").read_text() == "new login hook\n"
     assert "a2dp_source=false" in (tmp_path / ".config/pulse/default.pa").read_text()
     assert "pulseaudio_policy.py" in events or "pulseaudio.service" in events
@@ -363,7 +378,8 @@ def test_interrupt_after_fast_forward_restores_running_release(tmp_path):
 
 @pytest.mark.parametrize("mode", ["sync-fail", "start-fail", "health-fail", "stale-new-lock", "unit-copy-fail", "reload-fail", "policy-fail"])
 def test_failure_restores_code_and_resynchronizes_old_lock_before_start(tmp_path, mode):
-    result, events, log = run_case(tmp_path, mode)
+    plc_active = mode == "health-fail"
+    result, events, log = run_case(tmp_path, mode, plc_active=plc_active)
     assert result.returncode == 1, (result.stderr, log, events)
     assert (tmp_path / "head").read_text().strip() == OLD
     rollback = events.index("git reset --hard ")
@@ -372,6 +388,13 @@ def test_failure_restores_code_and_resynchronizes_old_lock_before_start(tmp_path
     assert (tmp_path / "active").read_text().strip() == "1"
     assert (tmp_path / "units/disabled.timer").read_text() == "previous timer\n"
     assert not (tmp_path / "user-units/session.service").exists()
+    plc_unit = tmp_path / "user-units/light-belt-plc-status.service"
+    if plc_active:
+        assert plc_unit.read_text() == "previous PLC unit\n"
+        assert f"PLC {NEW} " not in events
+        assert rollback < events.index(f"PLC {OLD} previous PLC unit\n")
+    else:
+        assert not plc_unit.exists()
     assert (tmp_path / ".config/autostart/light-belt-host-session.desktop").read_text() == "previous login hook\n"
     assert (tmp_path / ".config/pulse/default.pa").read_text() == "load-module module-bluetooth-policy auto_switch=2\n"
 

@@ -29,6 +29,8 @@ disable_owned_unit system bluetooth-public-mode.service "$LB_REPO/scripts/deploy
 disable_owned_unit --user light-belt-bluetooth-priority.service "$LB_REPO/scripts/deploy/rk3588/bluetooth_audio_priority.py"
 disable_owned_unit --user bluetooth-audio-loopback.service "$LB_HOME/.local/bin/bluetooth-audio-loopback.sh"
 disable_owned_unit --user light-belt-audio-default-sink.service "scripts/deploy/rk3588/set-default-audio-sink.sh"
+# Standalone PLC API installed by hand before it moved into the repository.
+disable_owned_unit --user plc-status-api.service "plc-status-api/server.py"
 for name in lb-update.service lb-update.timer; do
     unit="$LB_REPO/systemd/$name"
     destination="${LIGHT_BELT_SYSTEM_UNIT_DIR:-/etc/systemd/system}/$name"
@@ -57,10 +59,13 @@ start_native_pulseaudio
 USER_UNIT_DIR="$LB_HOME/.config/systemd/user"
 mkdir -p "$USER_UNIT_DIR" "$LB_HOME/.config/autostart"
 install_owned_file "$LB_REPO/systemd/user/light-belt-host.service" "$USER_UNIT_DIR/light-belt-host.service"
+install_owned_file "$LB_REPO/systemd/user/light-belt-plc-status.service" "$USER_UNIT_DIR/light-belt-plc-status.service"
 install_owned_file "$LB_REPO/systemd/light-belt-host-session.desktop" \
     "$LB_HOME/.config/autostart/light-belt-host-session.desktop"
 user_systemctl daemon-reload
 user_systemctl enable light-belt-host.service
+user_systemctl enable light-belt-plc-status.service || warn "无法启用可选 PLC 状态服务"
+user_systemctl restart light-belt-plc-status.service || warn "可选 PLC 状态服务未能启动；Host 继续部署"
 
 if [[ "${XDG_SESSION_TYPE:-}" == wayland && -n "${WAYLAND_DISPLAY:-}" ]]; then
     bash "$SCRIPT_DIR/start-host-session.sh"

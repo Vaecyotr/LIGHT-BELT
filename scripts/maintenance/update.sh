@@ -90,6 +90,19 @@ apply_audio_policy() {
 start_runtime_services() {
     user_systemctl start "$SERVICE"
 }
+restart_plc_api() {
+    [[ -f "$USER_UNITS/light-belt-plc-status.service" ]] || return 0
+    user_systemctl is-enabled --quiet light-belt-plc-status.service || return 0
+    user_systemctl restart light-belt-plc-status.service || {
+        log "WARNING: optional PLC status service failed to restart; Host remains available"
+        return 0
+    }
+}
+PLC_WAS_ACTIVE=0
+restore_plc_api() {
+    (( PLC_WAS_ACTIVE )) || return 0
+    restart_plc_api
+}
 rollback() {
     log "Rolling back to $OLD_COMMIT"
     if ! user_systemctl stop "$SERVICE"; then
@@ -100,6 +113,7 @@ rollback() {
         log "ROLLBACK FAILED: code/units/locked environment restoration failed; Host stopped"
         return 2
     fi
+    restore_plc_api
     if ! start_runtime_services || ! health_ok "$OLD_COMMIT"; then
         user_systemctl stop "$SERVICE" || log "ROLLBACK FAILED: final stop also failed"
         log "ROLLBACK FAILED: recovered Host did not become healthy"; return 2
@@ -147,6 +161,7 @@ main() {
     # Freeze the same validator used by bootstrap across the Git transition.
     HEALTH_CHECK_PY="$(cat "$REPO/host_services/runtime_health.py")" || fail "Cannot read software health contract"
     health_ok "$OLD_COMMIT" || fail "Current Host lacks compatible software health; migrate with the new bootstrap"
+    if user_systemctl is-active --quiet light-belt-plc-status.service; then PLC_WAS_ACTIVE=1; fi
     local remote ref current_branch
     if [[ -n "$UPDATE_REF" ]]; then
         remote="${UPDATE_REF%%/*}"
@@ -192,6 +207,7 @@ main() {
        sync_units >> "$LOG" 2>&1 && start_runtime_services >> "$LOG" 2>&1 && \
        health_ok "$NEW_COMMIT"; then
         rollback_pending=0
+        restart_plc_api
         log "Update succeeded: $NEW_COMMIT"; return 0
     fi
     trap '' INT TERM HUP

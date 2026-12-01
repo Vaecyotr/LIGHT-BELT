@@ -16,6 +16,7 @@ snapshot_deployment() {
     local -a files=(
         "$system_units/lb-update.service" "$system_units/lb-update.timer"
         "$user_units/light-belt-host.service" "$user_units/light-belt-audio-default-sink.service"
+        "$user_units/light-belt-plc-status.service"
         "$LB_HOME/.config/autostart/light-belt-host-session.desktop"
         "${LIGHT_BELT_BLUEZ_CONFIG:-/etc/bluetooth/main.conf}" "$pa_config"
         "$LB_REPO/config/runtime/wled-ddp-mdns.yaml"
@@ -44,6 +45,8 @@ user pulseaudio.service
 user bluetooth-audio-loopback.service
 user light-belt-bluetooth-priority.service
 user light-belt-audio-default-sink.service
+user light-belt-plc-status.service
+user plc-status-api.service
 UNITS
 }
 
@@ -55,6 +58,12 @@ restore_service_activation() {
     if (( active )); then
         case "$unit" in
             bluetooth.service|pulseaudio.service) deployment_ctl "$scope" restart "$unit" || return 1 ;;
+            light-belt-plc-status.service)
+                deployment_ctl "$scope" restart "$unit" || warn "Cannot restart optional PLC status service during rollback"
+                ;;
+            plc-status-api.service)
+                deployment_ctl "$scope" start "$unit" || warn "Cannot restore optional legacy PLC API during rollback"
+                ;;
             *) deployment_ctl "$scope" start "$unit" || return 1 ;;
         esac
     fi

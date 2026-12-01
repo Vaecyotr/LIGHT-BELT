@@ -9,6 +9,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from .async_work import run_in_thread as _run_in_thread
 from .runtime_health import capture_identity
 
 import uvicorn
@@ -27,9 +28,13 @@ async def _lifespan(application: FastAPI):
     try:
         await _disable_dpms()
         await _start_runtime()
+        _start_uplink(application)
         yield
     finally:
-        await _stop_runtime()
+        try:
+            await _stop_uplink(application)
+        finally:
+            await _stop_runtime()
 
 
 app = FastAPI(title="LIGHT-BELT Host Service", version="1.0", lifespan=_lifespan)
@@ -40,6 +45,22 @@ app.state.device_probe_task = None
 app.state.lighting_update_task = None
 app.state.lighting_audio_task = None
 app.state.media_health_task = None
+app.state.uplink = None
+
+
+def _start_uplink(application):
+    from . import uplink
+    application.state.uplink = uplink.start()
+
+
+async def _stop_uplink(application):
+    running, application.state.uplink = application.state.uplink, None
+    if running is None:
+        return
+    task, store = running
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    store.close()
 
 
 @app.exception_handler(HTTPException)
@@ -133,15 +154,6 @@ app.include_router(audio.router)
 app.include_router(scenes.router)
 app.include_router(brightness.router)
 app.include_router(ws.router)
-
-
-async def _run_in_thread(function):
-    task = asyncio.create_task(asyncio.to_thread(function))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.gather(task, return_exceptions=True)
-        raise
 
 
 async def _poll_devices():

@@ -3,13 +3,120 @@
 import asyncio
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 
+import pytest
+
 from host_services import engine_adapter
 from host_services import main as host
+
+
+@pytest.fixture
+def uplink_host(monkeypatch):
+    events = []
+
+    async def disable_dpms():
+        pass
+
+    async def start_runtime():
+        events.append("runtime-started")
+
+    async def stop_runtime():
+        events.append("runtime-stopped")
+
+    monkeypatch.setattr(host, "_disable_dpms", disable_dpms)
+    monkeypatch.setattr(host, "_start_runtime", start_runtime)
+    monkeypatch.setattr(host, "_stop_runtime", stop_runtime)
+    return events
+
+
+@pytest.mark.parametrize("configured", (False, True))
+def test_optional_uplink_cannot_block_host_lifespan(uplink_host, monkeypatch, caplog, configured):
+    from host_services import uplink
+
+    settings = {
+        "LIGHT_BELT_UPLINK_SERVER": "http://127.0.0.1:9",
+        "LIGHT_BELT_CABIN_ID": "test-cabin",
+        "LIGHT_BELT_DEVICE_TOKEN": "test-token",
+    }
+    for name, value in settings.items():
+        if configured:
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.delenv(name, raising=False)
+
+    def fail_to_open(_):
+        uplink_host.append("queue-open-attempted")
+        raise sqlite3.OperationalError("queue unavailable")
+
+    monkeypatch.setattr(uplink, "EventStore", fail_to_open)
+
+    async def run():
+        async with host._lifespan(host.app):
+            uplink_host.append("host-serving")
+
+    asyncio.run(run())
+    expected = ["runtime-started", "host-serving", "runtime-stopped"]
+    if configured:
+        expected.insert(1, "queue-open-attempted")
+        assert "queue unavailable" in caplog.text
+    assert uplink_host == expected
+
+
+def test_host_drains_inflight_uplink_step_before_closing_its_store(
+    uplink_host, monkeypatch, tmp_path,
+):
+    from host_services import uplink
+
+    started, release, exit_lifespan = threading.Event(), threading.Event(), asyncio.Event()
+    for name, value in {
+        "LIGHT_BELT_UPLINK_SERVER": "http://127.0.0.1:9",
+        "LIGHT_BELT_CABIN_ID": "test-cabin",
+        "LIGHT_BELT_DEVICE_TOKEN": "test-token",
+        "LIGHT_BELT_UPLINK_DIR": str(tmp_path),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    def sample(link):
+        started.set()
+        assert release.wait(3)
+        link.store.add({"id": "inflight-event"})
+        uplink_host.append("sample-finished")
+
+    close_store = uplink.EventStore.close
+
+    def close(store):
+        close_store(store)
+        uplink_host.append("queue-closed")
+
+    monkeypatch.setattr(uplink.Uplink, "sample_once", sample)
+    monkeypatch.setattr(uplink.Uplink, "send_once", lambda _: None)
+    monkeypatch.setattr(uplink.EventStore, "close", close)
+
+    async def serve():
+        async with host._lifespan(host.app):
+            await exit_lifespan.wait()
+
+    async def run():
+        server = asyncio.create_task(serve())
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            exit_lifespan.set()
+            await asyncio.sleep(0.05)
+            assert uplink_host == ["runtime-started"]
+        finally:
+            release.set()
+            exit_lifespan.set()
+            await asyncio.wait_for(server, 3)
+
+    asyncio.run(run())
+    assert uplink_host == ["runtime-started", "sample-finished", "queue-closed", "runtime-stopped"]
+    with sqlite3.connect(tmp_path / "events.sqlite3") as database:
+        assert database.execute("SELECT id FROM events").fetchall() == [("inflight-event",)]
 
 
 def test_state_read_only_copies_existing_device_snapshot(monkeypatch):
