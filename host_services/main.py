@@ -115,7 +115,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
     )
 
 # ── 注册路由，相当于 @ComponentScan ──
-from .routers import status, state, shows, capabilities
+from .routers import auth, status, state, shows, capabilities
 from .routers import playback, lights, effects, audio, scenes, brightness
 from . import ws
 from .routers import control
@@ -123,6 +123,7 @@ from .routers import control
 app.include_router(control.router)
 
 app.include_router(status.router)
+app.include_router(auth.router)
 app.include_router(state.router)
 app.include_router(shows.router)
 app.include_router(capabilities.router)

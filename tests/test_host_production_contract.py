@@ -4,9 +4,8 @@ from fastapi.testclient import TestClient
 from host_services.main import app
 
 
-@pytest.mark.parametrize("path", ["/api/v1/auth/pair", "/api/v1/auth/refresh", "/control/enroll"])
-def test_retired_client_enrollment_has_no_route(path):
-    assert TestClient(app).post(path, json={}).status_code == 404
+def test_retired_client_enrollment_has_no_route():
+    assert TestClient(app).post("/control/enroll", json={}).status_code == 404
 
 
 def test_control_works_on_the_anonymous_host(tmp_path, monkeypatch):

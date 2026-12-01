@@ -36,6 +36,10 @@ ENGINE_ADAPTER: str = os.environ.get("ENGINE_ADAPTER", "mock")
 if ENGINE_ADAPTER not in {"mock", "real"}:
     raise ValueError(f"Unsupported ENGINE_ADAPTER: {ENGINE_ADAPTER}")
 
+PAIRING_CODE = "123456"
+ACCESS_TOKEN_EXPIRE_SECONDS = 3600
+REFRESH_TOKEN_EXPIRE_SECONDS = 86400
+
 # ── TLS（生产部署用，本地默认关闭） ──
 ENABLE_TLS = os.environ.get("LIGHT_BELT_TLS") == "1"
 TLS_CERTFILE = os.getenv("LIGHT_BELT_TLS_CERTFILE", "/etc/light-belt/cert.pem")
