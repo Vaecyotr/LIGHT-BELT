@@ -58,9 +58,7 @@ Host 从 `assets/<show_id>/` 自动发现节目，视频、音频或 YAML 均可
 
 检查部署时，除了状态接口，还要打开 `/`，核对 HTML 引用的 JS、CSS 和 `/THIRD_PARTY_NOTICES.txt`。API 正常不代表网页发布包完整。网页源码修改后的构建由 `kiosk/package.json` 和 npm 锁文件管理；Python 安装不会自动构建网页。
 
-Kiosk 使用现有 Bearer 配对与令牌轮换。打开页面后输入设备配对码，令牌仅保存在
-页面内存中。页面重新加载或刷新令牌失效后重新配对。并发过期请求共享一次刷新，
-拒绝和播放器错误在页面显示。`/status` 与网页静态资源继续公开访问。
+Kiosk 直接调用 REST 查询和控制接口，页面错误会显示 Host 的响应。能访问 Host 端口的客户端即可执行 REST 控制，请将端口限制在可信控制网络。WebSocket 票据仍需 Bearer 令牌，已有配对与刷新接口继续可用。
 
 ## TLS 配置
 

@@ -33,11 +33,9 @@ APP 首次接入建议步骤：
 2. 配置 `ws_url = wss://192.168.31.236:8443/ws`。
 3. 使用预生成证书指纹进行 APP 开发和 Mock；实际联调时校验 RK3588 Host Service 使用的证书指纹和 SAN。
 4. 调用 `GET /status` 确认 Host Service 在线。
-5. 调用 `POST /auth/pair` 完成配对，保存 `access_token` 与 `refresh_token`。
-6. 后续 REST 请求携带 `Authorization: Bearer <access_token>`。
-7. 调用 `GET /capabilities` 获取 APP 可见目标、灯效与消息能力。
-8. 调用 `POST /session/ws-ticket` 获取 `ws_ticket`。
-9. 使用 `wss://192.168.31.236:8443/ws?ticket=<ws_ticket>` 建立 WebSocket。
+5. 调用 `GET /capabilities` 获取 APP 可见目标、灯效与消息能力。
+6. 如需订阅 WebSocket，先配对获取令牌，再以 Bearer 令牌申请一次性连接票据。
+7. 使用 `wss://192.168.31.236:8443/ws?ticket=<ws_ticket>` 建立 WebSocket。
 
 ## 2. 认证流程
 
@@ -53,26 +51,17 @@ APP 调用 `POST /api/v1/auth/pair`，提交：
 
 服务端返回：
 
-- `access_token`: REST 访问令牌。
+- `access_token`: WebSocket 票据申请使用的访问令牌。
 - `refresh_token`: 刷新令牌。
 - `token_type`: 固定为 `Bearer`。
 - `expires_in`: access token 有效秒数。
 - `scope`: 当前 token 权限列表。
 
-### REST 鉴权
+### REST 控制与 WebSocket 票据
 
-文档中的 `123456` 为开发配对示例。真实模式要求独立配置配对码与JWT密钥。
-HTTPS地址和证书指纹描述目标接入合同，设备部署须另行配置TLS或可信加密通道。
+REST 查询和控制可直接调用。能访问 Host 端口的客户端即可执行这些操作，部署网络需限定访问范围。WebSocket 票据签发继续要求包含 state:read 的 Bearer 访问令牌，配对与令牌刷新接口继续可用。
 
-`/status`、`/auth/pair` 与 `/auth/refresh` 公开访问。其余 REST 请求使用 Bearer，`/session/ws-ticket` 同样需要鉴权。
-
-```http
-Authorization: Bearer <access_token>
-```
-
-GET 查询及 WS ticket 签发要求 `state:read`。播放控制要求 `playback:write`，
-灯光与亮度控制要求 `lights:write`，灯效、音频和场景写入分别要求
-`effects:write`、`audio:write` 和 `scenes:write`。刷新保留原授权范围。
+文档中的 123456 为开发配对示例。真实模式要求独立配置配对码与 JWT 密钥。部署可配置 TLS 或可信加密通道。
 
 `/status` 保留原必填字段，并提供可选的 `commit`、`source_clean`、`ready` 和
 `adapter`。构建身份在应用导入时捕获，运行中切换磁盘版本不会改变该实例的身份。
@@ -113,7 +102,7 @@ wss://192.168.31.236:8443/ws?ticket=<ws_ticket>
 | Header | 必填 | 类型 | 说明 |
 |---|---:|---|---|
 | `Content-Type` | POST 请求必填 | string | 固定使用 `application/json`。 |
-| `Authorization` | 鉴权接口必填 | string | `Bearer <access_token>`。 |
+| `Authorization` | 申请 WebSocket 票据时必填 | string | `Bearer <access_token>`。 |
 | `X-Request-Id` | 否 | string | APP 生成的请求 ID。服务端会在响应中返回同一个 `request_id`，便于日志关联。 |
 
 ## 4. 通用 REST 响应格式
@@ -262,7 +251,7 @@ Response 字段解释：
 
 | 字段 | 必填 | 类型 | 说明 |
 |---|---:|---|---|
-| `access_token` | 是 | string | REST 访问令牌。 |
+| `access_token` | 是 | string | WebSocket 票据申请使用的访问令牌。 |
 | `refresh_token` | 是 | string | 刷新令牌。 |
 | `token_type` | 是 | string | 固定为 `Bearer`。 |
 | `expires_in` | 是 | number | access token 有效秒数。 |
@@ -324,7 +313,7 @@ Response 字段解释：
 
 | 字段 | 必填 | 类型 | 说明 |
 |---|---:|---|---|
-| `access_token` | 是 | string | 新的 REST 访问令牌。 |
+| `access_token` | 是 | string | 新的 WebSocket 票据申请使用的访问令牌。 |
 | `refresh_token` | 是 | string | 新的刷新令牌。 |
 | `token_type` | 是 | string | 固定为 `Bearer`。 |
 | `expires_in` | 是 | number | access token 有效秒数。 |
@@ -409,7 +398,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/state` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Request JSON 示例：无请求体。
 
@@ -490,7 +479,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/shows` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Request JSON 示例：无请求体。
 
@@ -543,7 +532,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/capabilities` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Request JSON 示例：无请求体。
 
@@ -656,7 +645,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/play` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -717,7 +706,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/pause` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -771,7 +760,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/resume` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -826,7 +815,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/stop` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -879,7 +868,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/seek` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -937,7 +926,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/state` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Response JSON 示例：
 
@@ -990,7 +979,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/playback/reset` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Response JSON 示例：
 
@@ -1032,7 +1021,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/lights/set` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1098,7 +1087,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/effects/set` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例一：为单条灯带设置追逐灯效。
 
@@ -1194,7 +1183,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/audio` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Request JSON 示例：无请求体。
 
@@ -1240,7 +1229,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/audio/set` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1299,7 +1288,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/scenes` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Request JSON 示例：无请求体。
 
@@ -1352,7 +1341,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/scenes/save` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1427,7 +1416,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/scenes/apply` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1484,7 +1473,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/scenes/delete` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1535,7 +1524,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/brightness` |
 | Method | `GET` |
-| Header | `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `X-Request-Id` 可选 |
 
 Response JSON 示例：
 
@@ -1569,7 +1558,7 @@ Response 字段解释：
 |---|---|
 | URL | `https://192.168.31.236:8443/api/v1/brightness/set` |
 | Method | `POST` |
-| Header | `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `X-Request-Id` 可选 |
+| Header | `Content-Type: application/json`, `X-Request-Id` 可选 |
 
 Request JSON 示例：
 
@@ -1868,7 +1857,7 @@ data 字段解释：
 | `client_name` | string | `/auth/pair` request | 设备展示名称。 |
 | `client_type` | string | `/auth/pair` request | 客户端类型。 |
 | `app_version` | string | `/auth/pair` request | APP 版本号。 |
-| `access_token` | string | auth response | REST 访问令牌。 |
+| `access_token` | string | auth response | WebSocket 票据申请使用的访问令牌。 |
 | `refresh_token` | string | auth response, `/auth/refresh` request | 刷新令牌。 |
 | `token_type` | string | auth response | 固定为 `Bearer`。 |
 | `expires_in` | number | auth/session response | 有效秒数。 |

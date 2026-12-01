@@ -45,8 +45,7 @@ tags:
     description: 音量与静音控制
   - name: Scenes
     description: 场景管理
-security:
-  - bearerAuth: []
+security: []
 paths:
   /status:
     get:
@@ -163,6 +162,8 @@ paths:
     post:
       tags: [Session]
       summary: 申请 WebSocket 连接票据
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: "#/components/parameters/XRequestId"
       requestBody:
@@ -698,8 +699,7 @@ paths:
       summary: 获取当前音量和静音状态
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       responses:
         "200":
           description: 音频状态
@@ -724,8 +724,7 @@ paths:
       summary: 设置音量或静音状态
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       requestBody:
         required: true
         content:
@@ -763,8 +762,7 @@ paths:
       summary: 获取已保存场景列表
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       responses:
         "200":
           description: 场景列表
@@ -791,8 +789,7 @@ paths:
       summary: 保存或更新场景
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       requestBody:
         required: true
         content:
@@ -837,8 +834,7 @@ paths:
       summary: 应用已保存场景（自动停止当前节目）
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       requestBody:
         required: true
         content:
@@ -875,8 +871,7 @@ paths:
       summary: 删除已保存场景
       parameters:
         - $ref: "#/components/parameters/XRequestId"
-      security:
-        - bearerAuth: []
+      security: []
       requestBody:
         required: true
         content:

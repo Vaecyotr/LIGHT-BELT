@@ -288,7 +288,9 @@ def _host_ready() -> bool:
         return False
 
 
-def pair() -> str:
+def pair() -> str | None:
+    if os.environ.get("LIGHT_BELT_PROBE_ANONYMOUS") == "1":
+        return None
     result = request("POST", "/api/v1/auth/pair", body={
         "pairing_code": "1108-probe", "client_id": "maintenance-1108", "client_name": "Jammy probe",
         "client_type": "debug", "app_version": "1.0",
@@ -305,7 +307,7 @@ def stop_host(process: subprocess.Popen) -> None:
         process.wait()
 
 
-def play(token: str, show_id: str, start_ms: int | None = None) -> None:
+def play(token: str | None, show_id: str, start_ms: int | None = None) -> None:
     body = {"show_id": show_id}
     if start_ms is not None:
         body["start_position_ms"] = start_ms

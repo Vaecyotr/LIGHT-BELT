@@ -5,7 +5,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from host_services import auth_manager, config, engine_adapter
+from host_services import auth_manager, config
 from host_services.main import app
 
 
@@ -25,22 +25,16 @@ def token(**changes):
 
 
 @pytest.mark.parametrize('authorization', [None, 'Bearer invalid', 'Basic invalid'])
-@pytest.mark.parametrize('path,body', [
-    ('/brightness/set', {'brightness_scale': 0.17}),
-    ('/session/ws-ticket', {'subscribe': ['heartbeat']}),
-])
-def test_anonymous_or_invalid_token_cannot_write_or_get_ticket(client, authorization, path, body):
-    before = engine_adapter._state['brightness_scale']
+def test_anonymous_or_invalid_token_cannot_get_ticket(client, authorization):
     headers = {'X-Request-Id': 'auth-contract'}
     if authorization:
         headers['Authorization'] = authorization
-    response = client.post('/api/v1' + path, json=body, headers=headers)
+    response = client.post('/api/v1/session/ws-ticket', json={'subscribe': ['heartbeat']}, headers=headers)
     assert response.status_code == 401
     assert response.json() == {
         'ok': False, 'request_id': 'auth-contract',
         'error': {'code': 'UNAUTHORIZED', 'message': 'Missing or invalid token'},
     }
-    assert engine_adapter._state['brightness_scale'] == before
 
 
 @pytest.mark.parametrize('claims,code', [
@@ -53,25 +47,25 @@ def test_anonymous_or_invalid_token_cannot_write_or_get_ticket(client, authoriza
     ({'exp': float('inf')}, 'UNAUTHORIZED'),
 ])
 def test_rejects_expired_wrong_type_or_malformed_claims(client, claims, code):
-    response = client.get('/api/v1/state', headers={'Authorization': 'Bearer ' + token(**claims)})
+    response = client.post('/api/v1/session/ws-ticket', json={'subscribe': ['heartbeat']}, headers={'Authorization': 'Bearer ' + token(**claims)})
     assert response.status_code == 401
     assert response.json()['error']['code'] == code
 
 
 def test_missing_expiration_is_rejected(client):
     value = jwt.encode({'sub': 'client', 'scope': ['state:read'], 'type': 'access'}, auth_manager.JWT_SECRET, algorithm='HS256')
-    response = client.get('/api/v1/state', headers={'Authorization': 'Bearer ' + value})
+    response = client.post('/api/v1/session/ws-ticket', json={'subscribe': ['heartbeat']}, headers={'Authorization': 'Bearer ' + value})
     assert response.status_code == 401
 
 
-def test_read_scope_cannot_write_but_can_read_and_get_ticket(client):
-    headers = {'Authorization': 'Bearer ' + token(scope=['state:read'])}
-    assert client.get('/api/v1/state', headers=headers).status_code == 200
-    denied = client.post('/api/v1/brightness/set', json={'brightness_scale': 0.17}, headers=headers)
-    assert denied.status_code == 403
-    assert denied.json()['error']['code'] == 'FORBIDDEN'
-    ticket = client.post('/api/v1/session/ws-ticket', json={'subscribe': ['heartbeat']}, headers=headers)
-    assert ticket.status_code == 200
+def test_websocket_ticket_still_requires_read_scope(client):
+    for scope, status in [(['state:read'], 200), (['lights:write'], 403)]:
+        response = client.post(
+            '/api/v1/session/ws-ticket',
+            json={'subscribe': ['heartbeat']},
+            headers={'Authorization': 'Bearer ' + token(scope=scope)},
+        )
+        assert response.status_code == status
 
 
 def test_refresh_preserves_granted_scopes_and_rotates_once(client):

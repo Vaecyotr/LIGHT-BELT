@@ -66,3 +66,11 @@ controllers, so those device outcomes remain **NOT HARDWARE VERIFIED**.
 ## Round-two acceptance
 
 Run the same wrapper with the PowerShell -Round2 switch. The probe uses a separate log directory and exercises mismatched analysis and playback tracks, paused and repeated seeks, a 30-minute 8 kHz soundtrack, exact source replacement, failed FFmpeg startup, and PulseAudio restart during playback. The local sink and loopback DDP setup are still virtual. The separate idle probe and the physical acceptance procedure are documented in [the RT5616 field runbook](../../../docs/current/maintenance-1108-round2-physical-audio.md).
+
+Set LIGHT_BELT_PROBE_ANONYMOUS=1 inside Jammy to run either probe through the production HTTP API without pairing or an Authorization header. From PowerShell:
+
+~~~powershell
+$repo = '/mnt/a/BaiduNetdiskDownload/LIGHT-BELT/.agent-worktrees/light-belt-maintenance-1108'
+wsl.exe -d LightBelt-Audio-Jammy-20261129 -u root -- env LIGHT_BELT_PROBE_ANONYMOUS=1 bash `
+    "$repo/tests/integration/maintenance-1108/run-isolated.sh" "$repo" "$repo" --round2
+~~~

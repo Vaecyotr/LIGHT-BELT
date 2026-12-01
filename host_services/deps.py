@@ -1,7 +1,4 @@
-"""
-依赖注入：统一鉴权拦截，相当于 Spring 的 HandlerInterceptor。
-在需要鉴权的 router 上加 dependencies=[Depends(require_auth)] 即可。
-"""
+"""Bearer dependency for issuing WebSocket connection tickets."""
 
 from fastapi import Request, HTTPException
 from . import auth_manager
@@ -17,15 +14,7 @@ def require_auth(request: Request):
             "message": "Access token has expired" if expired else "Missing or invalid token",
         })
 
-    scope = "state:read"
-    if request.method != "GET" and request.url.path != "/api/v1/session/ws-ticket":
-        resource = request.url.path.split("/")[3]
-        scope = {
-            "playback": "playback:write", "lights": "lights:write",
-            "brightness": "lights:write", "effects": "effects:write",
-            "audio": "audio:write", "scenes": "scenes:write",
-        }[resource]
-    if scope not in claims["scope"]:
+    if "state:read" not in claims["scope"]:
         raise HTTPException(403, detail={"code": "FORBIDDEN", "message": "Insufficient token scope"})
     request.state.auth = claims
     return claims

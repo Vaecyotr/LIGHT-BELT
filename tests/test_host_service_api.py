@@ -1220,3 +1220,40 @@ def test_scene_apply_reports_audio_failure(client, auth_headers, monkeypatch):
     response = client.post('/api/v1/scenes/apply', json={'scene_id': 'demo'}, headers=auth_headers)
     assert response.status_code == 503
     assert response.json()['error']['code'] == 'MPV_UNAVAILABLE'
+
+
+def test_anonymous_rest_queries_and_controls(client, monkeypatch):
+    mpv = MagicMock()
+    monkeypatch.setattr(engine_adapter, '_mpv', mpv)
+    monkeypatch.setattr(engine_adapter, '_ensure_mpv', lambda: mpv)
+    for path in ('/shows', '/capabilities', '/state', '/playback/state', '/audio', '/brightness', '/scenes'):
+        response = client.get('/api/v1' + path)
+        assert response.status_code == 200, response.text
+
+    commands = [
+        ('/playback/play', {'show_id': 'test-show'}),
+        ('/playback/pause', None),
+        ('/playback/seek', {'position_ms': 1000}),
+        ('/playback/resume', None),
+        ('/playback/stop', None),
+        ('/lights/set', {'target_id': 'all', 'brightness': 0.4}),
+        ('/effects/set', {'target_id': 'all', 'effect_type': 'static'}),
+        ('/brightness/set', {'brightness_scale': 0.17}),
+        ('/audio/set', {'volume': 0.2, 'muted': True}),
+        ('/scenes/save', {'name': 'Anonymous', 'audio': {'volume': 0.2}}),
+    ]
+    for path, body in commands:
+        response = client.post('/api/v1' + path, json=body)
+        assert response.status_code == 200, response.text
+    scene_id = response.json()['data']['scene_id']
+    for action in ('apply', 'delete'):
+        response = client.post('/api/v1/scenes/' + action, json={'scene_id': scene_id})
+        assert response.status_code == 200, response.text
+    assert client.get('/api/v1/audio').json()['data']['volume'] == 0.2
+    mpv.play_file.assert_called_once_with('/dev/null')
+
+
+def test_anonymous_bad_control_payload_still_has_validation_error(client):
+    response = client.post('/api/v1/audio/set', json={'volume': 10})
+    assert response.status_code == 400
+    assert response.json()['error']['code'] == 'INVALID_ARGUMENT'

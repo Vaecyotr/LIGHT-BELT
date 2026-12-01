@@ -1,11 +1,9 @@
-from fastapi import APIRouter, Request, Depends
+from fastapi import APIRouter, Request
 from ..schemas import PlayRequest, SeekRequest
-from ..deps import require_auth
 from ..response import ok, error
 from .. import engine_adapter
 
-router = APIRouter(prefix="/api/v1/playback", tags=["Playback"],
-                   dependencies=[Depends(require_auth)])
+router = APIRouter(prefix="/api/v1/playback", tags=["Playback"])
 
 
 @router.post("/play")
