@@ -32,7 +32,7 @@ def test_pulseaudio_policy_edit_is_narrow_and_idempotent(tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.configure(path) is True
-    expected = "# preserve\nload-module module-bluetooth-policy auto_switch=2 a2dp_source=false # LIGHT-BELT managed a2dp_source policy\nload-module module-bluetooth-discover\n"
+    expected = "# preserve\n# LIGHT-BELT managed a2dp_source policy\nload-module module-bluetooth-policy auto_switch=2 a2dp_source=false\nload-module module-bluetooth-discover\n"
     assert path.read_text(encoding="utf-8") == expected
     assert module.configure(path) is False
     assert path.with_name("default.pa.light-belt.bak").read_text(encoding="utf-8").endswith("load-module module-bluetooth-discover\n")

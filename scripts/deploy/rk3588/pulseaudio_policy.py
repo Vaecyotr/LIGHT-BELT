@@ -24,14 +24,16 @@ def configure(path: Path) -> bool:
         raise ValueError(f"expected one active module-bluetooth-policy line in {path}, found {len(indexes)}")
     index = indexes[0]
     line = lines[index]
-    if MARKER in line and re.search(r"\ba2dp_source\s*=\s*false(?:\s|$)", line):
-        return False
-    body = line.split("#", 1)[0].rstrip("\r\n")
+    # PulseAudio only treats whole lines as comments; anything after the
+    # module name is parsed as module arguments, so the marker gets its own line.
+    body = line.split("#", 1)[0].rstrip("\r\n").rstrip()
     newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
     args = re.sub(r"\ba2dp_source\s*=\s*\S+", "a2dp_source=false", body)
     if args == body and re.search(r"\ba2dp_source\s*=", body) is None:
         args += " a2dp_source=false"
-    lines[index] = f"{args} {MARKER}{newline}"
+    lines[index] = f"{args}{newline}"
+    if not (index > 0 and lines[index - 1].strip() == MARKER):
+        lines.insert(index, f"{MARKER}{newline or chr(10)}")
     updated = "".join(lines)
     if updated == content:
         return False
