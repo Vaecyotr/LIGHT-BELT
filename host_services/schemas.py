@@ -3,7 +3,7 @@
 字段名、类型、范围严格对齐 host_api_v1.md。
 """
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 # ────────────────── 枚举常量 ──────────────────
 
@@ -12,6 +12,44 @@ VALID_WS_TYPES = {
     "device.status", "error.event", "heartbeat",
     "scene.applied",  # V1.1
 }
+
+class PairRequest(BaseModel):
+    pairing_code: str = Field(min_length=1)
+    client_id: str = Field(min_length=1)
+    client_name: str = Field(min_length=1)
+    client_type: str
+    app_version: str = Field(min_length=1)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1)
+
+
+class TokenPairData(BaseModel):
+    access_token: str
+    refresh_token: str = Field(pattern=r"^rt_[0-9a-f]{16}$")
+    token_type: Literal["Bearer"]
+    expires_in: Literal[3600]
+    scope: list[str]
+
+
+class TokenPairResponse(BaseModel):
+    ok: Literal[True]
+    request_id: str
+    data: TokenPairData
+
+
+class AuthError(BaseModel):
+    code: str
+    message: str
+    details: dict[str, Any] | None = None
+
+
+class AuthErrorResponse(BaseModel):
+    ok: Literal[False]
+    request_id: str
+    error: AuthError
+
 
 class WsTicketRequest(BaseModel):
     subscribe: list[str] = Field(min_length=1)

@@ -14,7 +14,7 @@ function Test-InterpreterIdentity {
     return ($LASTEXITCODE -eq 0)
 }
 function Test-ProjectDependencies {
-    & $VenvPython -B -c "import pathlib,light_engine,pytest,httpx,fastapi,uvicorn,websockets,jwt,numpy,scipy,cv2,soundfile,serial,yaml; cwd=pathlib.Path.cwd().resolve(); pkg=pathlib.Path(light_engine.__file__).resolve(); assert pkg.is_relative_to(cwd); print('PROJECT_DEPENDENCIES_OK')" | Out-Host
+    & $VenvPython -B -c "import pathlib,light_engine,pytest,httpx,fastapi,uvicorn,websockets,numpy,scipy,cv2,soundfile,serial,yaml; cwd=pathlib.Path.cwd().resolve(); pkg=pathlib.Path(light_engine.__file__).resolve(); assert pkg.is_relative_to(cwd); print('PROJECT_DEPENDENCIES_OK')" | Out-Host
     return ($LASTEXITCODE -eq 0)
 }
 

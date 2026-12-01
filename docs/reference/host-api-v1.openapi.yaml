@@ -27,8 +27,8 @@ x-websocket-url: wss://192.168.31.236:8443/ws
 tags:
   - name: Status
     description: 服务在线检测
-  - name: WebSocket
-    description: 认证与 token
+  - name: Auth
+    description: 旧 APP 配对与刷新
   - name: Session
     description: WebSocket 会话
   - name: State
@@ -72,6 +72,52 @@ paths:
                   api_version: "1.0"
                   version: 1.0.0
                   time_ms: 1720000000000
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/pair:
+    post:
+      tags: [Auth]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairRequest"
+      responses:
+        "200":
+          description: Token 签发成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPairResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/ErrorResponse"
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: Token 签发成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPairResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
         "500":
           $ref: "#/components/responses/ErrorResponse"
   /session/ws-ticket:
@@ -875,6 +921,8 @@ components:
       type: string
       enum:
         - INVALID_ARGUMENT
+        - PAIRING_CODE_INVALID
+        - UNAUTHORIZED
         - NOT_FOUND
         - CONFLICT
         - WS_TICKET_INVALID
@@ -989,6 +1037,41 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/StatusData"
+    PairRequest:
+      type: object
+      required: [pairing_code, client_id, client_name, client_type, app_version]
+      properties:
+        pairing_code: {type: string, minLength: 1, example: "123456"}
+        client_id: {type: string, minLength: 1}
+        client_name: {type: string, minLength: 1}
+        client_type: {type: string, enum: [tablet, phone, debug]}
+        app_version: {type: string, minLength: 1}
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token: {type: string, minLength: 1}
+    TokenPairData:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in, scope]
+      properties:
+        access_token: {type: string, description: HS256 JWT}
+        refresh_token:
+          type: string
+          pattern: '^rt_[0-9a-f]{16}$'
+          description: 单次消费，24 小时有效，Host 进程重启后失效
+        token_type: {type: string, enum: [Bearer]}
+        expires_in: {type: integer, enum: [3600]}
+        scope:
+          type: array
+          items: {type: string}
+    TokenPairResponse:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/TokenPairData"
     WsTicketRequest:
       type: object
       required: [subscribe]

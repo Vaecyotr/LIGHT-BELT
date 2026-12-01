@@ -41,7 +41,8 @@ APP 首次接入建议步骤：
 
 V1 业务 REST、WS 票据和[舱内控制接口](host-control-api.md)共用一个监听地址。客户端直接调用 REST。Host 接受旧客户端携带的 `Authorization` 请求头。控制端口仅供受控舱内网络访问。
 
-旧 APP 若依赖 Pair 或 Refresh 完成冷启动或恢复使用，需要在真机上验证。现场记录脱敏后的请求路径、返回状态和 APP 后续行为，覆盖冷启动、恢复、播放和 WS 重连。
+旧 APP 可在冷启动或恢复时调用 Pair 和 Refresh。业务 REST 与 WS 票据申请均可匿名调用，
+并忽略 `Authorization` 的值。WebSocket 握手使用一次性票据。
 
 `/status` 提供 `commit`、`source_clean`、`ready` 和 `adapter`。更新验收使用运行实例的提交身份及就绪状态。灯带节点状态由状态接口单独报告。
 
@@ -168,6 +169,42 @@ Response 字段解释：
 可能的 `error.code`：
 
 - `INTERNAL_ERROR`
+
+### POST /api/v1/auth/pair
+
+旧 APP 提交五个必填字符串字段。默认配对码为 `123456`。
+
+| 字段 | 说明 |
+|---|---|
+| `pairing_code` | 配对码，非空。 |
+| `client_id` | APP 保存的客户端 ID，非空。 |
+| `client_name` | 客户端展示名称，非空。 |
+| `client_type` | `tablet`、`phone` 或 `debug`。 |
+| `app_version` | APP 版本，非空。 |
+
+成功时返回 HTTP 200 和标准成功响应。响应的 `data` 包含以下字段。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `access_token` | string | HS256 JWT，含 `sub`、`scope`、`exp`、`type`。 |
+| `refresh_token` | string | `rt_` 加 16 位十六进制字符。 |
+| `token_type` | string | 固定为 `Bearer`。 |
+| `expires_in` | integer | Access Token 有效期为 3600 秒。 |
+| `scope` | string[] | 依次为 `state:read`、`playback:write`、`lights:write`、`effects:write`、`audio:write`、`scenes:write`。 |
+
+参数错误返回 HTTP 400 / `INVALID_ARGUMENT`，字段校验错误包含
+`error.details.validation_errors`。配对码错误返回 HTTP 400 / `PAIRING_CODE_INVALID`。
+客户端类型和配对码同时错误时，优先返回客户端类型错误。
+
+### POST /api/v1/auth/refresh
+
+请求体为 `{"refresh_token":"rt_..."}`，字段必须是非空字符串。成功时消费旧 Refresh Token，
+返回 HTTP 200 和与 Pair 相同的 Token 字段。客户端保存返回的新 Refresh Token。
+
+Refresh Token 在 Host 进程内保存，有效期为 86400 秒。无效、过期、已消费或重启前签发的
+Refresh Token 返回 HTTP 401 / `UNAUTHORIZED`，旧 APP 可重新配对恢复。
+参数错误返回 HTTP 400 / `INVALID_ARGUMENT`。
+
 
 ### POST /api/v1/session/ws-ticket
 
