@@ -1,12 +1,12 @@
 # LIGHT-BELT
 
 LIGHT-BELT's current/default deployment is DDP to nine independent ESP32
-nodes: node 1 `strip_32` (10), node 2 `strip_41` (10), node 3 `strip_44`
-(10), node 4 `strip_12` (17), node 5 `strip_22` (20), node 6 `strip_31`
-(10), node 7 `strip_43` (10), node 8 `strip_11` (10), and node 9 `strip_21`
+nodes: node 1 `strip_32` (19), node 2 `strip_41` (10), node 3 `strip_44`
+(10), node 4 `strip_12` (75), node 5 `strip_22` (75), node 6 `strip_31`
+(10), node 7 `strip_43` (35), node 8 `strip_11` (10), and node 9 `strip_21`
 (10). Every node has only `output_id: 1`; GPIO16 is topology metadata only.
 This Profile has no RGB+CCT zones, analog nodes, STM32 devices, or RS-485
-transport. Nine nodes and 107 pixel groups are this Profile's current snapshot,
+transport. Nine nodes and 254 pixel groups are this Profile's current snapshot,
 not system capacity limits. **NOT HARDWARE VERIFIED.**
 
 The current DDP topology/packetization software contracts and the separate

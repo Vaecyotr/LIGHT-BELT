@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.request import Request
 
+MAX_HTTP_WORKERS = 16
+
 
 class ManagedStateError(RuntimeError):
     """A managed write failed; ``attempts`` records each node's evidence."""
@@ -97,7 +99,7 @@ def apply_managed(
     enabled = [device for device in devices if device.get("host")]
     if not enabled:
         raise ManagedStateError("no enabled WLED output", attempts=[])
-    with ThreadPoolExecutor(max_workers=len(enabled)) as executor:
+    with ThreadPoolExecutor(max_workers=min(MAX_HTTP_WORKERS, len(enabled))) as executor:
         futures = [executor.submit(_write_one, device, scale, timeout, keep_off)
                    for device in enabled]
         attempts = [future.result() for future in futures]

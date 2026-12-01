@@ -11,6 +11,7 @@ import tempfile
 import time
 import wave
 from collections import deque
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -159,28 +160,30 @@ def audio_color(pixel, expected):
 
 
 class Receiver:
-    def __init__(self, udp, observe, adapter, endpoint):
-        self.udp, self.observe, self.adapter, self.endpoint = udp, observe, adapter, endpoint
+    def __init__(self, sockets, observe, adapter, endpoint):
+        self.sockets, self.observe, self.adapter, self.endpoint = sockets, observe, adapter, endpoint
         self.latest = {}
         self.recent = deque(maxlen=12)
 
     def sample(self):
-        while True:
-            try:
-                packet = self.udp.recv(4096)
-            except BlockingIOError:
-                break
-            if len(packet) >= 13 and packet[0] & 1:
+        for name, (udp, expected_size) in self.sockets.items():
+            while True:
+                try:
+                    packet = udp.recv(4096)
+                except BlockingIOError:
+                    break
                 size = int.from_bytes(packet[8:10], "big")
-                if size in (30, 51, 60) and len(packet) == size + 10:
-                    self.latest[size] = (tuple(packet[10:13]), time.monotonic())
-                    self.recent.append((size, self.latest[size][0]))
+                if size == expected_size and len(packet) == size + 10 and packet[0] & 1:
+                    self.latest[name] = (tuple(packet[10:13]), time.monotonic())
+                    self.recent.append((name, self.latest[name][0]))
 
     def require(self, audio, video, label, *, seconds=7):
         def matched():
             self.observe()
             self.sample()
-            audio_data, fusion, video_data = self.latest.get(30), self.latest.get(51), self.latest.get(60)
+            audio_data = self.latest.get("audio_ddp")
+            fusion = self.latest.get("fusion_ddp")
+            video_data = self.latest.get("video_ddp")
             if (audio_data and video_data and fusion and audio_color(audio_data[0], audio)
                     and (video is None or audio_color(video_data[0], video))):
                 return {"audio_ddp": list(audio_data[0]), "video_ddp": list(video_data[0]),
@@ -269,8 +272,8 @@ def measure_markers(frames, program_target, adapter):
                         arrival.setdefault("mpv", now)
                     frames.sample()
                     if position >= mark - 0.15:
-                        for name, size, color in (("audio_ddp", 30, expected), ("video_ddp", 60, video)):
-                            if (data := frames.latest.get(size)) and audio_color(data[0], color):
+                        for name, color in (("audio_ddp", expected), ("video_ddp", video)):
+                            if (data := frames.latest.get(name)) and audio_color(data[0], color):
                                 arrival.setdefault(name, data[1])
                     try:
                         recent_audio += os.read(recorder.stdout.fileno(), 65536)
@@ -295,7 +298,7 @@ def measure_markers(frames, program_target, adapter):
         recorder.wait(timeout=4)
 
 
-async def exercise(root, endpoint, adapter, udp, shows):
+async def exercise(root, endpoint, adapter, sockets, shows):
     router = PulseAudioRouter(runner=pactl_with_installed_bt_policy)
     linux = LinuxBluezBackend(bus=object(), router=router, sink="rt5616",
                               program_pid=host.program_mpv_pid, require_program_pid=True)
@@ -323,7 +326,7 @@ async def exercise(root, endpoint, adapter, udp, shows):
             return program_facts().get("program_pcm")
         return None
 
-    frames = Receiver(udp, observe, adapter, endpoint)
+    frames = Receiver(sockets, observe, adapter, endpoint)
     await system.start()
     feeds = []
     try:
@@ -507,13 +510,24 @@ async def exercise(root, endpoint, adapter, udp, shows):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="light-belt-av-") as directory, socket.socket(
-            socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    with tempfile.TemporaryDirectory(prefix="light-belt-av-") as directory, ExitStack() as stack:
         root = Path(directory)
         endpoint = str(root / "mpv.sock")
-        udp.bind(("127.0.0.1", 0))
-        udp.setblocking(False)
-        profile = local_profile(root, udp.getsockname()[1])
+        sockets, destinations = {}, {}
+        observation_nodes = {"audio_ddp": 1, "fusion_ddp": 4, "video_ddp": 5}
+        port = 0
+        for name, node in observation_nodes.items():
+            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            udp.bind((f"127.0.0.{node}", port))
+            address, port = udp.getsockname()
+            udp.setblocking(False)
+            sockets[name], destinations[node] = udp, address
+        profile = local_profile(root, port)
+        layout = yaml.safe_load(profile.read_text(encoding="utf-8"))["layout"]
+        pixels = {strip["id"]: strip["pixel_count"] for strip in layout["strips"]}
+        channels = {output["node_id"]: pixels[output["strip_id"]] * 3
+                    for output in layout["digital_outputs"]}
+        sockets = {name: (udp, channels[observation_nodes[name]]) for name, udp in sockets.items()}
         shows = fixtures(root)
         adapter = ManagedAdapter(str(profile), endpoint)
         host._preferences = ControlPreferences(root)
@@ -523,7 +537,8 @@ def main():
         host.ENGINE_PROFILE_PATH = str(profile)
         host._enabled_wled_devices = lambda: []
         host._find_show = shows.get
-        destinations = {} if FAULT == "output" else {node: "127.0.0.1" for node in (1, 4, 5)}
+        if FAULT == "output":
+            destinations.clear()
         shim = root / "parec"
         shim.write_text(f'#!/bin/sh\n[ ! -e "{root}/disable-capture" ] || exit 1\nexec /usr/bin/parec "$@"\n')
         shim.chmod(0o700)
@@ -546,7 +561,7 @@ def main():
                 patch.object(host, "_lighting_audio_target", wrong_source if FAULT in {"source", "stale"} else choose), \
                 patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), compositor(root, 800, 600):
             try:
-                asyncio.run(exercise(root, endpoint, adapter, udp, shows))
+                asyncio.run(exercise(root, endpoint, adapter, sockets, shows))
             finally:
                 host.shutdown()
     print("AV_SOURCE_AND_DDP_PASS; NOT HARDWARE VERIFIED")

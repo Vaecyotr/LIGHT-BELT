@@ -4,7 +4,7 @@ This section supersedes current/production wording in the historical sections
 below. The sole current/default production chain is DDP RGB24 to nine
 independent ESP32 nodes with no RGB+CCT zones, analog nodes, STM32 devices, or
 RS-485 transport. The [production Profile](../config/profiles/rk3588-host-service.yaml)
-lists the nine logical strips from `strip_32` to `strip_21`, with 107 control
+lists the nine logical strips from `strip_32` to `strip_21`, with 254 control
 groups. Every board has only `output_id: 1`.
 GPIO16 is topology metadata only. **NOT HARDWARE VERIFIED.**
 

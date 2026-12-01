@@ -147,6 +147,97 @@ def test_same_wled_address_is_rechecked_after_reboot(tmp_path, monkeypatch):
     assert writes == [{"on": False, "v": False}, {"on": False, "v": False}]
 
 
+def test_swapped_wled_addresses_do_not_inherit_in_flight_off_readback(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from host_services import engine_adapter as host
+    from host_services.control_preferences import ControlPreferences
+
+    prefs = ControlPreferences(None)
+    prefs.set_intent("off", None)
+    first = {"device_id": "node_1", "host": "192.0.2.1", "device_type": host.WLED_DEVICE_TYPE}
+    second = dict(first, device_id="node_2", host="192.0.2.2")
+    swapped = [dict(d, host=other["host"]) for d, other in ((first, second), (second, first))]
+    adapter = SimpleNamespace(sender=None, seek_generation=0, configure=Mock())
+    for name, value in {
+        "_preferences": prefs, "_real_adapter": adapter, "_devices": [first, second],
+        "_confirmed_off_hosts": None, "_power_error": None, "ENGINE_ADAPTER": "real",
+        "_valid_target_ids": frozenset(), "_capability_targets": [],
+        "_run_resolve_nodes": lambda: None, "_load_layout_vocab": lambda: (frozenset(), [], swapped),
+    }.items():
+        monkeypatch.setattr(host, name, value)
+
+    def read_old_endpoint(*args, **kwargs):
+        host._refresh_wled_profile(reason="addresses reassigned during probe")
+        return io.BytesIO(b'{"state":{"on":false},"info":{"live":false}}')
+
+    monkeypatch.setattr(host.urllib.request, "urlopen", read_old_endpoint)
+    host._probe_devices()
+    write = Mock()
+    monkeypatch.setattr(host, "_write_wled", write)
+    host._sync_lighting()
+
+    write.assert_called_once_with(None)
+
+
+@pytest.mark.parametrize("admission_failure", (False, True))
+def test_brightness_only_powers_admitted_wled_and_retries_failed_write(monkeypatch, admission_failure):
+    from types import SimpleNamespace
+    from host_services import engine_adapter as host, wled_brightness
+    from host_services.control_preferences import ControlPreferences
+
+    devices = [
+        {"device_id": f"node_{index}", "host": f"192.0.2.{index}",
+         "device_type": host.WLED_DEVICE_TYPE, "connection_confirmed": index <= 2}
+        for index in (1, 2, 3)
+    ]
+    adapter = SimpleNamespace(
+        sender=SimpleNamespace(poll=lambda: None), seek_generation=0,
+        ddp_destinations={"1": devices[0]["host"], "2": devices[1]["host"]},
+        set_ddp_destinations=lambda destinations: None, configure=lambda *args, **kwargs: None,
+    )
+    prefs = ControlPreferences(None)
+    prefs.set_intent("music", prefs.token)
+    for name, value in {
+        "_preferences": prefs, "_real_adapter": adapter, "_devices": devices,
+        "_wled_writes": [], "_brightness_error": None, "ENGINE_ADAPTER": "real",
+    }.items():
+        monkeypatch.setattr(host, name, value)
+    monkeypatch.setattr(host, "_pending_wled_brightness", set())
+    writes = []
+
+    def write(devices, scale, timeout, *, keep_off):
+        writes.append((tuple(d["device_id"] for d in devices), scale, keep_off))
+        attempts = [
+            {"device_id": d["device_id"], "host": d["host"], "submitted": True,
+             "confirmed": not keep_off and (d["device_id"] != "node_1" or len(writes) > 1)}
+            for d in devices
+        ]
+        if keep_off:
+            raise wled_brightness.ManagedStateError("new node still live", attempts=attempts)
+        if len(writes) == 1:
+            raise wled_brightness.ManagedStateError("one readback failed", attempts=attempts)
+        return attempts
+
+    monkeypatch.setattr(wled_brightness, "apply_managed", write)
+    host.brightness_scale_set(0.25, 0)
+    assert writes == [(("node_1", "node_2"), 0.25, False)]
+    if admission_failure:
+        host._devices[2]["connection_confirmed"] = True
+    host._reconcile_lighting_after_device_probe()
+    if admission_failure:
+        assert writes == [(("node_1", "node_2"), 0.25, False),
+                          (("node_3",), 0.25, True), (("node_1",), 0.25, False)]
+        assert host._brightness_error == "new node still live"
+        assert [(d["device_id"], d["confirmed"]) for d in host._wled_writes] == [
+            ("node_3", False), ("node_1", True),
+        ]
+        return
+    host._reconcile_lighting_after_device_probe()
+    assert writes == [(("node_1", "node_2"), 0.25, False), (("node_1",), 0.25, False)]
+
+
 @pytest.mark.parametrize(("scale", "playing"), [(0.25, True), (0.25, False), (0.0, True)])
 def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
     tmp_path, monkeypatch, scale, playing
