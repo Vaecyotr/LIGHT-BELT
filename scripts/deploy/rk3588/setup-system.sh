@@ -10,7 +10,7 @@ ensure_sudo
 
 log "安装/校验 RK3588 基础系统依赖"
 packages=(openssh-server avahi-daemon avahi-utils libnss-mdns iw curl git
-    ca-certificates util-linux mpv x11-xserver-utils libglib2.0-bin bluez
+    ca-certificates util-linux mpv ffmpeg x11-xserver-utils libglib2.0-bin bluez
     pulseaudio pulseaudio-utils pulseaudio-module-bluetooth python3-dbus python3-gi dbus-x11)
 missing=()
 for package in "${packages[@]}"; do

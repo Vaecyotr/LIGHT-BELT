@@ -6,7 +6,7 @@
 
 默认部署执行以下独立步骤。
 
-- SSH / Avahi / `iw` / mpv / 基础工具
+- SSH / Avahi / `iw` / mpv / FFmpeg（含 ffprobe） / 基础工具
 - 固定 `uv 0.9.5` 和可下载的 CPython `3.11.14`，已有有效 Python 3.11 环境继续复用
 - 独立关闭 APT 自动更新及更新、升级、Apport 提示，安全禁用 `jammy-proposed`
 - 只安装缺少的系统依赖，使用 `--no-upgrade`，不执行系统 upgrade/dist-upgrade

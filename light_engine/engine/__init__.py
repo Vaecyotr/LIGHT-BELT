@@ -178,9 +178,9 @@ class Engine:
         self._video_reader = reader
         self._video_analyzer = VideoAnalyzer(self._config)
 
-    def load_audio(self, path: str) -> None:
-        """Load an audio file for analysis."""
-        self._audio_reader = AudioReader(path).open()
+    def load_audio(self, path: str, *, stream_index: int | None = None) -> None:
+        """Load an audio file or a selected container stream for analysis."""
+        self._audio_reader = AudioReader(path, stream_index=stream_index).open()
         self._audio_analyzer = AudioAnalyzer(self._config)
 
     def set_effect(self, name: str) -> BaseEffect:
@@ -359,7 +359,10 @@ class Engine:
                     last_video_time = self._timestamp
 
                 # Audio analysis
-                if not paused and self._timestamp - last_audio_time >= audio_period:
+                if (
+                    (not paused or (self._audio_reader is not None and self._latest_audio is None))
+                    and self._timestamp - last_audio_time >= audio_period
+                ):
                     self._latest_audio = self._get_audio_features()
                     self._latest_music_control_state = self._get_music_control_state(
                         self._latest_audio

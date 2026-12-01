@@ -18,6 +18,7 @@ import socket
 import subprocess
 import threading
 from functools import wraps
+from pathlib import Path
 from typing import Any, Callable
 from light_engine.effects import get_effect_registration, list_effect_registrations
 from .config import (
@@ -256,6 +257,26 @@ class MpvClient:
     def add_audio_track(self, path: str):
         """Add an external audio file as the selected audio track."""
         self._command(["audio-add", path, "select"])
+
+    def video_audio_input(self, media_path: str, audio_path: str | None) -> tuple[str, int] | None:
+        """Return the file and FFmpeg stream index of mpv's selected video soundtrack."""
+        tracks = self._command(["get_property", "track-list"]).get("data")
+        if not isinstance(tracks, list) or not all(isinstance(track, dict) for track in tracks):
+            raise MpvUnavailableError("mpv did not report its media tracks")
+        audio_tracks = [track for track in tracks if track.get("type") == "audio"]
+        selected = next((track for track in audio_tracks if track.get("selected")), None)
+        if selected is None:
+            if audio_path or audio_tracks:
+                raise MpvUnavailableError(f"mpv did not select an audio track for {audio_path or media_path}")
+            return None
+
+        external = selected.get("external-filename") if selected.get("external") else None
+        if audio_path and (not external or Path(external).resolve() != Path(audio_path).resolve()):
+            raise MpvUnavailableError(f"mpv did not select external audio {audio_path}")
+        index = selected.get("ff-index")
+        if type(index) is not int or index < 0:
+            raise MpvUnavailableError("mpv did not report the selected audio stream index")
+        return audio_path or external or media_path, index
 
     def get_idle_active(self) -> bool:
         """Return True when mpv is idle (no file loaded / playback finished)."""
@@ -575,8 +596,9 @@ _apply_manual_targets = _serialized_session(_apply_manual_targets)
 
 
 def _close_mpv_observer() -> None:
-    global _mpv_observer
+    global _mpv_observer, _media_loading_generation
     observer, _mpv_observer = _mpv_observer, None
+    _media_loading_generation = None
     if observer is not None:
         observer["stop"].set()
         observer["socket"].close()
@@ -643,17 +665,21 @@ def _start_mpv_observer(sock_path: str, generation: int) -> dict:
                     line, pending = pending.split(b"\n", 1)
                     event = json.loads(line)
                     if isinstance(event, dict):
+                        # The play request holds the session lock until load is signaled.
                         kind = event.get("event")
                         if kind == "start-file":
                             observer["entry_id"] = event.get("playlist_entry_id")
                             continue
                         if kind == "file-loaded" and observer["entry_id"] is not None:
                             observer["loaded"].set()
-                        elif (kind == "end-file" and event.get("playlist_entry_id") == observer["entry_id"]
-                              and event.get("reason") == "error"):
-                            observer["load_error"] = event.get("file_error", "media playback failed")
-                            observer["loaded"].set()
-                        _handle_mpv_event(event, generation, observer)
+                        elif (kind == "end-file" and observer["entry_id"] is not None
+                              and event.get("playlist_entry_id") == observer["entry_id"]
+                              and event.get("reason") in ("error", "eof")):
+                            if observer["loaded"].is_set():
+                                _handle_mpv_event(event, generation, observer)
+                            else:
+                                observer["load_error"] = event.get("file_error", "media ended while loading")
+                                observer["loaded"].set()
             except socket.timeout:
                 continue
             except (OSError, ValueError) as exc:
@@ -800,10 +826,11 @@ def _ensure_mpv() -> MpvClient:
             _Path(__file__).resolve().parent.parent / "config" / "mpv-kiosk-input.conf"
         )
         try:
+            # Use the same demuxer as FFmpeg so ff-index identifies the same stream.
             _mpv_proc = subprocess.Popen(
                 ["mpv", f"--input-ipc-server={sock}", "--idle=yes",
                  "--keep-open=no", "--no-terminal",
-                 "--no-config",
+                 "--no-config", "--demuxer=lavf",
                  "--audio-client-name=LIGHT-BELT-LocalMedia",
                  "--fullscreen",
                  "--ontop",
@@ -849,7 +876,7 @@ def _active_mpv() -> MpvClient:
 
 @_serialized_session
 def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, str | None]:
-    global _session_generation
+    global _session_generation, _media_loading_generation
     show = _find_show(show_id)
     if show is None:
         return None, "NOT_FOUND"
@@ -900,10 +927,19 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
                         _log.exception("cannot stop media after loading failure")
                         _set_playback_error("MPV_UNAVAILABLE", "media cleanup failed after loading timeout")
                     return None, "MEDIA_NOT_READY"
+                _media_loading_generation = None
             if show.get("audio_path"):
                 if not _wait_until(lambda: mpv.get_duration() > 0, timeout_s=2.0):
                     _log.warning("mpv did not report duration in time; adding audio track anyway")
                 mpv.add_audio_track(show["audio_path"])
+            if ENGINE_ADAPTER == "real" and (show.get("show_yaml") or show.get("audio_path")):
+                from .real_engine_adapter import is_video_media
+
+                if is_video_media(show["media_path"]):
+                    show = {
+                        **show,
+                        "_video_audio_input": mpv.video_audio_input(show["media_path"], show.get("audio_path")),
+                    }
             if start_ms and start_ms > 0:
                 if not _wait_until(lambda: mpv.get_duration() > 0, timeout_s=2.0):
                     _log.warning("mpv did not report duration in time; seeking anyway")

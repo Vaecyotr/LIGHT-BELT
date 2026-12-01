@@ -50,7 +50,7 @@ def test_structure_registry_topology_and_exact_timeline(loaded):
     assert all(cue.target.kind == "digital_strip" and cue.target.id == TARGET for cue in show.cues)
     strip = next(item for item in layout.strips if item.id == TARGET)
     assert strip.pixel_count == 10
-    assert sum(item.pixel_count for item in layout.strips) == 107
+    assert sum(item.pixel_count for item in layout.strips) == 279
     assert all(cue.audio_control is None and cue.audio_modulation is None for cue in show.cues)
     assert all(cue.effect.id in {"static", "comet", "color_wave", "twinkle", "heat_fire", "coherent_noise_field"} for cue in show.cues)
     assert all(cue.effect.speed == pytest.approx(1.0) for cue in show.cues)

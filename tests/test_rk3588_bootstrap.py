@@ -147,7 +147,7 @@ case "${*: -1}" in light-belt-host.service|lb-update.timer) exit 1;; esac''',
         "bin/bluetoothctl": "printf '%s\\n' 'Powered: yes' 'Pairable: yes' 'Discoverable: yes'",
         "bin/pactl": "[[ $1 != list ]] || printf '%s\\n' module-bluetooth-policy module-bluetooth-discover",
         "bin/pgrep": "exit 1",
-        **{f"bin/{cmd}": "exit 0" for cmd in ("ssh", "avahi-resolve", "iw", "curl", "mpv", "git", "pacmd")},
+        **{f"bin/{cmd}": "exit 0" for cmd in ("ssh", "avahi-resolve", "iw", "curl", "mpv", "ffmpeg", "ffprobe", "git", "pacmd")},
     }
     files = {
         "host_services/engine_adapter.py": "--audio-client-name=LIGHT-BELT-LocalMedia",
@@ -176,7 +176,7 @@ case "${*: -1}" in light-belt-host.service|lb-update.timer) exit 1;; esac''',
     assert "RESULT:" in result.stdout
 
 
-@pytest.mark.parametrize("missing", ["", "mpv"])
+@pytest.mark.parametrize("missing", ["", "mpv", "ffmpeg"])
 def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_path, missing):
     if BASH is None:
         pytest.fail("Deployment tests require runnable Git Bash")
@@ -214,7 +214,7 @@ def test_packages_install_only_missing_dependencies_without_system_upgrade(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     if missing:
         assert (tmp_path / "apt-events").read_text().splitlines() == [
-            "update", "install --no-upgrade -y mpv"]
+            "update", f"install --no-upgrade -y {missing}"]
     else:
         assert not (tmp_path / "apt-events").exists()
     assert (conf / "regdom.conf.light-belt.bak").read_text() == "original regulatory settings\n"

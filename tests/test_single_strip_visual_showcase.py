@@ -38,8 +38,8 @@ def test_historical_replay_fixture_is_separate_from_current_production_profile()
 
     Config.reset()
     current = Layout.from_config(Config.get_instance(CURRENT_PROFILE))
-    assert sum(strip.pixel_count for strip in current.strips) == 107
-    assert next(strip.pixel_count for strip in current.strips if strip.id == TARGET) == 10
+    assert sum(strip.pixel_count for strip in current.strips) == 279
+    assert next(strip.pixel_count for strip in current.strips if strip.id == TARGET) == 35
 
 
 def _cue(show, cue_id: str):

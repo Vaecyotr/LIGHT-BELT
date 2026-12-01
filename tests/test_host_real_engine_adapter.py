@@ -94,16 +94,29 @@ def test_playback_start_no_yaml_skips_subprocess(adapter):
     mock_popen.assert_not_called()
 
 
-# ── Fix 2: video files must not receive --audio flag ─────────────────────────
-
-def test_playback_start_video_file_no_audio_flag(adapter):
-    """mp4 video file must NOT add --audio to the command."""
+def test_video_without_a_selected_audio_stream_keeps_the_profile_source(adapter):
     with patch("host_services.real_engine_adapter.subprocess.Popen",
                return_value=_make_mock_proc()) as mock_popen:
         adapter.on_playback_start(_SHOW_WITH_YAML, None)
 
     cmd = mock_popen.call_args[0][0]
     assert "--audio" not in cmd
+
+
+@pytest.mark.parametrize("path,index", [("/fake/show.mp4", 2), ("/fake/score.wav", 0)])
+def test_selected_audio_input_is_kept_when_restarting_the_renderer(adapter, path, index):
+    show = {**_SHOW_WITH_YAML, "_video_audio_input": (path, index)}
+    with patch("host_services.real_engine_adapter.subprocess.Popen",
+               side_effect=[_make_mock_proc(), _make_mock_proc()]) as popen:
+        adapter.on_playback_start(show, None)
+        adapter.on_playback_seek_prepare()
+        assert adapter.on_playback_resume_yaml()
+
+    for call in popen.call_args_list:
+        cmd = call.args[0]
+        assert cmd[cmd.index("--video") + 1] == show["media_path"]
+        assert cmd[cmd.index("--audio") + 1] == path
+        assert cmd[cmd.index("--audio-stream-index") + 1] == str(index)
 
 
 def test_playback_start_wav_case_insensitive(adapter):

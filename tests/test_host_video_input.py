@@ -98,6 +98,35 @@ def test_real_video_drives_output_on_paused_first_frame_and_after_seek(
     assert engine._latest_video.average_rgb[1] > engine._latest_video.average_rgb[0]
 
 
+def test_file_audio_uses_the_new_position_during_paused_seek(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    monkeypatch.setattr(engine_module.time, "sleep", lambda _: None)
+    audio_path = tmp_path / "bass-then-treble.wav"
+    sample_rate = 44100
+    t = np.arange(sample_rate // 2) / sample_rate
+    bass, treble = (0.1 * np.sin(2 * np.pi * hz * t) for hz in (100, 3000))
+    sf.write(audio_path, np.concatenate([bass, treble]), sample_rate)
+    Config.reset()
+    clock = PausedSeekClock([0.0, 0.1, 0.6, 0.6], [True, False, True, True])
+    engine = Engine(Config(), clock=clock)
+    engine.load_audio(str(audio_path))
+    engine.set_effect("video_audio_fusion")
+    output = RecordingOutput()
+    output.open()
+    engine._outputs = {"recording": output}
+
+    engine.run(max_frames=3)
+
+    features = engine._latest_audio
+    assert features is not None
+    assert features.timestamp == pytest.approx(0.6)
+    assert features.treble > 0.95
+    assert features.dominant_frequency == pytest.approx(3000, abs=20)
+    assert features.spectrum is not None and len(features.spectrum) == 16
+    assert max(features.spectrum[10:]) > max(features.spectrum[:10])
+
+
 def test_long_video_is_sampled_at_requested_position_into_light_output(
     tmp_path, monkeypatch
 ):

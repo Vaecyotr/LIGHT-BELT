@@ -33,6 +33,13 @@ import yaml
 
 _log = logging.getLogger(__name__)
 
+_VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
+_AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".ogg", ".aac"}
+
+
+def is_video_media(path: str) -> bool:
+    return Path(path).suffix.lower() in _VIDEO_SUFFIXES
+
 
 def _drain_stderr(proc: subprocess.Popen, label: str) -> None:
     """Read proc.stderr line-by-line in a daemon thread and log each line as a warning."""
@@ -104,20 +111,7 @@ class RealEngineAdapter:
 
     # ── playback ──────────────────────────────────────────────────────────────
 
-    def on_playback_start(self, show: dict, start_ms: float | None) -> None:
-        """Launch engine subprocess for show playback."""
-        self._stop_manual()
-        _kill_proc(self._playback_proc, "playback engine")
-        self._active_show = show
-
-        show_yaml = show.get("show_yaml")
-        media_path = show.get("media_path")
-        audio_path = show.get("audio_path")
-
-        if not show_yaml:
-            _log.warning("real adapter: show %r has no show_yaml; engine not started", show.get("show_id"))
-            return
-
+    def _playback_command(self, show: dict, show_yaml: str) -> list[str]:
         cmd = [
             self._python, "-m", "light_engine",
             "--config", self._profile,
@@ -127,13 +121,33 @@ class RealEngineAdapter:
             "--mpv-socket", self._mpv_socket,
             "--ready-stdout",
         ]
-        _AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".ogg", ".aac"}
-        if audio_path:
+        media_path = show.get("media_path")
+        audio_path = show.get("audio_path")
+        selected_audio = show.get("_video_audio_input")
+        if selected_audio is not None:
+            path, stream_index = selected_audio
+            cmd += ["--audio", path, "--audio-stream-index", str(stream_index)]
+        elif audio_path:
             cmd += ["--audio", audio_path]
         elif media_path and Path(media_path).suffix.lower() in _AUDIO_SUFFIXES:
             cmd += ["--audio", media_path]
-        if media_path and Path(media_path).suffix.lower() in {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}:
+        if media_path and is_video_media(media_path):
             cmd += ["--video", media_path]
+        return cmd
+
+    def on_playback_start(self, show: dict, start_ms: float | None) -> None:
+        """Launch engine subprocess for show playback."""
+        self._stop_manual()
+        _kill_proc(self._playback_proc, "playback engine")
+        self._active_show = show
+
+        show_yaml = show.get("show_yaml")
+
+        if not show_yaml:
+            _log.warning("real adapter: show %r has no show_yaml; engine not started", show.get("show_id"))
+            return
+
+        cmd = self._playback_command(show, show_yaml)
 
         _log.info("real adapter: starting playback engine: %s", " ".join(cmd))
         self._playback_proc = subprocess.Popen(
@@ -178,25 +192,7 @@ class RealEngineAdapter:
         if not show_yaml:
             return True
 
-        media_path = self._active_show.get("media_path")
-        audio_path = self._active_show.get("audio_path")
-
-        cmd = [
-            self._python, "-m", "light_engine",
-            "--config", self._profile,
-            "run",
-            "--show", show_yaml,
-            "--clock", "mpv",
-            "--mpv-socket", self._mpv_socket,
-            "--ready-stdout",
-        ]
-        _AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".ogg", ".aac"}
-        if audio_path:
-            cmd += ["--audio", audio_path]
-        elif media_path and Path(media_path).suffix.lower() in _AUDIO_SUFFIXES:
-            cmd += ["--audio", media_path]
-        if media_path and Path(media_path).suffix.lower() in {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}:
-            cmd += ["--video", media_path]
+        cmd = self._playback_command(self._active_show, show_yaml)
 
         _log.info("real adapter: resuming playback engine: %s", " ".join(cmd))
         _kill_proc(self._playback_proc, "playback engine")

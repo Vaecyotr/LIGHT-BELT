@@ -24,9 +24,9 @@ EXPECTED = {
     7: "strip_43", 8: "strip_11", 9: "strip_21",
 }
 EXPECTED_WLED_PIXELS = {
-    "strip_32": 10, "strip_31": 10, "strip_41": 10,
-    "strip_43": 10, "strip_44": 10, "strip_11": 10,
-    "strip_12": 17, "strip_21": 10, "strip_22": 20,
+    "strip_32": 19, "strip_31": 10, "strip_41": 10,
+    "strip_43": 35, "strip_44": 35, "strip_11": 10,
+    "strip_12": 75, "strip_21": 10, "strip_22": 75,
 }
 EXPECTED_MAINTENANCE_PIXELS = {
     "strip_32": 40, "strip_31": 10, "strip_41": 10,
@@ -59,7 +59,7 @@ def test_default_wled_profile_is_nine_independent_ddp_nodes_without_analog_place
         for output in layout["digital_outputs"]
     } == EXPECTED
     assert {strip["id"]: strip["pixel_count"] for strip in layout["strips"]} == EXPECTED_WLED_PIXELS
-    assert sum(EXPECTED_WLED_PIXELS.values()) == 107
+    assert sum(EXPECTED_WLED_PIXELS.values()) == 279
     assert {strip["id"]: strip["video_zone"] for strip in layout["strips"]} == EXPECTED_VIDEO_ZONES
     assert {strip["id"]: strip["direction"] for strip in layout["strips"]} == {
         strip_id: "forward" for strip_id in EXPECTED.values()
@@ -100,6 +100,15 @@ def test_wled_mapping_sends_one_ddp_frame_to_each_enabled_node_and_skips_disable
     assert {address for _, address in sent} == {
         (node.host, 4048) for node in layout.digital_nodes
     }
+
+    sizes_by_host = {
+        node["host"]: EXPECTED_WLED_PIXELS[EXPECTED[node["node_id"]]]
+        for node in config.get("layout.digital_nodes")
+    }
+    for packet, (host, _) in sent:
+        assert packet[0] & 1  # Push flag for a complete node frame.
+        assert int.from_bytes(packet[4:8], "big") == 0
+        assert int.from_bytes(packet[8:10], "big") == len(packet[10:]) == 3 * sizes_by_host[host]
 
     disabled_layout = Layout.from_config(config)
     disabled_layout.digital_nodes[0] = disabled_layout.digital_nodes[0].__class__(

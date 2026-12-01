@@ -106,8 +106,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 1
     if args.audio:
         try:
-            engine.load_audio(args.audio)
-        except FileNotFoundError as e:
+            engine.load_audio(args.audio, stream_index=getattr(args, "audio_stream_index", None))
+        except (OSError, RuntimeError) as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
     if not args.video and not args.audio:
@@ -566,7 +566,9 @@ def main() -> None:
     # run
     p_run = subparsers.add_parser("run", help="Run with media files")
     p_run.add_argument("--video", "-v", default=None, help="Path to video file")
-    p_run.add_argument("--audio", "-a", default=None, help="Path to audio file")
+    p_run.add_argument("--audio", "-a", default=None, help="Path to audio file or media container")
+    p_run.add_argument("--audio-stream-index", type=int, default=None,
+                       help="FFmpeg stream index within --audio")
     p_run.add_argument("--effect", "-e", default=None, help="Effect name")
     p_run.add_argument("--show", default=None, help="Path to authored show YAML")
     p_run.add_argument("--duration", "-d", type=float, default=None, help="Duration in seconds")

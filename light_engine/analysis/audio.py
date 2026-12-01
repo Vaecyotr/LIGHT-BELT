@@ -99,6 +99,17 @@ class AudioAnalyzer:
             self._bass_mask = bass_mask
             self._mid_mask = mid_mask
             self._treble_mask = treble_mask
+            # Keep the 16 spectral bins ordered in the model's 3/7/6 band groups.
+            bounds = (
+                np.linspace(*self._bass_range, 4),
+                np.linspace(*self._mid_range, 8),
+                np.linspace(*self._treble_range, 7),
+            )
+            self._spectrum_masks = tuple(
+                (freqs >= lower) & (freqs < upper)
+                for band in bounds
+                for lower, upper in zip(band, band[1:])
+            )
         return self._window_cache
 
     def analyze(
@@ -126,8 +137,8 @@ class AudioAnalyzer:
         samples = samples - np.mean(samples)
 
         # Compute RMS
-        rms = float(np.sqrt(np.mean(samples ** 2)))
-        rms = min(1.0, rms * 10.0)  # Scale up for typical audio levels
+        features.raw_level = float(np.sqrt(np.mean(samples ** 2)))
+        rms = min(1.0, features.raw_level * 10.0)  # Scale up for typical audio levels
 
         # Add to history and normalize
         self._rms_history.push(rms)
@@ -154,6 +165,15 @@ class AudioAnalyzer:
         features.bass = safe_div(bass_power, max(0.0001, total_power), 0.0)
         features.mid = safe_div(mid_power, max(0.0001, total_power), 0.0)
         features.treble = safe_div(treble_power, max(0.0001, total_power), 0.0)
+        if total_power > 0.0 and not features.silence:
+            features.spectrum = tuple(
+                rms_norm * float(np.sqrt(np.sum(power[mask]) / total_power))
+                for mask in self._spectrum_masks
+            )
+            if len(spectrum) > 1:
+                peak_bin = int(np.argmax(spectrum[1:])) + 1
+                features.dominant_frequency = float(freqs[peak_bin])
+                features.dominant_magnitude = float(2 * spectrum[peak_bin] / window.sum())
 
         # Spectral flux (transient detection)
         # Normalize spectrum to unit sum to avoid amplitude-driven saturation.

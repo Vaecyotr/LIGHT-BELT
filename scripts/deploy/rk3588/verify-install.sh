@@ -31,7 +31,7 @@ printf '%s\n' '===== LIGHT-BELT RK3588 VERIFY ====='
 [[ "$(id -un)" == "$LB_USER" ]] && pass "user=$LB_USER" || fail "current user is $(id -un), expected $LB_USER"
 [[ -d "$LB_REPO" ]] && pass "repo=$LB_REPO" || fail "repo missing: $LB_REPO"
 
-for cmd in ssh avahi-resolve iw curl mpv git bluetoothctl pactl pacmd timeout; do
+for cmd in ssh avahi-resolve iw curl mpv ffmpeg ffprobe git bluetoothctl pactl pacmd timeout; do
     check_cmd "$cmd"
 done
 

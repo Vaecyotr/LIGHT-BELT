@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -117,9 +120,10 @@ class VideoReader:
 class AudioReader:
     """Read audio files and provide windowed sample access."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, stream_index: int | None = None):
         if not Path(path).exists():
             raise FileNotFoundError(f"Audio file not found: {path}")
+        self._stream_index = stream_index
         self._path = path
         self._data: Optional[np.ndarray] = None
         self._sample_rate: int = 44100
@@ -139,11 +143,14 @@ class AudioReader:
         return self._channels
 
     def open(self) -> AudioReader:
-        try:
-            sf = _soundfile()
-            self._data, self._sample_rate = sf.read(self._path, dtype="float32")
-        except Exception as e:
-            raise RuntimeError(f"Cannot open audio: {self._path}") from e
+        if self._stream_index is not None:
+            self._data = self._decode_stream()
+        else:
+            try:
+                sf = _soundfile()
+                self._data, self._sample_rate = sf.read(self._path, dtype="float32")
+            except Exception as e:
+                raise RuntimeError(f"Cannot open audio: {self._path}") from e
         if self._data.ndim == 1:
             self._channels = 1
         else:
@@ -161,6 +168,31 @@ class AudioReader:
             self._path, self._sample_rate, self._channels, self._duration,
         )
         return self
+
+    def _decode_stream(self) -> np.ndarray:
+        # Preserve the audio stream's offset relative to the media timeline.
+        command = [
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+            "-copyts", "-start_at_zero", "-i", self._path,
+            "-map", f"0:{self._stream_index}",
+            "-vn", "-sn", "-dn", "-ac", "1", "-ar", str(self._sample_rate),
+            "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "pipe:1",
+        ]
+        # A seekable mapping keeps complete soundtracks out of the renderer's heap.
+        # Closing the output pipe also interrupts FFmpeg if the renderer exits.
+        with tempfile.TemporaryFile() as pcm, tempfile.TemporaryFile() as errors:
+            try:
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as decoder:
+                    shutil.copyfileobj(decoder.stdout, pcm)
+            except OSError as exc:
+                raise RuntimeError(f"Cannot run FFmpeg for {self._path}: {exc}") from exc
+            if decoder.returncode:
+                errors.seek(0)
+                details = errors.read().decode(errors="replace").strip()
+                raise RuntimeError(f"FFmpeg could not decode audio stream {self._stream_index}: {details}")
+            if not pcm.tell():
+                raise RuntimeError(f"No audio samples decoded from stream {self._stream_index}: {self._path}")
+            return np.memmap(pcm, dtype="<f4", mode="r")
 
     def get_window(
         self, center_time: float, window_size: float

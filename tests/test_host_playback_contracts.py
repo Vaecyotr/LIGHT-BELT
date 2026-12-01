@@ -409,6 +409,63 @@ def test_observer_reads_fragmented_events_and_reports_async_error(monkeypatch):
     observer['thread'].join(2)
 
 
+def test_loading_observer_reads_past_unrelated_events_with_session_lock_held(monkeypatch):
+    monkeypatch.setattr(host, '_session_generation', 31)
+    monkeypatch.setattr(host.socket, 'AF_UNIX', 123, raising=False)
+    closed = threading.Event()
+
+    class EventSocket(ReplySocket):
+        def recv(self, size):
+            chunk = super().recv(size)
+            if not chunk:
+                closed.wait(2)
+            return chunk
+
+        def close(self):
+            closed.set()
+
+    sock = EventSocket(lambda _: [])
+    sock.chunks = iter([
+        b'{"event":"end-file","playlist_entry_id":7,"reason":"stop"}\n',
+        b'{"event":"start-file","playlist_entry_id":8}\n{"event":"tracks-changed"}\n',
+        b'{"event":"file-loaded"}\n',
+    ])
+    monkeypatch.setattr(host.socket, 'socket', lambda *_: sock)
+    with host._session_lock:
+        observer = host._start_mpv_observer('socket', 31)
+        try:
+            assert observer['loaded'].wait(1)
+            assert observer['entry_id'] == 8
+            assert observer['load_error'] is None
+        finally:
+            host._close_mpv_observer()
+    observer['thread'].join(2)
+
+
+@pytest.mark.parametrize(
+    ('tracks', 'sidecar', 'expected'),
+    [
+        ([{'type': 'audio', 'selected': False, 'ff-index': 1},
+          {'type': 'audio', 'selected': True, 'ff-index': 2}], None, ('movie.mp4', 2)),
+        ([{'type': 'audio', 'selected': True, 'ff-index': 0,
+           'external': True, 'external-filename': 'score.wav'}], 'score.wav', ('score.wav', 0)),
+        ([{'type': 'video', 'selected': True, 'ff-index': 0}], None, None),
+    ],
+)
+def test_video_analysis_uses_mpv_selected_audio(tracks, sidecar, expected):
+    client = host.MpvClient('socket', socket_factory=lambda: ReplySocket(
+        lambda rid: [json.dumps({'request_id': rid, 'error': 'success', 'data': tracks}).encode() + b'\n']))
+    assert client.video_audio_input('movie.mp4', sidecar) == expected
+
+
+def test_video_analysis_rejects_a_sidecar_that_mpv_did_not_select():
+    tracks = [{'type': 'audio', 'selected': True, 'ff-index': 1}]
+    client = host.MpvClient('socket', socket_factory=lambda: ReplySocket(
+        lambda rid: [json.dumps({'request_id': rid, 'error': 'success', 'data': tracks}).encode() + b'\n']))
+    with pytest.raises(host.MpvUnavailableError, match='score.wav'):
+        client.video_audio_input('movie.mp4', 'score.wav')
+
+
 def test_engine_health_distinguishes_early_exit_and_completed_show(monkeypatch):
     adapter = RealEngineAdapter('profile', 'socket')
     proc = MagicMock()
