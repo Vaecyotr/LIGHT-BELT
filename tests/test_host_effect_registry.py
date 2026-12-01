@@ -165,7 +165,6 @@ def test_manual_command_preserves_common_controls_and_effect_params(
     monkeypatch.setattr(engine_adapter, "_real_adapter", recorder)
     from host_services.control_preferences import ControlPreferences
     monkeypatch.setattr(engine_adapter, "_preferences", ControlPreferences(None))
-    monkeypatch.setattr(engine_adapter, "_push_brightness_scale", lambda **kwargs: None)
     monkeypatch.setattr(
         engine_adapter,
         "_valid_target_ids",

@@ -164,7 +164,7 @@ def run(port, size, stalled):
 
     def write():
         try:
-            results = apply_managed(devices, 0.5, 1, keep_off=True)
+            results = apply_managed(devices, None, 1)
         except ManagedStateError as exc:
             results = exc.attempts
         return {"confirmed": sum(d["confirmed"] for d in results)}
@@ -182,63 +182,100 @@ def run(port, size, stalled):
     if size > stalled:
         with urlopen(f"http://{devices[-1]['host']}/json/sample", timeout=2) as response:
             readback = json.load(response)
-        assert readback["state"] == {"on": False, "bri": 128}, readback
+        assert readback["state"] == {"on": False, "bri": 1}, readback
         write_result["last_healthy_applied_ms"] = round((readback["applied"] - write_start) * 1000, 1)
     assert probe["online"] == write_result["confirmed"] == size - stalled, (probe, write_result)
     print(json.dumps({"nodes": size, "stalled": stalled, "probe": probe,
                       "write": write_result}), flush=True)
 
 
-def lifecycle(http_port, ignore_live=False):
+def core_regression(case):
+    """Exercise Host routing against independent TCP and UDP endpoints."""
+    import select
     import shutil
     import tempfile
-    from types import SimpleNamespace
     from urllib.request import Request, urlopen
 
     import yaml
-
+    import probe_wled_motion as motion
     from host_services import engine_adapter as host
-    from host_services import wled_brightness
     from host_services.control_preferences import ControlPreferences
     from host_services.managed_adapter import ManagedAdapter
+    from scripts.runtime.resolve_nodes import resolve_profile
 
-    old, stable, replacement = ("127.0.0.11", "127.0.0.12", "127.0.0.13")
-    modes = {old: "unreadable", stable: "online", replacement: "online"}
+    old, stable, replacement = "127.0.0.11", "127.0.0.12", "127.0.0.13"
+    modes = {address: "online" for address in (old, stable, replacement)}
+    states = {address: {"on": True, "bri": 128, "live": False}
+              for address in modes}
+    posts = []
+    entered = threading.Event()
+    release = threading.Event()
+    release.set()
+    workers = []
+    errors = []
 
-    def local_urlopen(request, **options):
-        url = request.full_url if isinstance(request, Request) else request
-        address, operation = url.removeprefix("http://").split("/", 1)
-        rewritten = f"http://127.0.0.1:{http_port}/{modes[address]}/{address}/{operation}"
-        if isinstance(request, Request):
-            rewritten = Request(rewritten, data=request.data, headers=dict(request.header_items()),
-                                method=request.get_method())
-        return urlopen(rewritten, **options)
+    class WledFixture(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.respond(False)
 
-    def receive(udp, *, pixels, color=None, seconds=1.0):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        def do_POST(self):
+            self.respond(True)
+
+        def respond(self, post):
+            address, operation = self.path.strip("/").split("/", 1)
+            mode = modes[address]
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"]))) if post else None
+            if mode == "blocked" or mode == "post_blocked" and post:
+                entered.set()
+                release.wait(10)
+            if mode == "failed":
+                self.send_error(503)
+                return
+            state = states[address]
+            if post:
+                state.update({key: value for key, value in payload.items()
+                              if key in {"on", "bri", "live"}})
+                posts.append((address, payload, time.monotonic()))
+                body = {"success": True}
+            elif operation.endswith("/info"):
+                body = {"ver": "loopback"}
+            elif operation.endswith("/si"):
+                body = {"state": {key: state[key] for key in ("on", "bri")},
+                        "info": {"live": state["live"], "ver": "loopback"}}
+            else:
+                body = {key: state[key] for key in ("on", "bri")}
+            encoded = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
             try:
-                packet = udp.recv(4096)
-            except socket.timeout:
-                continue
-            if len(packet) == 10 + 3 * pixels and packet[0] == 0x41:
-                r, g, b = packet[10:13]
-                if (color is None or color == "red" and r > 20 and g == b == 0
-                        or color == "black" and not any(packet[10:])):
-                    return True
-        return False
+                self.wfile.write(encoded)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
 
-    def drain(udp):
-        udp.setblocking(False)
-        try:
-            for _ in range(512):
-                udp.recv(4096)
-        except BlockingIOError:
+        def log_message(self, *args):
             pass
-        finally:
-            udp.settimeout(.1)
 
-    with tempfile.TemporaryDirectory(prefix="light-belt-stage05-") as directory, ExitStack() as stack:
+    def background(operation):
+        def run():
+            try:
+                operation()
+            except BaseException as exc:
+                errors.append(exc)
+        worker = threading.Thread(target=run)
+        worker.start()
+        workers.append(worker)
+        return worker
+
+    def eventually(predicate, label, seconds=5):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(.02)
+        raise AssertionError(label)
+
+    with tempfile.TemporaryDirectory(prefix="light-belt-ddp-http-") as directory, ExitStack() as stack:
         root = Path(directory)
         source = Path(__file__).resolve().parents[3] / "config"
         profiles = root / "config/profiles"
@@ -247,110 +284,348 @@ def lifecycle(http_port, ignore_live=False):
             shutil.copyfile(source / name, profiles.parent / name)
         sockets = {}
         port = 0
-        for address in (old, stable, replacement):
-            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            udp.bind((address, port))
-            udp.settimeout(0.1)
-            port = udp.getsockname()[1]
-            sockets[address] = udp
-        path = profiles / "stage05.yaml"
+        for address in modes:
+            receiver = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            receiver.bind((address, port))
+            receiver.setblocking(False)
+            port = receiver.getsockname()[1]
+            sockets[address] = receiver
+        template = profiles / "template.yaml"
         profile = yaml.safe_load((source / "profiles/rk3588-host-service.yaml").read_text(encoding="utf-8"))
         profile["outputs"]["ddp"]["port"] = port
         profile["system"]["audio"]["source"]["kind"] = "disabled"
         for node in profile["layout"]["digital_nodes"]:
             node["port"] = port
-        path.write_text(yaml.safe_dump(profile), encoding="utf-8")
-        adapter = ManagedAdapter(str(path), str(root / "unused-mpv.sock"))
+        template.write_text(yaml.safe_dump(profile), encoding="utf-8")
+        path = profiles / "resolved.yaml"
+        addresses = {"wled-strip-32.local": old, "wled-strip-41.local": stable}
+
+        def resolve():
+            def runner(command, timeout):
+                hostname = command[-1]
+                address = addresses.get(hostname)
+                return f"{hostname}\t{address}" if address else ""
+            # The fixture's temporary directory is outside the source checkout.
+            with patch("scripts.runtime.resolve_nodes.is_git_tracked", return_value=False):
+                resolve_profile(template, path, runner)
+
+        resolve()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), WledFixture)
+        server.daemon_threads = True
+        server_thread = threading.Thread(target=server.serve_forever)
+        server_thread.start()
+        original_urlopen = urlopen
+
+        def local_urlopen(request, **options):
+            url = request.full_url if isinstance(request, Request) else request
+            address, operation = url.removeprefix("http://").split("/", 1)
+            rewritten = f"http://127.0.0.1:{server.server_port}/{address}/{operation}"
+            if isinstance(request, Request):
+                rewritten = Request(rewritten, data=request.data, headers=dict(request.header_items()),
+                                    method=request.get_method())
+            return original_urlopen(rewritten, **options)
+
+        adapter = ManagedAdapter(str(path), str(root / "mpv.sock"))
         prefs = ControlPreferences(None)
-        host._preferences = prefs
-        host._real_adapter = adapter
-        host.ENGINE_ADAPTER = "real"
-        host._valid_target_ids = frozenset({"strip_32", "strip_41"})
-        host._devices = [
-            {"device_id": f"node_{node}", "device_type": host.WLED_DEVICE_TYPE,
-             "host": address, "last_output_ms": 0}
-            for node, address in enumerate((old, stable), start=1)
-        ]
-        if ignore_live:
-            stack.enter_context(patch.object(wled_brightness, "reports_off",
-                                             lambda snapshot: snapshot["state"]["on"] is False))
-        with patch.object(host.urllib.request, "urlopen", local_urlopen):
-            try:
-                host._probe_devices()
-                red = SimpleNamespace(r=255, g=0, b=0)
-                for target in ("strip_32", "strip_41"):
-                    assert host.lights_set(target, 1.0, None, 0, red)[1] is None
-                assert receive(sockets[stable], pixels=10, color="red", seconds=25), (
-                    "HEALTHY_NODE_ORACLE", host._devices, host._wled_writes, adapter.status,
-                    adapter.ddp_destinations,
-                )
-                assert not receive(sockets[old], pixels=19, seconds=.3), "READBACK_ADMISSION_ORACLE"
+        for name, value in {
+            "ENGINE_ADAPTER": "real", "ENGINE_PROFILE_PATH": str(path),
+            "_preferences": prefs, "_real_adapter": adapter, "_audio_system": None,
+            "_session_show": None, "_lighting_error": None,
+            "_state": dict(host._state, playback_state="stopped", position_ms=0),
+            "_run_resolve_nodes": lambda **kwargs: None,
+        }.items():
+            stack.enter_context(patch.object(host, name, value))
+        stack.enter_context(patch.object(host.urllib.request, "urlopen", local_urlopen))
+        management = getattr(host, "_wled_management", None)
+        if management is not None:
+            management.start()
+        host._refresh_wled_profile(reason="loopback initial mapping", discover=False)
 
-                modes[old] = "online"
-                host._probe_devices()
-                host._reconcile_lighting()
-                assert receive(sockets[old], pixels=19, color="red"), "LATE_NODE_ORACLE"
+        def start():
+            for target in ("strip_32", "strip_41"):
+                result, error = host.effects_set(target, "single_dot", 0,
+                                                 effect_params={"speed": 10, "direction": "forward"})
+                assert error is None, (result, error)
 
-                modes[old] = "stall"
-                host._probe_devices()
-                host._reconcile_lighting()
-                time.sleep(.1)
-                drain(sockets[old])
-                drain(sockets[stable])
-                assert receive(sockets[stable], pixels=10, color="red"), "HEALTHY_DURING_HTTP_STALL_ORACLE"
-                assert not receive(sockets[old], pixels=19, seconds=.25), "HTTP_STALL_GATE_ORACLE"
+        def capture(label, first=old, duration=.8, zero_requested_at=None, second=True):
+            selected = {1: sockets[first]}
+            pixels = {1: 19}
+            if second:
+                selected[2] = sockets[stable]
+                pixels[2] = 10
+            motion.drain(selected)
+            frames = motion.capture(selected, pixels, duration)
+            motion.require_complete_frames(frames, label, minimum=10)
+            if zero_requested_at is None:
+                evidence = motion.verify_trajectory(frames, pixels, 10)
+                assert all(value["packet_interval_ms_max"] < 250 for value in evidence.values()), (label, evidence)
+            else:
+                evidence = {}
+                for node, items in frames.items():
+                    black_at = next((i for i, item in enumerate(items) if not any(item.payload)), None)
+                    assert black_at is not None and len(items[black_at:]) >= 10, (label, node)
+                    delay = items[black_at].received_at - zero_requested_at
+                    assert delay < .25 and all(not any(item.payload) for item in items[black_at:]), (
+                        label, node, delay,
+                    )
+                    evidence[node] = dict(motion.cadence(items[black_at:]),
+                                          first_black_ms=round(delay * 1000, 2))
+            print(json.dumps({"check": label, "udp": evidence}), flush=True)
+            return frames
 
-                sockets[stable].close()
-                host._probe_devices()
-                host._reconcile_lighting()
-                assert host._devices[1]["connection_confirmed"], "HTTP_WITHOUT_UDP_RECEIVER_ORACLE"
-                udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-                udp.bind((stable, port))
-                udp.settimeout(.1)
-                sockets[stable] = udp
-                assert receive(udp, pixels=10, color="red"), "UDP_RECEIVER_RECOVERY_ORACLE"
+        def warm_up():
+            start()
+            wait_first("STARTUP_DDP_ORACLE")
+            for state in states.values():
+                state["live"] = True
+            time.sleep(.15)
 
-                updated = [dict(host._devices[0], host=replacement, connection_confirmed=False),
-                           host._devices[1]]
-                with patch.object(host, "_run_resolve_nodes"), patch.object(
-                    host, "_load_layout_vocab", return_value=(host._valid_target_ids, [], updated)
-                ):
-                    assert host._refresh_wled_profile(reason="loopback endpoint changed") == {"node_1"}
-                host._probe_devices()
-                host._reconcile_lighting()
-                assert receive(sockets[replacement], pixels=19, color="red"), "ADDRESS_CHANGE_ORACLE"
-                assert not receive(sockets[old], pixels=19, seconds=.25), "OLD_ADDRESS_ORACLE"
+        def wait_first(label):
+            # Wait for the subprocess to render before measuring a fresh window.
+            def moving_packet():
+                assert adapter.sender is not None and adapter.sender.poll() is None, adapter.status
+                if not select.select([sockets[old]], [], [], 0)[0]:
+                    return False
+                return any(motion.parse_ddp(sockets[old].recv(4096), 19).payload)
 
-                host.brightness_scale_set(0.0, 0)
-                assert receive(sockets[replacement], pixels=19, color="black"), "ZERO_BRIGHTNESS_KEEPS_DDP"
-                host.control_intent("off", prefs.token)
-                assert host.control_snapshot()["lighting"]["off_status"] == "confirmed"
-                assert not receive(sockets[replacement], pixels=19, color="red", seconds=.25), "OFF_STALE_COLOR_ORACLE"
-            finally:
-                adapter.shutdown()
-    print("WLED_LOOPBACK_LIFECYCLE_PASS", flush=True)
+            eventually(moving_packet, label, seconds=20)
+
+        def refresh():
+            resolve()
+            host._refresh_wled_profile(reason="loopback mapping changed")
+
+        def no_packets(address, label):
+            motion.drain({1: sockets[address]})
+            assert not select.select([sockets[address]], [], [], .3)[0], label
+
+        def probe_and_retry():
+            host._probe_devices()
+            # Old production reasserts admission after every probe. Fixed
+            # production requests independent management work from the probe.
+            reconcile = getattr(host, "_reconcile_lighting_after_device_probe", None)
+            if reconcile is not None:
+                reconcile()
+
+        try:
+            if case == "startup":
+                modes.update({old: "failed", stable: "failed"})
+                host._probe_devices()
+                warm_up()
+                capture("FIRST_DISCOVERY_WITHOUT_HTTP")
+                modes.update({old: "blocked", stable: "blocked"})
+                release.clear()
+                entered.clear()
+                probe = background(host._probe_devices)
+                assert entered.wait(2), "HTTP_PROBE_DID_NOT_ENTER"
+                capture("DDP_WHILE_HTTP_PROBE_PENDING")
+                release.set()
+                probe.join(5)
+            else:
+                host._probe_devices()
+                warm_up()
+                capture("NORMAL_DYNAMIC_OUTPUT")
+                if case == "recovery":
+                    modes[old] = "failed"
+                    host.brightness_scale_set(.25, 0)
+                    probe_and_retry()
+                    capture("HTTP_OUTAGE_PRESERVES_DDP")
+                    assert states[old]["bri"] != 64 and states[stable]["bri"] == 64
+                    before = len(posts)
+                    def restore_http():
+                        time.sleep(.2)
+                        modes[old] = "online"
+                        probe_and_retry()
+
+                    recovery = background(restore_http)
+                    capture("HTTP_RECOVERY_PRESERVES_DDP")
+                    recovery.join(5)
+                    assert not recovery.is_alive()
+                    eventually(lambda: states[old]["bri"] == 64, "LATEST_BRIGHTNESS_NOT_RESTORED")
+                    assert all(payload.get("on") is not False and "live" not in payload
+                               for _, payload, _ in posts[before:]), "RECOVERY_MUST_NOT_TURN_OFF_OR_EXIT_REALTIME"
+                elif case == "routes":
+                    addresses["wled-strip-32.local"] = replacement
+                    refresh()
+                    time.sleep(.15)
+                    capture("ADDRESS_CHANGE", first=replacement)
+                    no_packets(old, "OLD_ADDRESS_STILL_RECEIVES")
+                    addresses.pop("wled-strip-32.local")
+                    refresh()
+                    time.sleep(.15)
+                    no_packets(replacement, "DISABLED_NODE_STILL_RECEIVES")
+                    selected = {2: sockets[stable]}
+                    motion.drain(selected)
+                    frames = motion.capture(selected, {2: 10}, .8)
+                    motion.require_complete_frames(frames, "UNAFFECTED_NODE", minimum=10)
+                    motion.verify_trajectory(frames, {2: 10}, 10)
+                    addresses.update({"wled-strip-32.local": replacement,
+                                      "wled-strip-41.local": replacement})
+                    refresh()
+                    time.sleep(.15)
+                    no_packets(replacement, "CONFLICTED_ADDRESS_STILL_RECEIVES")
+                    motion.drain({2: sockets[stable]})
+                    assert not motion.capture({2: sockets[stable]}, {2: 10}, .3)[2], "CONFLICT_OLD_ADDRESS"
+                    addresses["wled-strip-41.local"] = stable
+                    refresh()
+                    capture("CONFLICT_RECOVERY", first=replacement)
+                elif case == "intent":
+                    modes[old] = "post_blocked"
+                    release.clear()
+                    entered.clear()
+                    host.brightness_scale_set(.75, 0)
+                    assert entered.wait(3), "BRIGHTNESS_POST_DID_NOT_ENTER"
+                    modes[old] = "online"
+                    capture("DDP_DURING_BRIGHTNESS_POST")
+                    zero_requested_at = time.perf_counter()
+                    host.brightness_scale_set(0, 0)
+                    capture("ZERO_IGNORES_STALLED_HTTP", zero_requested_at=zero_requested_at)
+                    host.control_intent("off", prefs.token)
+                    eventually(lambda: host.control_snapshot()["lighting"]["off_status"] == "confirmed",
+                               "OFF_NOT_CONFIRMED_WHILE_OLD_POST_PENDING")
+                    no_packets(old, "OFF_STALE_DDP")
+                    release.set()
+                    eventually(lambda: states[old]["on"] and states[old]["bri"] == 191,
+                               "OLD_POST_DID_NOT_APPLY_AFTER_CURRENT_OFF")
+                    probe_and_retry()
+                    eventually(lambda: not states[old]["on"] and not states[stable]["on"],
+                               "LATE_BRIGHTNESS_OVERRIDES_OFF")
+                    no_packets(old, "LATE_POST_RESTARTED_DDP")
+                    print("LATE_POST_AFTER_TIMEOUT_RECONCILED", flush=True)
+
+                    prefs.set_intent("manual", prefs.token)
+                    host.brightness_scale_set(.5, 0)
+                    wait_first("RESTORED_DDP_ORACLE")
+                    capture("RESTORE_AFTER_OFF")
+                    with patch.object(adapter, "_close_sender", side_effect=OSError("injected stop failure")):
+                        try:
+                            host.control_intent("off", prefs.token)
+                        except OSError as exc:
+                            assert str(exc) == "injected stop failure", exc
+                        else:
+                            raise AssertionError("STOP_FAILURE_NOT_EXERCISED")
+                        time.sleep(.1)
+                        no_packets(old, "STOP_FAILURE_STALE_DDP")
+                        no_packets(stable, "STOP_FAILURE_STALE_PEER_DDP")
+                    host._reconcile_lighting()
+
+                    if hasattr(socket, "AF_UNIX"):
+                        from socketserver import StreamRequestHandler, ThreadingUnixStreamServer
+
+                        # Feed the production renderer a controlled mpv IPC clock.
+                        # The clock is a fixture. The rendered Show, DDP and Host
+                        # natural-end transition use the production implementations.
+                        ended = threading.Event()
+                        resumed = threading.Event()
+                        began = time.monotonic()
+
+                        class ClockFixture(StreamRequestHandler):
+                            def handle(self):
+                                for line in self.rfile:
+                                    request = json.loads(line)
+                                    properties = {
+                                        "playback-time": time.monotonic() - began if resumed.is_set() else 0.0,
+                                        "pause": not resumed.is_set(),
+                                        "idle-active": ended.is_set(),
+                                        "eof-reached": ended.is_set(),
+                                    }
+                                    reply = {"request_id": request["request_id"], "error": "success",
+                                             "data": properties[request["command"][1]]}
+                                    self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+                        clock = stack.enter_context(ThreadingUnixStreamServer(str(root / "mpv.sock"), ClockFixture))
+                        clock.daemon_threads = True
+                        clock_worker = threading.Thread(target=clock.serve_forever, daemon=True)
+                        clock_worker.start()
+                        stack.callback(clock_worker.join, 2)
+                        stack.callback(clock.shutdown)
+                        show_path = root / "loopback-show.yaml"
+                        show_path.write_text(yaml.safe_dump({
+                            "schema_version": 2,
+                            "show": {
+                                "id": "loopback",
+                                "duration": 30,
+                                "defaults": {"fade_in": 0, "fade_out": 0, "blend": "replace"},
+                                "cues": [{
+                                    "id": f"moving-{target}", "start": 0, "end": 30,
+                                    "target": {"type": "digital_strip", "id": target},
+                                    "effect": {"mode": "fixed", "id": "single_dot",
+                                               "intensity": 1, "speed": 1, "params": {"speed": 10}},
+                                    "color": {"mode": "solid", "color": [1, 1, 1]},
+                                } for target in ("strip_32", "strip_41")],
+                            },
+                        }), encoding="utf-8")
+                        host._session_show = {"show_yaml": str(show_path),
+                                              "media_path": str(root / "source.wav"),
+                                              "_engine_duration_ms": 30000}
+                        host._state.update(playback_state="playing", duration_ms=30000)
+                        host.control_intent("follow", prefs.token)
+                        wait_first("SHOW_DDP_ORACLE")
+                        began = time.monotonic()
+                        resumed.set()
+                        capture("SHOW_DYNAMIC_OUTPUT")
+                    else:
+                        # Windows' bundled interpreter has no AF_UNIX. Drive
+                        # the Host's end transition with a live production sender.
+                        prefs.set_intent("manual", prefs.token)
+                        host.brightness_scale_set(.5, 0)
+                        wait_first("PRE_END_DDP_ORACLE")
+                        capture("OUTPUT_BEFORE_HOST_NATURAL_END")
+                        prefs.set_intent("follow", prefs.token)
+                        host._state.update(playback_state="playing", duration_ms=30000)
+                    motion.drain({1: sockets[old]})
+                    if hasattr(socket, "AF_UNIX"):
+                        ended.set()
+                    else:
+                        host._finalize_natural_end(host._session_generation)
+                    tail = motion.capture({1: sockets[old]}, {1: 19}, .7)[1]
+                    black = next((i for i, item in enumerate(tail) if not any(item.payload)), None)
+                    assert black is not None and all(not any(item.payload) for item in tail[black:]), (
+                        "PROGRAM_END_BLACK_ORACLE", len(tail),
+                    )
+                    if hasattr(socket, "AF_UNIX"):
+                        host._finalize_natural_end(host._session_generation)
+                    no_packets(old, "PROGRAM_END_STALE_DDP")
+                    eventually(lambda: not states[old]["on"] and not states[stable]["on"],
+                               "PROGRAM_END_LOCAL_STATE_NOT_OFF")
+                    print("PROGRAM_END_BLACK_AND_STOP", flush=True)
+            assert not errors, errors
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(12)
+            if management is not None:
+                management.close()
+            adapter.shutdown()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(2)
+    print(f"WLED_CORE_{case.upper()}_PASS", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
-    parser.add_argument("--ignore-live", action="store_true")
+    parser.add_argument("--core", choices=("startup", "recovery", "routes", "intent"))
     parser.add_argument("--cases", nargs="+", default=["9:0", "9:8", "9:9", "32:24"])
     args = parser.parse_args()
     if args.serve:
         serve()
         return
     os.environ["NO_PROXY"] = "127.0.0.1"
+    if args.core:
+        core_regression(args.core)
+        return
+    if args.lifecycle:
+        for case in ("startup", "recovery", "routes", "intent"):
+            core_regression(case)
+        return
     with subprocess.Popen([sys.executable, __file__, "--serve"], stdout=subprocess.PIPE,
                           text=True) as server:
         try:
             port = int(server.stdout.readline())
-            if args.lifecycle:
-                lifecycle(port, args.ignore_live)
-            else:
-                for case in args.cases:
-                    run(port, *map(int, case.split(":")))
+            for case in args.cases:
+                run(port, *map(int, case.split(":")))
         finally:
             # The isolated WSL process can inherit an ignored SIGTERM.
             server.kill()

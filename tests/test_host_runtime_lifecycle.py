@@ -484,9 +484,6 @@ def test_device_wait_keeps_rest_ready_and_software_conflict_does_not(tmp_path, m
         status={}, seek_generation=0, sender=None, configure=lighting_commands.append,
     ))
     monkeypatch.setattr(engine_adapter, "_devices", [])
-    monkeypatch.setattr(engine_adapter, "_confirmed_off_hosts", frozenset())
-    monkeypatch.setattr(engine_adapter, "_off_request_submitted", False)
-    monkeypatch.setattr(engine_adapter, "_power_error", None)
     for method in ("startup", "shutdown", "_reconcile_lighting", "observe_media", "_probe_devices"):
         monkeypatch.setattr(engine_adapter, method, lambda: None)
     monkeypatch.setattr("host_services.bluetooth.create_backend", lambda **_kwargs: object())

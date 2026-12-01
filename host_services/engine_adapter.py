@@ -25,6 +25,7 @@ from functools import wraps
 from typing import Any, Callable
 from light_engine.effects import get_effect_registration, list_effect_registrations
 from .runtime_health import WAYLAND_WINDOW_PROPERTIES, fullscreen_wayland_size
+from .wled_brightness import WledManagement
 from .config import (
     SCENE_MAX_COUNT, SCENE_FILE_PATH, SHOWS_MANIFEST_PATH,
     ENGINE_PROFILE_PATH, ENGINE_ADAPTER, VIDEO_DETECT_ENABLED, MANAGED_PULSE_AUDIO,
@@ -124,52 +125,54 @@ _valid_target_ids, _capability_targets, _devices = _load_layout_vocab()
 def _refresh_wled_profile(*, reason: str, discover=True) -> set[str]:
     """Refresh endpoint facts while preserving the stable logical layout."""
     global _valid_target_ids, _capability_targets, _devices
-    global _wled_profile_revision, _confirmed_off_hosts
+    global _wled_profile_revision
     if ENGINE_ADAPTER != "real":
         return set()
     if discover:
         _run_resolve_nodes()
     else:
         _run_resolve_nodes(discover=False)
-    with _session_lock, _profile_refresh_lock:
-        old_devices = {d["device_id"]: d for d in _devices}
-        old_hosts = {d["device_id"]: d.get("host") for d in _devices}
-        from light_engine.config import Config as _Cfg
-        _Cfg.reset()
-        new_ids, new_caps, new_devs = _load_layout_vocab()
-        new_hosts = {d["device_id"]: d.get("host") for d in new_devs}
-        new_enabled = {d["device_id"]: d.get("enabled", True) for d in new_devs}
-        for device in new_devs:
-            previous = old_devices.get(device["device_id"], {})
-            if (previous.get("host") == device.get("host")
-                    and previous.get("enabled", True) == device.get("enabled", True)):
-                for key in ("status", "connection_confirmed", "last_seen_ms", "last_output_ms", "error_code"):
-                    if key in previous:
-                        device[key] = previous[key]
-        changed = {
-            device_id
-            for device_id in old_hosts.keys() | new_hosts.keys()
-            if old_hosts.get(device_id) != new_hosts.get(device_id)
-            or old_devices.get(device_id, {}).get("enabled", True) != new_enabled.get(device_id)
-        }
-        _valid_target_ids = new_ids
-        _capability_targets = new_caps
-        _devices = new_devs
-        if changed:
-            _wled_profile_revision += 1
-            _confirmed_off_hosts = None
-            _log.info(
-                "%s: updated %d device IPs: %s",
-                reason,
-                len(changed),
-                ", ".join(
-                    f"{device_id}: {old_hosts.get(device_id)} -> {new_hosts.get(device_id)}"
-                    for device_id in sorted(changed)
-                ),
-            )
-    if changed and _real_adapter is not None:
-        with _session_lock:
-            _prepare_wled_destinations(allow_additions=False)
+    with _session_lock:
+        with _profile_refresh_lock:
+            old_devices = {d["device_id"]: d for d in _devices}
+            old_hosts = {d["device_id"]: d.get("host") for d in _devices}
+            from light_engine.config import Config as _Cfg
+            _Cfg.reset()
+            new_ids, new_caps, new_devs = _load_layout_vocab()
+            new_hosts = {d["device_id"]: d.get("host") for d in new_devs}
+            new_enabled = {d["device_id"]: d.get("enabled", True) for d in new_devs}
+            for device in new_devs:
+                previous = old_devices.get(device["device_id"], {})
+                if (previous.get("host") == device.get("host")
+                        and previous.get("enabled", True) == device.get("enabled", True)):
+                    for key in ("status", "connection_confirmed", "last_seen_ms", "last_output_ms", "error_code"):
+                        if key in previous:
+                            device[key] = previous[key]
+            changed = {
+                device_id
+                for device_id in old_hosts.keys() | new_hosts.keys()
+                if old_hosts.get(device_id) != new_hosts.get(device_id)
+                or old_devices.get(device_id, {}).get("enabled", True) != new_enabled.get(device_id)
+            }
+            _valid_target_ids = new_ids
+            _capability_targets = new_caps
+            _devices = new_devs
+            if changed:
+                _wled_profile_revision += 1
+                _log.info(
+                    "%s: updated %d device IPs: %s",
+                    reason,
+                    len(changed),
+                    ", ".join(
+                        f"{device_id}: {old_hosts.get(device_id)} -> {new_hosts.get(device_id)}"
+                        for device_id in sorted(changed)
+                    ),
+                )
+            if changed:
+                devices = _enabled_wled_devices()
+                _wled_management.set_devices(devices)
+        if changed and getattr(_real_adapter, "command", None):
+            _publish_wled_destinations(devices)
     return changed
 
 
@@ -379,118 +382,12 @@ def _live_position_ms() -> int:
         return _state["position_ms"]
 
 
-def _write_wled(scale: float | None, *, keep_off: bool = False, devices=None) -> None:
-    from . import wled_brightness
-
-    global _wled_writes
-    if devices is None:
-        devices = _enabled_wled_devices()
-    try:
-        attempts = wled_brightness.apply_managed(devices, scale, WLED_HTTP_TIMEOUT_S, keep_off=keep_off)
-    except wled_brightness.ManagedStateError as exc:
-        _wled_writes = exc.attempts
-        raise
-    else:
-        _wled_writes = attempts or []
-
-
-def _prepare_wled_destinations(*, allow_additions: bool) -> None:
-    """Retire obsolete addresses before provisioning newly observed nodes."""
-    global _brightness_error
+def _publish_wled_destinations(devices) -> None:
     adapter = _real_adapter
-    if not hasattr(adapter, "set_ddp_destinations"):
-        return
-    confirmed = adapter.ddp_destinations or {}
-    candidates = {
-        d["device_id"].removeprefix("node_"): d
-        for d in _enabled_wled_devices() if d.get("connection_confirmed")
-    }
-    retained = {
-        node: device["host"] for node, device in candidates.items()
-        if confirmed.get(node) == device["host"]
-    }
-    _pending_wled_brightness.intersection_update(
-        (candidates[node]["device_id"], host) for node, host in retained.items()
-    )
-    adapter.set_ddp_destinations(retained)
-    additions = [d for node, d in candidates.items() if node not in retained]
-    if not additions or not allow_additions:
-        return
-    try:
-        _write_wled(_preference("brightness") or None, keep_off=True, devices=additions)
-    except RuntimeError as exc:
-        _brightness_error = str(exc)
-    else:
-        _brightness_error = None
-    approved = {attempt["host"] for attempt in _wled_writes if attempt["confirmed"]}
-    retained.update({
-        node: d["host"] for node, d in candidates.items() if d["host"] in approved
-    })
-    adapter.set_ddp_destinations(retained)
-
-
-def _push_brightness_scale(*, keep_off=False, retry_pending=False) -> None:
-    """Apply positive brightness to admitted routes or stage it with power off."""
-    from .wled_brightness import ManagedStateError
-
-    global _brightness_error, _pending_wled_brightness
-    pending = _pending_wled_brightness
-    _pending_wled_brightness = set()
-    if (ENGINE_ADAPTER != "real" or _real_adapter is None
-            or (_preferences and _preferences.data["intent"] == "off")):
-        return
-    scale = _preference("brightness")
-    if not keep_off and getattr(_real_adapter, "sender", None) is None:
-        return
-    devices = _enabled_wled_devices()
-    managed_routes = not keep_off and hasattr(_real_adapter, "set_ddp_destinations")
-    if managed_routes:
-        if _real_adapter.sender.poll() is not None:
-            return
-        destinations = _real_adapter.ddp_destinations or {}
-        devices = [d for d in devices
-                   if destinations.get(d["device_id"].removeprefix("node_")) == d["host"]]
-    if retry_pending:
-        if not managed_routes:
-            return
-        devices = [d for d in devices if (d["device_id"], d["host"]) in pending]
-    if scale == 0 or not devices:
-        return
-    try:
-        _write_wled(scale, keep_off=keep_off, devices=devices)
-    except RuntimeError as exc:
-        _brightness_error = str(exc)
-        if managed_routes:
-            confirmed = ({(d["device_id"], d["host"]) for d in exc.attempts if d["confirmed"]}
-                         if isinstance(exc, ManagedStateError) else set())
-            _pending_wled_brightness = {(d["device_id"], d["host"]) for d in devices} - confirmed
-        _log.warning("WLED brightness write was not fully confirmed: %s", exc)
-    else:
-        _brightness_error = None
-
-
-def _push_wled_off() -> None:
-    """Prevent WLED returning to lit local state after the sender stops."""
-    global _power_error, _confirmed_off_hosts, _off_request_submitted
-    if _real_adapter is None:
-        return
-    from .wled_brightness import ManagedStateError
-    devices = _enabled_wled_devices()
-    if not devices:
-        _off_request_submitted = False
-        _confirmed_off_hosts = frozenset()
-        _power_error = None
-        return
-    try:
-        _write_wled(None)
-    except RuntimeError as exc:
-        _off_request_submitted = isinstance(exc, ManagedStateError) and exc.submitted
-        _confirmed_off_hosts = None
-        _power_error = str(exc)
-        raise
-    _off_request_submitted = True
-    _power_error = None
-    _confirmed_off_hosts = frozenset(d["host"] for d in devices)
+    if hasattr(adapter, "set_ddp_destinations"):
+        adapter.set_ddp_destinations({
+            d["device_id"].removeprefix("node_"): d["host"] for d in devices
+        })
 
 
 def _enabled_wled_devices():
@@ -503,36 +400,35 @@ import urllib.request
 from contextlib import closing, suppress
 
 def _probe_devices() -> None:
-    """Collect one batch, then publish it for unchanged device endpoints."""
+    """Collect one HTTP batch for unchanged endpoints and reconcile local state."""
     from concurrent.futures import ThreadPoolExecutor
-    from .wled_brightness import MAX_HTTP_WORKERS, reports_off
+    from .wled_brightness import MAX_HTTP_WORKERS
 
     global _devices
-    global _confirmed_off_hosts, _power_error
     t = _now_ms()
-    with _session_lock:
-        prefs = _preferences
-        off_token = prefs.token if prefs and prefs.data["intent"] == "off" else None
-        confirmed = _confirmed_off_hosts
-        with _profile_refresh_lock:
-            revision = _wled_profile_revision
-            devices = _devices.copy()
+    with _profile_refresh_lock:
+        revision = _wled_profile_revision
+        devices = _devices.copy()
+    confirmed = _wled_management.confirmed()
 
     def probe(d):
-        off = False
         if not d.get("enabled", True):
             return d, {"status": "offline", "connection_confirmed": False,
-                       "error_code": "MDNS_UNRESOLVED"}, off
-        host = d.get("host")
+                       "error_code": "MDNS_UNRESOLVED"}, None
+        host = d["host"]
+        snapshot = None
         try:
-            endpoint = "si" if off_token is not None else "info"
+            endpoint = "si" if host in confirmed else "info"
             with closing(urllib.request.urlopen(
                 f"http://{host}/json/{endpoint}", timeout=WLED_HTTP_TIMEOUT_S,
             )) as response:
                 payload = json.load(response)
-                if off_token is not None:
-                    off = reports_off(payload)
-                elif not isinstance(payload, dict) or not isinstance(payload.get("ver"), str):
+                if endpoint == "si":
+                    info = payload["info"]
+                    snapshot = payload
+                else:
+                    info = payload
+                if not isinstance(info, dict) or not isinstance(info.get("ver"), str):
                     raise ValueError("invalid WLED information response")
             result = {"status": "online", "connection_confirmed": True,
                       "last_seen_ms": t, "error_code": None}
@@ -542,7 +438,7 @@ def _probe_devices() -> None:
         except (OSError, urllib.error.URLError):
             result = {"status": "offline", "connection_confirmed": False,
                       "error_code": "WLED_UNREACHABLE"}
-        return d, result, off
+        return d, result, snapshot
 
     candidates = [d for d in devices if not d.get("enabled", True)
                   or (d.get("device_type") == WLED_DEVICE_TYPE and d.get("host"))]
@@ -550,6 +446,7 @@ def _probe_devices() -> None:
     if candidates:
         with ThreadPoolExecutor(max_workers=min(MAX_HTTP_WORKERS, len(candidates))) as executor:
             updates = list(executor.map(probe, candidates))
+
     def endpoint_key(d):
         return d.get("device_id"), d.get("host"), d.get("enabled", True)
 
@@ -558,20 +455,11 @@ def _probe_devices() -> None:
         if revision != _wled_profile_revision:
             return
         _devices = [{**d, **by_endpoint.get(endpoint_key(d), {})} for d in _devices]
-    if off_token is not None:
-        with _session_lock:
-            if (prefs is _preferences and prefs.token == off_token
-                    and prefs.data["intent"] == "off"
-                    and revision == _wled_profile_revision
-                    and confirmed is _confirmed_off_hosts):
-                off_readback = {d.get("host") for d, _, off in updates if off}
-                hosts = frozenset(d["host"] for d in _enabled_wled_devices())
-                if hosts <= off_readback:
-                    _confirmed_off_hosts = hosts
-                    _power_error = None
-                else:
-                    _confirmed_off_hosts = None
-                    _power_error = "WLED off state is not confirmed"
+    _wled_management.observe(confirmed, {
+        d["host"]: snapshot for d, result, snapshot in updates
+        if snapshot is not None and result["connection_confirmed"]
+    })
+
 
 def _record_ddp_submissions(report: dict) -> None:
     global _devices
@@ -599,13 +487,9 @@ _real_adapter = None
 _preferences = None
 _audio_system = None
 _route_gate = False
-_power_error = None
 _lighting_error = None
-_confirmed_off_hosts = None
-_off_request_submitted = False
-_wled_writes = []
-_brightness_error = None
-_pending_wled_brightness: set[tuple[str, str]] = set()
+_wled_management = WledManagement(WLED_HTTP_TIMEOUT_S)
+
 
 def _init_real_adapter():
     global _real_adapter
@@ -928,17 +812,19 @@ def get_brightness_scale() -> dict:
 
 
 def brightness_scale_set(brightness_scale: float, transition_ms: float) -> tuple[dict, None]:
-    if _preferences:
-        _preferences.save(brightness=brightness_scale)
-    else:
-        _state["brightness_scale"] = brightness_scale
-    _push_brightness_scale()
-    return {
-        "brightness_scale": _preference("brightness"),
-        "transition_ms": transition_ms,
-        "accepted": True,
-        "output_error": _brightness_error,
-    }, None
+    with _session_lock:
+        if _preferences:
+            _preferences.save(brightness=brightness_scale)
+        else:
+            _state["brightness_scale"] = brightness_scale
+        _reconcile_lighting()
+        scale, _, error, _ = _wled_management.status()
+        return {
+            "brightness_scale": _preference("brightness"),
+            "transition_ms": transition_ms,
+            "accepted": True,
+            "output_error": error if scale else None,
+        }, None
 
 
 # ══════════════════════════════════════════════
@@ -988,9 +874,6 @@ def _serialized_session(fn):
     return wrapped
 
 
-brightness_scale_set = _serialized_session(brightness_scale_set)
-
-
 def _reconcile_lighting(*, playing=False, start_ms=None, wait=False):
     global _lighting_error
     if _preferences is None or _real_adapter is None:
@@ -1012,23 +895,7 @@ def _reconcile_lighting(*, playing=False, start_ms=None, wait=False):
             _lighting_error = None
 
 
-def _reconcile_lighting_after_device_probe():
-    global _brightness_error, _wled_writes
-
-    with _session_lock:
-        previous_writes = _wled_writes
-        error = _reconcile_lighting()
-        if error is None and _pending_wled_brightness:
-            admission_writes = _wled_writes if _wled_writes is not previous_writes else []
-            admission_error = _brightness_error if admission_writes else None
-            _push_brightness_scale(retry_pending=True)
-            if admission_writes and _wled_writes is not admission_writes:
-                _wled_writes = admission_writes + _wled_writes
-                _brightness_error = "; ".join(filter(None, (admission_error, _brightness_error))) or None
-
-
-def _sync_lighting(*, playing=False, start_ms=None, wait=False):
-    global _confirmed_off_hosts
+def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=False):
     if _preferences is None or _real_adapter is None:
         return
     with _session_lock:
@@ -1055,41 +922,27 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False):
                 role = "show"
         elif intent == "off":
             role = "none"
-        if role == "none":
-            _pending_wled_brightness.clear()
         spec = {"role":role,"role_on_video_end":after_end,"show":show,
                 "video_generation":_session_generation,"seek_generation":adapter.seek_generation,
                 "targets":list(_preferences.data["targets"].values()) if role=="manual" else [],
                 "mode":_preferences.data["mode"],"program_playing":bool(show and playback == "playing"),
                 "mic_sender":os.environ.get("LIGHT_BELT_MIC_SENDER")}
         spec["target"] = _lighting_audio_target(spec)
-        if _preference("brightness") == 0:
+        scale = _preference("brightness")
+        if scale == 0:
             spec["brightness_zero"] = True
-        had_sender = adapter.sender is not None
-        hosts = frozenset(d["host"] for d in _enabled_wled_devices())
-        if intent == "off":
+        devices = _enabled_wled_devices()
+        if role == "none":
             try:
                 adapter.configure(spec)
             finally:
-                if hasattr(adapter, "set_ddp_destinations"):
-                    adapter.set_ddp_destinations({})
-                if had_sender or hosts != _confirmed_off_hosts:
-                    _push_wled_off()
+                if ENGINE_ADAPTER == "real":
+                    _wled_management.request(devices, None, reassert=reassert_off)
         else:
-            if role != "none":
-                if hasattr(adapter, "set_ddp_destinations"):
-                    _prepare_wled_destinations(allow_additions=True)
-                elif not had_sender:
-                    _push_brightness_scale(keep_off=True)
-            adapter.configure(spec, wait=wait and role != "none")
-            if role == "none" and hasattr(adapter, "set_ddp_destinations"):
-                adapter.set_ddp_destinations({})
-            if role == "none" and (had_sender or (
-                ENGINE_ADAPTER == "real" and hosts and hosts != _confirmed_off_hosts
-            )):
-                _push_wled_off()
-            elif role != "none":
-                _confirmed_off_hosts = None
+            if ENGINE_ADAPTER == "real":
+                _wled_management.request(devices, scale)
+            _publish_wled_destinations(devices)
+            adapter.configure(spec, wait=wait)
 
 
 def _program_analysis_target(show, audio_tracks):
@@ -1433,21 +1286,15 @@ def control_mode(mode):
 
 
 def control_intent(intent, token):
-    global _confirmed_off_hosts, _off_request_submitted
     with _session_lock:
         try:
             _preferences.set_intent(intent, token)
         except OSError:
-            if intent=="off":
-                _confirmed_off_hosts = None
-                _off_request_submitted = False
+            if intent == "off":
                 _preferences.emergency_off()
                 _reconcile_lighting()
             raise
-        if intent == "off":
-            _confirmed_off_hosts = None
-            _off_request_submitted = False
-        _sync_lighting()
+        _sync_lighting(reassert_off=intent == "off")
 
 
 def control_snapshot():
@@ -1499,13 +1346,12 @@ def control_snapshot():
             speaker["kind"] = "phone"
         else:
             speaker["kind"] = "program" if program_audible else "none"
+        management_scale, confirmed, management_error, wled_writes = _wled_management.status()
+        power_error = management_error if management_scale is None else None
         off_status = None
         if prefs.data["intent"] == "off":
-            hosts = frozenset(d["host"] for d in _enabled_wled_devices())
-            if hosts and _confirmed_off_hosts == hosts and not _power_error:
-                off_status = "confirmed"
-            else:
-                off_status = "unknown" if _power_error else "requested"
+            off_confirmed = management_scale is None and confirmed
+            off_status = "confirmed" if off_confirmed else ("unknown" if power_error else "requested")
         return {"video":{"state":playback,"volume":_preference("volume"),
                          "user_muted":_preference("muted")}, "speaker":speaker,
                 "bluetooth":facts.get("bluetooth",{"available":False,"devices":[]}),
@@ -1514,19 +1360,20 @@ def control_snapshot():
                 **({"program_audio": program_audio} if MANAGED_PULSE_AUDIO else {}),
                 "lighting":{"intent":prefs.data["intent"],"intent_token":prefs.token,
                             "off_status":off_status,
-                            "off_submitted":bool(off_status and _off_request_submitted),
+                            "off_submitted":bool(off_status and management_scale is None
+                                                 and any(result["submitted"] for result in wled_writes)),
                             "effective_role":status.get("effective_role","none"),
-                            "phase":"fault" if (_power_error or _lighting_error) else status.get("role_phase","idle"),
+                            "phase":"fault" if (power_error or _lighting_error) else status.get("role_phase","idle"),
                             "brightness":_preference("brightness"),
-                            "reason":_power_error or _lighting_error or status.get("reason"),
-                            "brightness_error": _brightness_error,
+                            "reason":power_error or _lighting_error or status.get("reason"),
+                            "brightness_error": management_error if management_scale else None,
                             "node_submissions": {
                                 f"node_{node_id}": {k: v for k, v in result.items() if k != "host"}
                                 for node_id, result in status.get("node_submissions", {}).items()
                             },
                             "wled_writes": [
                                 {k: v for k, v in result.items() if k != "host"}
-                                for result in _wled_writes
+                                for result in wled_writes
                             ],
                             "auxiliary_reason": getattr(_real_adapter, "_aux_error", None)},
                 "analysis":dict(status.get("audio") or {"phase":"waiting","effective":None},
@@ -2126,7 +1973,6 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
             _preferences.save(brightness=BRIGHTNESS_SCALE_DEFAULT)
         else:
             _state["brightness_scale"] = BRIGHTNESS_SCALE_DEFAULT
-        _push_brightness_scale()
     result = _playback_data()
     if auxiliary_error:
         result["auxiliary_error"] = auxiliary_error
@@ -2973,19 +2819,17 @@ def shutdown() -> None:
         _watchdog_thread.join(timeout=_WATCHDOG_INTERVAL_S + MpvClient._SEND_TIMEOUT_S + 1)
         if not _watchdog_thread.is_alive():
             _watchdog_thread = None
+    errors = []
     with _session_lock:
         _session_generation += 1
         _session_show = None
-        errors = []
         if _real_adapter is not None:
             try:
                 _real_adapter.shutdown()
             except (RuntimeError, OSError) as exc:
                 errors.append(str(exc))
-            try:
-                _push_wled_off()
-            except (RuntimeError, OSError) as exc:
-                _log.warning("WLED shutdown safety state unconfirmed: %s", exc)
+            if ENGINE_ADAPTER == "real":
+                _wled_management.request(_enabled_wled_devices(), None, reassert=True)
         with _program_audio_lock:
             if _mpv_proc is not None:
                 from .config import MPV_SOCKET_PATH
@@ -2995,8 +2839,11 @@ def shutdown() -> None:
                     errors.append(str(exc))
             else:
                 _mpv = None
-        if errors:
-            raise RuntimeError("shutdown cleanup failed: " + "; ".join(errors))
+    management_error = _wled_management.close()
+    if management_error:
+        _log.warning("WLED shutdown safety state unconfirmed: %s", management_error)
+    if errors:
+        raise RuntimeError("shutdown cleanup failed: " + "; ".join(errors))
 
 
 def _ensure_mpv_at_startup() -> None:
@@ -3076,5 +2923,6 @@ def startup() -> None:
         return
     _media_observation.update(graphical_session=False, mpv_ipc=False)
     _state.update(video_available=False, audio_available=False)
+    _wled_management.start()
     _start_natural_end_watchdog()
     _start_deferred_re_resolve()

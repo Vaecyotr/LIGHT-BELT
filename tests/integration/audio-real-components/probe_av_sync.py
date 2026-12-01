@@ -557,7 +557,7 @@ def main():
             return target
 
         with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
-                patch.object(host, "_prepare_wled_destinations", lambda **_: adapter.set_ddp_destinations(destinations)), \
+                patch.object(host, "_publish_wled_destinations", lambda _: adapter.set_ddp_destinations(destinations)), \
                 patch.object(host, "_lighting_audio_target", wrong_source if FAULT in {"source", "stale"} else choose), \
                 patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), compositor(root, 800, 600):
             try:

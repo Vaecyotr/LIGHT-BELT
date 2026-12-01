@@ -49,9 +49,9 @@ the Host Agent and must be verified against real BlueZ callbacks and device
 properties; deployment string checks alone are not pairing evidence. Device
 behavior remains **NOT HARDWARE VERIFIED**.
 
-WLED state changes use `host_services/wled_brightness.py::apply_managed` as the
-single production HTTP write path. It records POST submission separately from
-per-node readback confirmation and propagates partial failures. Explicit off
+WLED local-state changes use the independent HTTP manager in
+`host_services/wled_brightness.py`. It records POST submission separately from
+per-node readback confirmation and reports partial failures in control status. Explicit off
 requires both `state.on == false` and `info.live == false`; brightness updates
 while off preserve power-off state. A zero brightness scale is represented by
 managed black frames and never by a `bri: 0` power command. An API response

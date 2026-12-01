@@ -178,7 +178,7 @@ def exercise_lighting_during_stop(root, endpoint, adapter):
         target = {"target_id": "strip_32", "effect_type": "static", "color": [1, 0, 0]}
         preferences.set_intent("manual", preferences.token, targets={"strip_32": target})
         with patch.object(adapter, "_profile", str(profile)), patch.object(
-            host, "_prepare_wled_destinations", lambda **_: adapter.set_ddp_destinations({1: "127.0.0.1"}),
+            host, "_publish_wled_destinations", lambda _: adapter.set_ddp_destinations({1: "127.0.0.1"}),
         ):
             assert host._reconcile_lighting(playing=True, wait=True) is None, adapter.status
             wait_for(lambda: find_frame(red), "manual light did not emit red DDP before Stop")

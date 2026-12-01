@@ -97,7 +97,15 @@ class ManagedAdapter:
     def configure(self, spec, *, wait=False):
         with self.changed:
             if spec["role"] == "none":
-                self._close_sender()
+                try:
+                    self._close_sender()
+                except (OSError, RuntimeError):
+                    self.command = None
+                    try:
+                        self.set_ddp_destinations({})
+                    except OSError:
+                        _log.exception("Unable to clear DDP destinations after sender stop failed")
+                    raise
                 return
             if self.sender is not None and self.sender.poll() is not None:
                 if self.command == spec and self.status["role_phase"] in (
@@ -229,6 +237,9 @@ class ManagedAdapter:
                     proc.stdin.close()
                 except BrokenPipeError:
                     pass
+                except OSError:
+                    _kill_proc(proc)
+                    raise
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -334,10 +345,6 @@ class ManagedAdapter:
             from . import engine_adapter as host
 
             self.last_recovery = time.monotonic()
-            try:
-                host._push_wled_off()
-            except RuntimeError as exc:
-                _log.warning("WLED state unconfirmed after sender exit: %s", exc)
             self.command = None
             host._reconcile_lighting()
 

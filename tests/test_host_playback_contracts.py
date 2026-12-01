@@ -373,7 +373,6 @@ def test_real_start_waits_for_seek_before_starting_engine(monkeypatch):
     monkeypatch.setattr(host, '_find_show', lambda _: {'duration_ms': 10000, 'media_path': 'movie.mp4'})
     monkeypatch.setattr(host, '_validate_playback_content', lambda _: None)
     monkeypatch.setattr(host, '_refresh_wled_profile', lambda **_: None)
-    monkeypatch.setattr(host, '_push_brightness_scale', lambda: None)
     calls = []
     real = MagicMock()
     real.on_playback_start.side_effect = lambda *_: calls.append('engine')

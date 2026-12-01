@@ -102,9 +102,10 @@ def test_disabled_devices_are_never_probed_or_sent_http_output(monkeypatch) -> N
     calls: list[object] = []
     monkeypatch.setattr(engine_adapter.urllib.request, "urlopen", lambda *args, **kwargs: calls.append(args) or None)
     monkeypatch.setattr(engine_adapter, "_now_ms", lambda: 99)
-    monkeypatch.setattr(wled_brightness, "apply_managed", lambda devices, scale, *args, **kwargs: calls.append((scale, devices)))
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "_real_adapter", SimpleNamespace(sender=object()))
+    management = wled_brightness.WledManagement(0.1)
+    monkeypatch.setattr(engine_adapter, "_wled_management", management)
 
     engine_adapter._probe_devices()
     engine_adapter._record_ddp_submissions({
@@ -114,8 +115,13 @@ def test_disabled_devices_are_never_probed_or_sent_http_output(monkeypatch) -> N
         },
     })
     disabled, enabled = engine_adapter._devices
-    engine_adapter._push_brightness_scale()
-    engine_adapter._push_wled_off()
+    devices = engine_adapter._enabled_wled_devices()
+    assert [device["device_id"] for device in devices] == ["node_2"]
+    management.start()
+    try:
+        management.request(devices, None)
+    finally:
+        management.close()
 
     assert disabled["status"] == "offline"
     assert disabled["connection_confirmed"] is False
@@ -123,6 +129,7 @@ def test_disabled_devices_are_never_probed_or_sent_http_output(monkeypatch) -> N
     assert disabled["last_output_ms"] == 17
     assert enabled["last_output_ms"] == 99
     assert all("wled-strip-32.local" not in str(call) for call in calls)
+    assert len(calls) == 2
 
 
 def test_enabled_custom_udp_v3_device_skips_wled_http_but_records_output(monkeypatch) -> None:
@@ -135,13 +142,11 @@ def test_enabled_custom_udp_v3_device_skips_wled_http_but_records_output(monkeyp
     calls: list[object] = []
     monkeypatch.setattr(engine_adapter.urllib.request, "urlopen", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(engine_adapter, "_now_ms", lambda: 123)
-    monkeypatch.setattr(wled_brightness, "apply_managed", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "_real_adapter", SimpleNamespace(sender=object()))
 
     engine_adapter._probe_devices()
-    engine_adapter._push_brightness_scale()
-    engine_adapter._push_wled_off()
+    assert not engine_adapter._enabled_wled_devices()
     engine_adapter._record_ddp_submissions({
         "submitted_ms": 123,
         "node_submissions": {"1": {"host": custom["host"], "submitted": True}},
@@ -194,7 +199,6 @@ def test_playback_starts_without_waiting_for_discovery(monkeypatch) -> None:
         lambda _show_id: {"show_id": "demo", "duration_ms": 1_000, "media_path": None},
     )
     monkeypatch.setattr(engine_adapter, "_mpv", None)
-    monkeypatch.setattr(engine_adapter, "_push_brightness_scale", lambda: None)
 
     data, error = engine_adapter.playback_play("demo", None)
 
@@ -213,7 +217,6 @@ def test_manual_command_uses_profile_and_updates_the_managed_sender(monkeypatch)
     )
     monkeypatch.setattr(engine_adapter, "_preferences", ControlPreferences(None))
     monkeypatch.setattr(engine_adapter, "_real_adapter", renderer)
-    monkeypatch.setattr(engine_adapter, "_push_brightness_scale", lambda **kwargs: None)
     monkeypatch.setattr(engine_adapter, "_valid_target_ids", frozenset({"strip_11"}))
 
     _, error = engine_adapter.lights_set("strip_11", 0.8, None, 0)
@@ -236,7 +239,6 @@ def test_playback_reset_resumes_without_waiting_for_discovery(monkeypatch) -> No
         lambda *, reason: events.append(("refresh", reason)) or set(),
     )
     monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setattr(engine_adapter, "_push_brightness_scale", lambda: None)
 
     data, error = engine_adapter.playback_reset()
 

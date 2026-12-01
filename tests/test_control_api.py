@@ -4,25 +4,49 @@ import pytest
 from host_services.main import app
 
 
-def test_production_idle_confirms_black_before_any_sender(tmp_path, monkeypatch):
+@pytest.fixture
+def wled_management(monkeypatch):
+    from host_services import engine_adapter as host
+    from host_services.wled_brightness import WledManagement
+
+    management = WledManagement(0.1)
+    management.start()
+    monkeypatch.setattr(host, "_wled_management", management)
+    yield management
+    management.close()
+
+
+def wait_for_wled(management):
+    with management._changed:
+        assert management._changed.wait_for(lambda: not management._inflight, timeout=3)
+
+
+def test_production_idle_confirms_black_before_any_sender(
+    tmp_path, monkeypatch, wled_management,
+):
+    import io
     from types import SimpleNamespace
     from unittest.mock import Mock
     from host_services import engine_adapter as host
     from host_services.control_preferences import ControlPreferences
 
     adapter = SimpleNamespace(sender=None, seek_generation=0, configure=Mock())
-    write = Mock()
     for name, value in {
         "ENGINE_ADAPTER": "real", "_preferences": ControlPreferences(tmp_path),
         "_real_adapter": adapter, "_session_show": None, "_audio_system": None,
-        "_devices": [{"host": "192.0.2.2", "device_type": host.WLED_DEVICE_TYPE}],
-        "_confirmed_off_hosts": None, "_power_error": None, "_off_request_submitted": False,
-        "_write_wled": write,
+        "_devices": [{"device_id": "node_1", "host": "192.0.2.2",
+                      "device_type": host.WLED_DEVICE_TYPE}],
     }.items():
         monkeypatch.setattr(host, name, value)
+    fetch = Mock(side_effect=lambda request, **kwargs: io.BytesIO(
+        b'{"state":{"on":false},"info":{"live":false}}'
+    ))
+    monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
     host._reconcile_lighting()
     host._reconcile_lighting()
-    write.assert_called_once_with(None)
+    wait_for_wled(wled_management)
+    assert sum(not isinstance(call.args[0], str) for call in fetch.call_args_list) == 1
+    assert wled_management.status()[1]
     assert all(call.args[0]["role"] == "none" for call in adapter.configure.call_args_list)
 
 
@@ -46,7 +70,6 @@ def test_managed_render_failure_does_not_undo_or_mask_a_successful_video_pause(
     monkeypatch.setattr(host, "_session_show", {"show_yaml": "show.yaml", "media_path": "program.mp4"})
     monkeypatch.setattr(host, "_active_mpv", lambda: player)
     monkeypatch.setattr(host, "_state", dict(host._state, playback_state="playing"))
-    monkeypatch.setattr(host, "_power_error", None)
     monkeypatch.setattr(host, "_lighting_error", None)
     result, error = host.playback_pause()
     assert error is None and result["playback_state"] == "paused"
@@ -59,42 +82,38 @@ def test_managed_render_failure_does_not_undo_or_mask_a_successful_video_pause(
     assert host.control_snapshot()["lighting"]["phase"] != "fault"
 
 
-def test_persisted_off_is_reasserted_when_host_starts_without_a_renderer(
-    tmp_path, monkeypatch
+def test_persisted_off_is_retried_when_host_starts_without_a_renderer(
+    tmp_path, monkeypatch, wled_management,
 ):
+    import io
     from types import SimpleNamespace
     from unittest.mock import Mock
-    from host_services import engine_adapter as host, wled_brightness
+    from host_services import engine_adapter as host
     from host_services.control_preferences import ControlPreferences
 
     ControlPreferences(tmp_path).set_intent("off", None)
     monkeypatch.setattr(host, "_preferences", ControlPreferences(tmp_path))
-    monkeypatch.setattr(
-        host,
-        "_real_adapter",
-        SimpleNamespace(
-            sender=None,
-            seek_generation=0,
-            configure=Mock(),
-        ),
-    )
-    monkeypatch.setattr(
-        host, "_devices", [{"host": "192.0.2.2", "device_type": host.WLED_DEVICE_TYPE}]
-    )
-    monkeypatch.setattr(host, "_power_error", None)
-    monkeypatch.setattr(host, "_lighting_error", None)
-    write = Mock(side_effect=[RuntimeError("unreachable light"), None])
-    monkeypatch.setattr(host, "_confirmed_off_hosts", None)
-    monkeypatch.setattr(wled_brightness, "apply_managed", write)
+    monkeypatch.setattr(host, "ENGINE_ADAPTER", "real")
+    monkeypatch.setattr(host, "_real_adapter",
+                        SimpleNamespace(sender=None, seek_generation=0, configure=Mock(), status={}))
+    monkeypatch.setattr(host, "_devices", [
+        {"device_id": "node_1", "host": "192.0.2.2", "device_type": host.WLED_DEVICE_TYPE},
+    ])
+    fetch = Mock(side_effect=[OSError("unreachable light"), io.BytesIO(b'{"ver":"test"}'),
+                             io.BytesIO(b'{}'),
+                             io.BytesIO(b'{"state":{"on":false},"info":{"live":false}}')])
+    monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
     host._reconcile_lighting()
-    assert write.call_count == 1 and host._power_error == "unreachable light"
+    wait_for_wled(wled_management)
+    assert host.control_snapshot()["lighting"]["off_status"] == "unknown"
+    host._probe_devices()
+    wait_for_wled(wled_management)
+    assert host.control_snapshot()["lighting"]["off_status"] == "confirmed"
     host._reconcile_lighting()
-    assert write.call_count == 2 and host._power_error is None
-    host._reconcile_lighting()
-    assert write.call_count == 2
+    assert fetch.call_count == 4
 
 
-def test_same_wled_address_is_rechecked_after_reboot(tmp_path, monkeypatch):
+def test_same_wled_address_is_rechecked_after_reboot(tmp_path, monkeypatch, wled_management):
     import io
     import json
     from types import SimpleNamespace
@@ -108,12 +127,10 @@ def test_same_wled_address_is_rechecked_after_reboot(tmp_path, monkeypatch):
         seek_generation=0, sender=None, configure=Mock(),
         status={"role_phase": "idle", "effective_role": "none"},
     )
-    device = {"host": "192.0.2.1", "device_type": host.WLED_DEVICE_TYPE}
+    device = {"device_id": "node_1", "host": "192.0.2.1", "device_type": host.WLED_DEVICE_TYPE}
     for name, value in {
         "_preferences": prefs, "_real_adapter": adapter, "_audio_system": None,
-        "_devices": [device], "_confirmed_off_hosts": None,
-        "_off_request_submitted": False,
-        "_power_error": None, "_lighting_error": None,
+        "_devices": [device], "ENGINE_ADAPTER": "real", "_lighting_error": None,
     }.items():
         monkeypatch.setattr(host, name, value)
     state = {"on": True, "uptime": 200, "live": True}
@@ -123,31 +140,35 @@ def test_same_wled_address_is_rechecked_after_reboot(tmp_path, monkeypatch):
         if not isinstance(request, str):
             payload = json.loads(request.data)
             writes.append(payload)
-            state.update(payload)
+            state.update(on=payload["on"])
             return io.BytesIO(b'{"success":true}')
         return io.BytesIO(json.dumps({
             "on": state["on"], "state": {"on": state["on"]},
-            "info": {"uptime": state["uptime"], "live": state["live"]},
+            "info": {"ver": "test", "uptime": state["uptime"], "live": state["live"]},
         }).encode())
 
     monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
     host._reconcile_lighting()
+    wait_for_wled(wled_management)
     lighting = host.control_snapshot()["lighting"]
     assert lighting["off_submitted"] is True
     assert lighting["off_status"] == "unknown"
     state["live"] = False
     host._probe_devices()
-    host._reconcile_lighting()
+    wait_for_wled(wled_management)
     assert host.control_snapshot()["lighting"]["off_status"] == "confirmed"
-    assert writes == [{"on": False, "v": False}]
+    off = {"on": False, "live": False, "v": False}
+    assert writes == [off, off]
     state.update(on=True, uptime=1)
     host._probe_devices()
-    host._reconcile_lighting()
+    wait_for_wled(wled_management)
     assert state["on"] is False
-    assert writes == [{"on": False, "v": False}, {"on": False, "v": False}]
+    assert writes == [off, off, off]
 
 
-def test_swapped_wled_addresses_do_not_inherit_in_flight_off_readback(monkeypatch):
+def test_swapped_wled_addresses_do_not_inherit_in_flight_off_readback(
+    monkeypatch, wled_management,
+):
     import io
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -162,85 +183,36 @@ def test_swapped_wled_addresses_do_not_inherit_in_flight_off_readback(monkeypatc
     adapter = SimpleNamespace(sender=None, seek_generation=0, configure=Mock())
     for name, value in {
         "_preferences": prefs, "_real_adapter": adapter, "_devices": [first, second],
-        "_confirmed_off_hosts": None, "_power_error": None, "ENGINE_ADAPTER": "real",
+        "ENGINE_ADAPTER": "real", "_wled_profile_revision": 0,
         "_valid_target_ids": frozenset(), "_capability_targets": [],
         "_run_resolve_nodes": lambda: None, "_load_layout_vocab": lambda: (frozenset(), [], swapped),
     }.items():
         monkeypatch.setattr(host, name, value)
 
-    def read_old_endpoint(*args, **kwargs):
-        host._refresh_wled_profile(reason="addresses reassigned during probe")
-        return io.BytesIO(b'{"state":{"on":false},"info":{"live":false}}')
+    posts = []
+    probing = False
+    def fetch(request, **kwargs):
+        if not isinstance(request, str):
+            posts.append(request.full_url)
+        elif probing and request.endswith(".1/json/si"):
+            host._refresh_wled_profile(reason="addresses reassigned during probe")
+        return io.BytesIO(b'{"state":{"on":false},"info":{"live":false,"ver":"test"}}')
 
-    monkeypatch.setattr(host.urllib.request, "urlopen", read_old_endpoint)
-    host._probe_devices()
-    write = Mock()
-    monkeypatch.setattr(host, "_write_wled", write)
+    monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
     host._sync_lighting()
-
-    write.assert_called_once_with(None)
-
-
-@pytest.mark.parametrize("admission_failure", (False, True))
-def test_brightness_only_powers_admitted_wled_and_retries_failed_write(monkeypatch, admission_failure):
-    from types import SimpleNamespace
-    from host_services import engine_adapter as host, wled_brightness
-    from host_services.control_preferences import ControlPreferences
-
-    devices = [
-        {"device_id": f"node_{index}", "host": f"192.0.2.{index}",
-         "device_type": host.WLED_DEVICE_TYPE, "connection_confirmed": index <= 2}
-        for index in (1, 2, 3)
-    ]
-    adapter = SimpleNamespace(
-        sender=SimpleNamespace(poll=lambda: None), seek_generation=0,
-        ddp_destinations={"1": devices[0]["host"], "2": devices[1]["host"]},
-        set_ddp_destinations=lambda destinations: None, configure=lambda *args, **kwargs: None,
-    )
-    prefs = ControlPreferences(None)
-    prefs.set_intent("music", prefs.token)
-    for name, value in {
-        "_preferences": prefs, "_real_adapter": adapter, "_devices": devices,
-        "_wled_writes": [], "_brightness_error": None, "ENGINE_ADAPTER": "real",
-    }.items():
-        monkeypatch.setattr(host, name, value)
-    monkeypatch.setattr(host, "_pending_wled_brightness", set())
-    writes = []
-
-    def write(devices, scale, timeout, *, keep_off):
-        writes.append((tuple(d["device_id"] for d in devices), scale, keep_off))
-        attempts = [
-            {"device_id": d["device_id"], "host": d["host"], "submitted": True,
-             "confirmed": not keep_off and (d["device_id"] != "node_1" or len(writes) > 1)}
-            for d in devices
-        ]
-        if keep_off:
-            raise wled_brightness.ManagedStateError("new node still live", attempts=attempts)
-        if len(writes) == 1:
-            raise wled_brightness.ManagedStateError("one readback failed", attempts=attempts)
-        return attempts
-
-    monkeypatch.setattr(wled_brightness, "apply_managed", write)
-    host.brightness_scale_set(0.25, 0)
-    assert writes == [(("node_1", "node_2"), 0.25, False)]
-    if admission_failure:
-        host._devices[2]["connection_confirmed"] = True
-    host._reconcile_lighting_after_device_probe()
-    if admission_failure:
-        assert writes == [(("node_1", "node_2"), 0.25, False),
-                          (("node_3",), 0.25, True), (("node_1",), 0.25, False)]
-        assert host._brightness_error == "new node still live"
-        assert [(d["device_id"], d["confirmed"]) for d in host._wled_writes] == [
-            ("node_3", False), ("node_1", True),
-        ]
-        return
-    host._reconcile_lighting_after_device_probe()
-    assert writes == [(("node_1", "node_2"), 0.25, False), (("node_1",), 0.25, False)]
+    wait_for_wled(wled_management)
+    assert len(posts) == 2
+    probing = True
+    host._probe_devices()
+    probing = False
+    wait_for_wled(wled_management)
+    assert sorted(posts[2:]) == ["http://192.0.2.1/json/state", "http://192.0.2.2/json/state"]
+    assert wled_management.status()[1]
 
 
 @pytest.mark.parametrize(("scale", "playing"), [(0.25, True), (0.25, False), (0.0, True)])
-def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
-    tmp_path, monkeypatch, scale, playing
+def test_restore_reapplies_brightness_saved_while_off_when_starting_ddp(
+    tmp_path, monkeypatch, scale, playing, wled_management,
 ):
     import io
     import json
@@ -251,7 +223,7 @@ def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
 
     prefs = ControlPreferences(tmp_path)
     prefs.set_intent("off", None)
-    device = {"host": "192.0.2.1", "device_type": host.WLED_DEVICE_TYPE}
+    device = {"device_id": "node_1", "host": "192.0.2.1", "device_type": host.WLED_DEVICE_TYPE}
     player = Mock()
     calls = []
     renderer = SimpleNamespace(
@@ -263,8 +235,7 @@ def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
     for name, value in {
         "_preferences": prefs, "_real_adapter": renderer, "_audio_system": None,
         "_session_show": {"show_yaml": "show.yaml", "media_path": "program.mp4"},
-        "_devices": [device], "_confirmed_off_hosts": frozenset({device["host"]}),
-        "_power_error": None, "_mpv": player, "_route_gate": False,
+        "_devices": [device], "_mpv": player, "_route_gate": False,
         "_state": dict(host._state, playback_state="playing" if playing else "stopped",
                        position_ms=3200, volume=0.2),
     }.items():
@@ -277,13 +248,15 @@ def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
             state.update(payload)
             calls.append(("post", payload))
         return io.BytesIO(json.dumps({
-            **state, "state": state, "info": {"live": False}
+            **state, "state": state, "info": {"live": False, "ver": "test"}
         }).encode())
 
     monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
     monkeypatch.setattr(host, "ENGINE_ADAPTER", "real")
     assert host.brightness_scale_set(scale, 0)[1] is None
-    assert calls == [("configure", "none", scale == 0)]
+    wait_for_wled(wled_management)
+    assert calls[0] == ("configure", "none", scale == 0)
+    assert calls[1:] == [("post", {"on": False, "live": False, "v": False})]
     calls.clear()
     host.control_intent("follow", prefs.token)
     if not playing:
@@ -291,12 +264,52 @@ def test_restore_reapplies_brightness_saved_while_off_before_starting_ddp(
         calls.clear()
         host._state["playback_state"] = "playing"
         host._reconcile_lighting()
-    expected = [("post", {"on": False, "bri": 64, "v": False})] if scale else []
-    assert calls == expected + [("configure", "show", scale == 0)]
+    wait_for_wled(wled_management)
+    expected = [("post", {"on": True, "bri": 64, "v": False})] if scale else []
+    assert [c for c in calls if c[0] == "configure"] == [("configure", "show", scale == 0)]
+    assert [c for c in calls if c[0] == "post"] == expected
     assert prefs.data["brightness"] == scale
     assert host._state["position_ms"] == 3200 and host._state["volume"] == 0.2
     assert prefs.data["mode"] == "auto"
     assert not player.mock_calls
+
+
+def test_latest_brightness_is_managed_when_renderer_preparation_fails(
+    monkeypatch, wled_management,
+):
+    import io
+    import threading
+    from types import SimpleNamespace
+    from host_services import engine_adapter as host
+    from host_services.control_preferences import ControlPreferences
+    from host_services.managed_adapter import EnginePreparationError
+
+    prefs = ControlPreferences(None)
+    prefs.set_intent("music", None)
+    prefs.save(brightness=0.25)
+    applied = threading.Event()
+
+    def configure(spec, *, wait):
+        assert wait and spec["role"] == "music"
+        assert applied.wait(1)
+        raise EnginePreparationError("injected preparation failure")
+
+    def fetch(request, **kwargs):
+        if not isinstance(request, str):
+            applied.set()
+        return io.BytesIO(b'{"on":true,"bri":64}')
+
+    for name, value in {
+        "_preferences": prefs, "ENGINE_ADAPTER": "real",
+        "_real_adapter": SimpleNamespace(seek_generation=0, configure=configure),
+        "_devices": [{"device_id": "node_1", "host": "192.0.2.1",
+                      "device_type": host.WLED_DEVICE_TYPE}],
+    }.items():
+        monkeypatch.setattr(host, name, value)
+    monkeypatch.setattr(host.urllib.request, "urlopen", fetch)
+    assert host._reconcile_lighting(wait=True) == "injected preparation failure"
+    wait_for_wled(wled_management)
+    assert wled_management.status()[1]
 
 
 def test_phone_gate_preserves_program_mute_and_volume_when_user_changes_them(

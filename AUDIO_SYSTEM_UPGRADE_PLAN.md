@@ -15,10 +15,10 @@
   登记或 APP Pair/JWT/Refresh 认证。
 - Host 使用统一的 managed 架构和唯一生产灯光 sender/DDP writer。节目、
   独立音乐和手动效果在同一发送者内交接，不启动第二个生产输出所有者。
-- WLED 的亮度与电源写入统一走
-  `host_services/wled_brightness.py::apply_managed`。每节点分别记录命令
+- WLED 的亮度与电源写入由 `host_services/wled_brightness.py`
+  独立处理，DDP 目的地由有效设备映射决定。每节点分别记录命令
   是否提交和设备读回是否确认；POST 失败、GET 错误、读回不符可区分，部分
-  失败向调用方传播。关灯确认要求 `state.on=false` 且 `info.live=false`。
+  失败在控制状态中报告。关灯确认要求 `state.on=false` 且 `info.live=false`。
   关灯期间调亮度保持关灯；零亮度通过 managed 黑帧表达，不发送 `bri=0`
   作为关机命令。API `accepted` 不代表节点提交、读回确认或实际显光。
 - 蓝牙配对由 Host 的真实 BlueZ Agent 管理。部署文本或配置中出现相关

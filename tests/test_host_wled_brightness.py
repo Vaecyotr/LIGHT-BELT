@@ -35,7 +35,7 @@ def test_scale_zero_uses_positive_brightness_and_confirms(monkeypatch):
     assert result[0]["submitted"] and result[0]["confirmed"]
 
 
-def test_keep_off_stores_brightness_and_checks_both_off_signals(monkeypatch):
+def test_off_exits_realtime_and_checks_both_off_signals(monkeypatch):
     calls = []
 
     def open_url(request, timeout):
@@ -46,9 +46,8 @@ def test_keep_off_stores_brightness_and_checks_both_off_signals(monkeypatch):
         return Response({})
 
     monkeypatch.setattr(wled.urllib.request, "urlopen", open_url)
-    result = wled.apply_managed([{"id": "strip", "host": "lamp"}], 0.5,
-                                0.5, keep_off=True)
-    assert json.loads(calls[0].data) == {"v": False, "on": False, "bri": 128}
+    result = wled.apply_managed([{"id": "strip", "host": "lamp"}], None, 0.5)
+    assert json.loads(calls[0].data) == {"v": False, "on": False, "live": False}
     assert calls[1] == "http://lamp/json/si"
     assert result[0]["confirmed"] is True
 

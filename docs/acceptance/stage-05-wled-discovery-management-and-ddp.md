@@ -6,9 +6,8 @@
 
 | 问题 | 判决 | 证据范围 |
 | --- | --- | --- |
-| F04 · D/S1，地址更换期间旧读回 | **已确认并修复。** 旧代码用 IPv4 集合确认关灯。在两个逻辑节点交换地址时，集合相等，换址前发起的读回可被新映射采用并跳过关灯命令。 | 回归让地址更换发生在查询发出后、响应返回前，旧实现跳过关灯，修复后向当前映射提交关灯。Profile 代际、逻辑节点、地址、启用状态和关灯意图共同限制读回有效期。 |
-| F04 · D/S1，亮度操作绕过新节点准入 | **已确认并修复。** 已有 sender 时，旧亮度写入会对所有可解析节点发出 `on:true`。已准入节点中一次部分写失败也可能在常规轮询稳定后一直保留旧亮度。 | 正亮度写仅送往已准入的当前端点。未准入端点由现有 `keep_off` 流程获得最新亮度。部分失败按节点由现有设备轮询再次应用，目标退出、关灯、停止和零亮度终止旧请求。 |
-| F04 · R/S1，已准入节点的 HTTP 暂断 | **保留准入合同，待现场验证。** `/json/info` 失去管理证据后，当前策略从 DDP 候选移除该节点。迟到或换址节点须重新通过 `keep_off=True` 写入并读回。 | TCP 与 UDP 的失效可独立复现。根据现场固件、亮度与超时退回、关灯及实际显光决定是否解耦已准入节点。没有新的 IP 回退或发现手段。 |
+| F04 · D/S1，HTTP 中断屏蔽 DDP | **已修复软件输出链路。** 有效设备映射直接决定 DDP 目的地。首次发现、HTTP 超时和恢复期间，sender 按当前灯光意图持续输出。已删除首次准入、退准入、重新准入和以关灯及读回为前提的流程。 | 在包含 PR #14 的修复前基线 `aa65640`，HTTP 503 时独立接收器在 20 秒内收不到任何 DDP。修复使用真实 managed sender 和独立 UDP 接收器复验。 |
+| F04 · D/S1，HTTP 恢复、换址及迟到请求 | **已修复 Host 管理流程。** 正亮度和关灯由独立 HTTP 工作者处理。同一地址的写入按顺序执行，映射或意图变化后取消未发出的旧操作，丢弃旧读回。周期查询重试未确认的当前写入并校正读回偏差。 | 验证恢复期间的 DDP 连续性、有效路由更新、零亮度黑帧、主动关灯和节目结束。HTTP 对端可在客户端超时后应用已收到的旧 POST。此时周期读回发现偏差后重申当前意图。 |
 | F10 · D/S2 | **已确认并修复串行等待及无界写入资源增长。** 九节点中的八个超时曾把健康节点排到约 8 秒后。查询和写入现在各用最多 16 个并行 HTTP 任务。节点数仍由 Profile 决定。 | 真 TCP 连接和独立响应端测量。保留单轮快照发布、每节点结果与写后读回。大于并发窗口时仍会分批。 |
 | F11 · C/S3 | **保留当前生产 Profile 合同。** 一节点一输出、`strip_<label>` 推导 mDNS。 | 通用 Layout、PhysicalMapping、DDP 输出和维护 Profile 各自保有原有表达能力。 |
 | 生产像素 · D/S2 | **已实施五项明确配置。** `12/22/32/43/44` 为 `75/75/19/35/35`。 | 清单 42 的配置经用户确认归属现有 `strip_44`。模板、生成配置、物理映射和 DDP 长度在软件层核对。 |
@@ -16,11 +15,11 @@
 
 ## 身份、输出和兼容
 
-主路径是 [生产模板](../../config/profiles/rk3588-host-service.yaml) → [Avahi 解析器](../../scripts/runtime/resolve_nodes.py) → [Host endpoint 快照与准入](../../host_services/engine_adapter.py) → [写入与读回](../../host_services/wled_brightness.py) → [单 managed sender](../../light_engine/managed.py) → [DDP writer](../../light_engine/outputs/ddp_output.py)。正常一次成功查询证明当轮 HTTP 可达。POST 提交、关灯或亮度读回、Host UDP 提交、接收端收到数据和物理显光分别具有独立判据。
+DDP 路径由生产模板、Avahi 解析器、Host 有效设备映射、managed sender 和 DDP writer 组成。HTTP 查询发布管理可达性，独立的管理工作者处理正亮度和关灯。POST 提交、管理读回、Host UDP 提交、接收端收到数据和物理显光各有独立判据。 [Host 路由](../../host_services/engine_adapter.py) · [HTTP 管理](../../host_services/wled_brightness.py) · [DDP writer](../../light_engine/outputs/ddp_output.py)
 
 [阶段 00](stage-00-runtime-baseline.md) 的部署软件健康与外设独立性、[阶段 01](stage-01-audio-output-policy.md) 的原生 PulseAudio 图及录音保护、[阶段 02](stage-02-bluetooth-admission-and-recovery.md) 的配对准入和唯一手机路由沿用原验收。阶段 05 的生产行为修改集中在设备轮询、管理写入与端点状态，媒体时钟、PA/BlueZ 和播放器控制仍由原实现负责。APP V1、Phase 40 作者语言、冻结节目与维护 Profile 的兼容由相关专项和回归核对。
 
-解析器使用 IPv4 正向 mDNS，并在同一运行快照有重复 IP 时禁用冲突节点。单节点未解析时保留 APP target，移除该节点 DDP；地址变化后由 Host 更新 sender 的目标快照，新地址使用当前意图重新准入。周期发现仍为启动后约 5 秒、正常轮次之后再等 15 秒。系统级 resolver 执行错误保留错误并退避。当前实现保留最近已安装的路由快照，直至有新的发现结果或管理探测将节点移出，无法证明故障窗口内旧 IP 的实际持有者。另需验证同一 mDNS 名称由两台物理设备争用时实际 Avahi 的结果；生产使用 `avahi-resolve -4 -n` 返回的单次解析答案。无新增 HTTP 设备身份识别规则。 [Avahi 0.8 命令源码](https://github.com/avahi/avahi/blob/v0.8/avahi-utils/avahi-resolve.c)
+解析器使用 IPv4 正向 mDNS，并在同一运行快照有重复 IP 时禁用冲突节点。单节点未解析时保留 APP target，移除该节点 DDP；地址变化后由 Host 更新 sender 的目标快照，新地址立即接收当前意图产生的 DDP 数据。周期发现仍为启动后约 5 秒、正常轮次之后再等 15 秒。系统级 resolver 执行错误保留错误并退避。当前实现保留最近已安装的路由快照，直至下一份有效的发现结果，无法证明故障窗口内旧 IP 的实际持有者。另需验证同一 mDNS 名称由两台物理设备争用时实际 Avahi 的结果；生产使用 `avahi-resolve -4 -n` 返回的单次解析答案。无新增 HTTP 设备身份识别规则。 [Avahi 0.8 命令源码](https://github.com/avahi/avahi/blob/v0.8/avahi-utils/avahi-resolve.c)
 
 生产使用 RGB24，以下字节数为 DDP 负载，每包另有 10 字节头。各目标继续使用对应 `wled-strip-<label>.local`，节点仍为一条 `output_id: 1`。GPIO16 是配置元数据。解析入口和 `one_output_wled` 校验共同保证生产约束，通用 DDP 按 output ID 拼接多个逻辑输出，单包 1,440 字节通道分块，维护 Profile 另有现行协议。实际更换板应先确认铭牌、mDNS 和电气输出对应。
 
@@ -38,17 +37,37 @@
 
 共 279 组。清单中标为 42 的像素要求归属现有节点 3 的 `strip_44`，其 mDNS 名称为 `wled-strip-44.local`，继续使用右侧视频区及现有节目和 APP 目标。节点 3 的完整 DDP 数据报为 10 字节头加 105 字节 RGB24 负载。阶段 04 的 AV 探针按目标绑定三个 UDP 接收地址，使 12 与 22 在长度相同后仍各自独立判色。
 
+## F04 软件验收补充
+
+回环使用生产 resolver 的地址判定、Host 控制入口、managed Engine 子进程及真实 UDP sender。独立 UDP 接收器核验 RGB24 长度、PUSH、序号和移动像素轨迹。HTTP 对端使用可控故障夹具。
+
+| 用例 | 独立观测 |
+| --- | --- |
+| 首次发现与请求未返回 | HTTP 503 时两节点各收到 17 帧，均有 9 个不同像素位置。HTTP 查询等待时各收到 18 帧。 |
+| HTTP 中断与恢复 | 恢复窗口跨过 HTTP 状态切换，两节点各收到 22 帧，所测最大包间隔 48.86 ms。待处理亮度恢复到 64，恢复窗口未出现关灯或退出 realtime 的写入。 |
+| 换址、禁用和冲突 | 新地址收到正确灯带长度与轨迹，旧地址、禁用地址和冲突地址在检查窗口内无 UDP 报文。单节点禁用时其余有效节点持续输出。 |
+| 零亮度、主动关灯、迟到请求和节目结束 | POST 挂起期间两节点继续接收动态帧。零亮度首个黑帧分别在 17.50、17.64 ms 到达。旧 POST 在新 OFF 确认后才应用的故障注入中，后续探测恢复 OFF，DDP 没有重启。注入 sender 停止异常时，路由仍撤销。Host 自然结束路径发送黑帧并停止。 |
+
+Windows 四组回环退出 0，用时 60.62 s。相同探针的 `--core startup` 在旧基线 `aa65640` 退出 1，用时 23.62 s。该轮 sender 进程持续存活，独立接收器在 20 s 内没有收到有效彩色帧。Jammy 的 `--core intent` 退出 0，用时 23.90 s。生产 sender 从受控 mpv IPC 读取推进中的 Show 时钟，两节点各收到 23 帧，并在 EOF 后发出末尾黑帧及停止。受影响模块既有专项加准备失败回归共 188 项通过，退出 0，用时 64.27 s。测试窗口的回环时序描述本次软件测量。现场设备由固件决定如何处理已收取的旧 POST，持续观测负责纠正设备本地状态漂移。
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+.\.python\Scripts\python.exe tests/integration/audio-real-components/probe_wled_management.py --lifecycle
+```
+
 ## WLED 与显示组件证据
 
 现有交付和演示记录未识别在用九块 WLED 的确切 firmware tag、构建与有效设置。以公开 `v0.14.4` 作一个版本化参考。该版本 DDP 解码读取字节偏移和长度、识别 RGB/RGBW、按配置过滤部分迟到序号并更新实时状态。PUSH 设置待刷新标记；主循环在距上次 `show()` 大于 15 ms 时处理这个标记，超时时退回。多个包可能在一次 show 前更新缓冲区。LED bus 的驱动可能异步发出，并应用电流限制。设备报告的 FPS 来源于 `show()` 时基。 [DDP 接收](https://github.com/wled/WLED/blob/v0.14.4/wled00/e131.cpp#L9-L48) · [实时进入、退出和调度](https://github.com/wled/WLED/blob/v0.14.4/wled00/udp.cpp#L143-L218) · [主循环和本地效果](https://github.com/wled/WLED/blob/v0.14.4/wled00/wled.cpp#L31-L112) · [LED 输出与 FPS](https://github.com/wled/WLED/blob/v0.14.4/wled00/FX_fcn.cpp#L1244-L1282)
 
-参考版本从关灯进入实时模式时可取回 `briLast`，`force max brightness`、主分段及 override 也可改变效果。JSON `live:false` 在该版本显式退出实时模式，和喂 DDP 后自然超时是不同动作。生产现有单写入机制继续以 `state.on=false` 且 `info.live=false` 确认关灯，零亮度继续经 managed 黑帧表达。没有依据一个代表版本改变其他设备上的写入。 [JSON 源码](https://github.com/wled/WLED/blob/v0.14.4/wled00/json.cpp#L344-L358) · [WLED Settings](https://kno.wled.ge/features/settings/) · [DDP 规范入口](https://kno.wled.ge/interfaces/ddp/)
+参考版本从关灯进入实时模式时可取回 `briLast`，`force max brightness`、主分段及 override 也可改变效果。JSON `live:false` 在该版本显式退出实时模式，和喂 DDP 后自然超时是不同动作。主动关灯和无后续灯光角色的节目结束会独立提交 `on:false`、`live:false`，继续以 `state.on=false` 且 `info.live=false` 确认管理结果。零亮度继续由 managed 黑帧表达。现场的 15000 ms realtime timeout 保持原配置。 [JSON 源码](https://github.com/wled/WLED/blob/v0.14.4/wled00/json.cpp#L344-L358) · [WLED Settings](https://kno.wled.ge/features/settings/) · [DDP 规范入口](https://kno.wled.ge/interfaces/ddp/)
 
 [阶段 03](stage-03-player-display-and-stop.md) 的 Jammy WSL 私有 headless Weston 9.0、Mesa 软件 GL 与实际 mpv 0.34.1 已用 800×600/960×540 客户端窗口、黑幕像素及受控 1×1 反例验证 Wayland 客户端与播放器生命周期。[阶段 04](stage-04-program-audio-and-av-sync.md) 在同一隔离环境用真实 PulseAudio、定向 PCM、私有 D-Bus 和独立 DDP 观察验证媒体轨和灯光来源。X11 或父 Wayland 上再嵌套 Weston 可进一步验证 compositor 更换和客户端窗口生命周期。实际 NanoPC-T6 为 ARM64 RK3588，Mali GPU、板级 BSP、DRM/KMS 扫描输出、EDID、连接器与用户 GNOME/seat/电源策略均需独立观测。软件窗口截图不证明面板物理出光。 [NanoPC-T6 厂方规格](https://wiki.friendlyelec.com/wiki/index.php/NanoPC-T6/zh)
 
 ## 复跑与实测
 
-复跑结果见下文和工作树 `tmp/stage05-*.log`。下方原阶段测量来自检查点 `53a515a` 的 254 像素 Profile。用户确认 `strip_44` 后的 279 像素配置另见本文末尾验收记录。
+复跑结果见下文和工作树 `tmp/stage05-*.log`。以下原阶段命令和测量对应历史实现。下方原阶段测量来自检查点 `53a515a` 的 254 像素 Profile。用户确认 `strip_44` 后的 279 像素配置另见本文末尾验收记录。
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
@@ -120,10 +139,10 @@ Jammy WLED 正向全部退出 0，用时 36.27 s。节点 1 的实际 managed �
 **NOT HARDWARE VERIFIED。** 授权台架先依照 [H5/H6](../current/rk3588-unified-acceptance.md) 核对运行提交、有效 Profile、实际网络接口和设备身份。逐节点记录 `avahi-resolve -4 -n wled-strip-<label>.local` 的 IP、主机和接收端的同时间窗 UDP 4048 抓包、HTTP `GET /json/si` 的 `info.ver/vid/arch/leds/live/lm/lip` 和 `state.on/bri/lor`（字段按版本实际提供）。从 WLED UI 核对固件构建、输出引脚、类型、分组/起点、色序、驱动/RMT/I²S、限流、刷新目标、实时超时、offset、gamma、force max brightness、override、同步配置以及 Wi-Fi 省电。保存相关字段与时序，完整设备配置可能包含凭据。
 
 1. 用单节点先验证 WLED 本地恒定纯色和本地动态灯效。然后在同一节点单独输入恒定 RGB 与可预测连续移动轨迹的参考 DDP，最后分别测试 LIGHT-BELT 普通动态和影音联动。固定色阶段光学信号不应出现黑闪或串色。移动参考以插值的轨迹计算质心和明显停顿／跳跃，合法暂停与静态段分别核对。以同一外部时基记录参考像素、接收包和光学信号，可用接收端抓包加同步摄像，必要时加 GPIO/灯带信号和供电观测。
-2. 其他节点正常时分别限制一个节点的 TCP 管理和 UDP 4048，保持另一通道可用。分别覆盖已准入、首次发现、离线重入、同名冲突、DHCP 换址与旧址重用、网络换接及 Host 重启。未受影响节点应持续接收当前正确内容，已确认新地址后旧地址不再收当前帧。对应的零亮度应接收全黑数据，自主离开实时模式之后也应核对现场。显式关灯先检查没有后续旧非黑帧，再确认当代 `state.on=false`、`info.live=false` 与实际熄灭，含关灯期间加入、外部 WLED 操作和迟到控制。只在批准的隔离台架进行故障注入。
+2. 其他节点正常时分别限制一个节点的 TCP 管理和 UDP 4048，保持另一通道可用。分别覆盖播放中、首次发现、离线重入、同名冲突、DHCP 换址与旧址重用、网络换接及 Host 重启。未受影响节点应持续接收当前正确内容，已确认新地址后旧地址不再收当前帧。对应的零亮度应接收全黑数据，自主离开实时模式之后也应核对现场。显式关灯先检查没有后续旧非黑帧，再确认当代 `state.on=false`、`info.live=false` 与实际熄灭，含关灯期间加入、外部 WLED 操作和迟到控制。只在批准的隔离台架进行故障注入。
 3. 分别记录第一个缺失的边界。渲染序号与内容时间落后先查 Host；Host 发出而 WLED 未收先查网络；接收正确而 GPIO 未刷新查实时模式／WLED；总线数据正确但显光不一致查像素映射、电源、接地、信号或灯带。重跑九节点负载与 WLED Audio Sync 组播对照，采集 `mpv time-pos`、主机单调时钟、内容时间/校验、DDP 提交和接收序号与时间、设备刷帧及光学时间。阶段 08 按采样窗口报告重复内容最长持续、P50/P95/P99/最大间隔、跨节点偏差、HTTP 从发起到设备实际应用的时间、批次发布及 Host 持锁时长。正式体验阈值仍由阶段 08 的目标负载和现场数据决定。
 
-阶段 00–04 的现场未结项按各自报告继续保留。F04 实机策略、九节点显光连续性、节点 3 的物理像素映射和关灯放行仍需各自证据。部署沿用现有生成快照机制与正常重启流程。回滚到批准版本时重新生成该版本的 runtime Profile，成对核对实际灯带配置和模板组数。
+阶段 00–04 的现场未结项按各自报告继续保留。F04 的实机显光连续性、现场固件构建和实际关灯，及节点 3 的物理像素映射仍需各自证据。部署沿用现有生成快照机制与正常重启流程。回滚到批准版本时重新生成该版本的 runtime Profile，成对核对实际灯带配置和模板组数。
 
 ## 修改文件
 

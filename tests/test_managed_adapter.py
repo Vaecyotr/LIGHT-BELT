@@ -8,7 +8,7 @@ import yaml
 from host_services.managed_adapter import ManagedAdapter
 
 
-def test_dead_sender_reconciles_after_partial_wled_off_failure(monkeypatch):
+def test_dead_sender_reconciles_without_wled_power_cycle(monkeypatch):
     from types import SimpleNamespace
     from host_services import engine_adapter as host
 
@@ -18,18 +18,14 @@ def test_dead_sender_reconciles_after_partial_wled_off_failure(monkeypatch):
     adapter.status["role_phase"] = "fault"
     actions = []
 
-    def off():
-        actions.append("off")
-        raise RuntimeError("one node failed readback")
-
     def reconcile():
         assert adapter.command is None
         actions.append("reconcile")
 
-    monkeypatch.setattr(host, "_push_wled_off", off)
     monkeypatch.setattr(host, "_reconcile_lighting", reconcile)
+    monkeypatch.setattr(host, "_wled_management", object())
     adapter.recover_sender()
-    assert actions == ["off", "reconcile"]
+    assert actions == ["reconcile"]
 
 
 def test_lighting_audio_rebind_can_revoke_and_replace_source_during_session_lock(monkeypatch):
@@ -163,7 +159,6 @@ def test_program_audio_does_not_wait_for_managed_lighting_ready(tmp_path, monkey
     monkeypatch.setattr(host, "_real_adapter", adapter)
     monkeypatch.setattr(host, "_preferences", ControlPreferences(tmp_path))
     monkeypatch.setattr(host, "_audio_system", None)
-    monkeypatch.setattr(host, "_power_error", None)
     monkeypatch.setattr(host, "_lighting_error", None)
     monkeypatch.setattr(host, "_route_gate", False)
     monkeypatch.setattr(host, "_audio_pending", False)
@@ -219,7 +214,6 @@ def test_managed_seek_holds_old_frame_and_commits_new_position_before_resume(
     monkeypatch.setattr(host, "_real_adapter", adapter)
     monkeypatch.setattr(host, "_preferences", ControlPreferences(tmp_path))
     monkeypatch.setattr(host, "_audio_system", None)
-    monkeypatch.setattr(host, "_power_error", None)
     monkeypatch.setattr(host, "_lighting_error", None)
     monkeypatch.setattr(host, "_state", dict(host._state, playback_state="playing"))
 

@@ -162,7 +162,6 @@ async def _poll_devices():
     while True:
         try:
             await _run_in_thread(engine_adapter._probe_devices)
-            await _run_in_thread(engine_adapter._reconcile_lighting_after_device_probe)
         except Exception:
             _log.exception("Unable to collect device status")
         await asyncio.sleep(STATE_PUBLISH_INTERVAL_SECONDS)
@@ -327,11 +326,6 @@ async def _stop_runtime():
             engine_adapter._preferences = engine_adapter._audio_system = None
             engine_adapter._route_gate = False
             engine_adapter._lighting_error = None
-            engine_adapter._power_error = engine_adapter._confirmed_off_hosts = None
-            engine_adapter._off_request_submitted = False
-            engine_adapter._wled_writes = []
-            engine_adapter._brightness_error = None
-            engine_adapter._pending_wled_brightness.clear()
 
 
 def run():

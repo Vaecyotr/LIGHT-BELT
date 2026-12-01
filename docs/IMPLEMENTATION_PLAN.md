@@ -103,10 +103,10 @@ node. See the [current deployment guide](current/rk3588-bootstrap.md).
 Host business REST is anonymous on the controlled cabin LAN; deployment
 network isolation is the access boundary. WebSocket subscriptions retain
 one-time tickets. Production lighting has one managed sender and one DDP
-writer. WLED brightness and power changes share
-`host_services/wled_brightness.py::apply_managed`, which reports per-node POST
-submission and readback confirmation separately and propagates partial
-failures. Power-off readback requires `state.on=false` and `info.live=false`.
+writer. The active device mapping supplies DDP destinations. The independent
+HTTP manager in `host_services/wled_brightness.py` reports WLED brightness and
+power submission and readback per node. Power-off readback requires
+`state.on=false` and `info.live=false`.
 Brightness updates during off do not power nodes on, and zero scale is
 represented by managed black frames rather than `bri=0`. REST `accepted`
 means the request was accepted; it is not evidence of physical output. BlueZ
@@ -119,7 +119,8 @@ deployment string checks. Hardware behavior remains **NOT HARDWARE VERIFIED**.
 | One-use WS ticket | APP runtime subscriptions use the issued address and event selection. Removing issuance or consuming a ticket twice breaks subscription startup or its single-use contract. | `test_host_ws_contracts.py`, `test_host_ws_state.py`, H4 |
 | BlueZ Agent and PulseAudio arbitration | Real phones need pairing confirmation and one audible route. Without these the cabin can reject legitimate pairing or mix two competing streams. | `test_bluez_agent_contract.py`, `test_audio_routing.py`, H2–H4 |
 | mpv media clock | The active program supplies position and seek/EOF events to lighting. A detached clock loses alignment on pause, seek and file replacement. | `test_managed_adapter.py`, `test_host_playback_contracts.py`, H5–H6 |
-| Single managed DDP sender and WLED readback | Lighting endpoints and shows share one output owner. Duplicated senders can race and HTTP submission alone cannot establish that WLED left realtime mode. | `test_managed_renderer.py`, `test_host_wled_brightness.py`, H5 |
+| Single managed DDP sender | Lighting endpoints and shows share one output owner. DDP routes follow the effective device mapping. | `test_managed_renderer.py`, `probe_wled_management.py --lifecycle`, H5 |
+| Independent WLED HTTP management | Operators receive brightness and power results per device, including readback for explicit off. | `test_host_wled_brightness.py`, `probe_wled_management.py --lifecycle`, H5 |
 | Local Wayland, fullscreen mpv and GNOME session settings | The cabin display needs the real graphical session and black idle window. Without session setup, REST can be available while the panel is unusable. | `test_rk3588_wayland.py`, H1 and H6 |
 
 UDP v3 remains a custom-firmware maintenance path and RS-485 v2 remains
