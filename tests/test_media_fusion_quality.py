@@ -109,7 +109,7 @@ def test_compressed_multichannel_windows_survive_cache_boundaries_and_backward_s
         assert reader.get_window_at(3, 0.05) is None
 
 
-def test_video_sampling_matches_source_frames_for_forward_seek_rewind_and_eof(tmp_path):
+def test_video_sampling_matches_source_frames_for_forward_seek_rewind_and_eof(tmp_path, monkeypatch):
     path = tmp_path / "levels.avi"
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 30, (80, 60))
     if not writer.isOpened():
@@ -124,10 +124,25 @@ def test_video_sampling_matches_source_frames_for_forward_seek_rewind_and_eof(tm
             assert (reader.read_frame(i / 30) == i).all()
         assert (reader.read_frame(3 - 1e-10) == 89).all()
         assert reader.read_frame(3) is None
+    with VideoReader(str(path)) as reader:
+        seek = reader.seek
+        seeks = []
+
+        def observed_seek(position):
+            seeks.append(position)
+            return seek(position)
+
+        monkeypatch.setattr(reader, "seek", observed_seek)
+        for i in (0, 6, 24, 42, 64):
+            assert (reader.read_frame(i / 30, continuous=True) == i).all()
+        assert len(seeks) == 1
+        assert (reader.read_frame(10 / 30, continuous=True) == 10).all()
+        assert len(seeks) >= 2
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="VFR fixture requires FFmpeg")
-def test_variable_frame_intervals_hold_the_presented_picture_between_timestamps(tmp_path):
+@pytest.mark.parametrize("continuous", [False, True])
+def test_variable_frame_intervals_hold_the_presented_picture_between_timestamps(tmp_path, continuous):
     path = tmp_path / "vfr.mkv"
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
@@ -140,7 +155,7 @@ def test_variable_frame_intervals_hold_the_presented_picture_between_timestamps(
     with VideoReader(str(path)) as sampled:
         for t in (0.1, 0.19, 0.2, 0.61, 1.13, 1.35, 1.89, 1.99, 0.31, 0.8):
             index = max(i for i, start in enumerate(pts) if start <= t)
-            np.testing.assert_array_equal(sampled.read_frame(t), frames[index])
+            np.testing.assert_array_equal(sampled.read_frame(t, continuous=continuous), frames[index])
 
 
 def test_mpv_late_poll_preserves_history_and_forward_seek_resets_it(monkeypatch):

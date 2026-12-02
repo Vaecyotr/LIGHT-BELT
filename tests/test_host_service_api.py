@@ -845,17 +845,24 @@ def test_playback_play_resets_brightness_scale(client, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_brightness_set_sends_http_only_to_enabled_wled(client, monkeypatch, enabled):
+def test_brightness_set_sends_http_only_to_enabled_wled(client, monkeypatch, tmp_path, enabled):
     import io
     import json
     from types import SimpleNamespace
     from host_services import wled_brightness
+    from host_services.control_preferences import ControlPreferences
 
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
-    adapter = SimpleNamespace(sender=object())
+    adapter = SimpleNamespace(
+        sender=object(), seek_generation=0, configure=lambda _spec, **_options: None,
+        shutdown=lambda: None,
+    )
     monkeypatch.setattr(engine_adapter, "_real_adapter", adapter)
-    monkeypatch.setattr(engine_adapter, "_reconcile_lighting", lambda **kwargs: None)
-    monkeypatch.setattr(adapter, "shutdown", lambda: None, raising=False)
+    preferences = ControlPreferences(tmp_path)
+    preferences.set_intent("music", preferences.token)
+    monkeypatch.setattr(engine_adapter, "_preferences", preferences)
+    management = wled_brightness.WledManagement(timeout=1)
+    monkeypatch.setattr(engine_adapter, "_wled_management", management)
     monkeypatch.setattr(engine_adapter, "_devices", [{
         "device_id": "node_1", "host": "192.0.2.1", "enabled": enabled, "device_type": "wled_board",
     }])
@@ -867,7 +874,11 @@ def test_brightness_set_sends_http_only_to_enabled_wled(client, monkeypatch, ena
         return io.BytesIO(b'{"on":true,"bri":153}')
 
     monkeypatch.setattr(wled_brightness.urllib.request, "urlopen", fetch)
-    response = client.post("/api/v1/brightness/set", json={"brightness_scale": 0.6})
+    management.start()
+    try:
+        response = client.post("/api/v1/brightness/set", json={"brightness_scale": 0.6})
+    finally:
+        management.close()
     assert response.status_code == 200
     assert response.json()["data"]["brightness_scale"] == pytest.approx(0.6)
     assert posts == (
@@ -877,9 +888,16 @@ def test_brightness_set_sends_http_only_to_enabled_wled(client, monkeypatch, ena
     monkeypatch.setattr(engine_adapter, "_real_adapter", None)
 
 
-def test_brightness_scale_in_runtime_snapshot(monkeypatch):
+@pytest.mark.parametrize("stored_preferences", [False, True])
+def test_brightness_scale_in_runtime_snapshot(monkeypatch, tmp_path, stored_preferences):
     """get_runtime_state_snapshot must include brightness_scale."""
-    monkeypatch.setitem(engine_adapter._state, "brightness_scale", 0.7)
+    from host_services.control_preferences import ControlPreferences
+
+    preferences = ControlPreferences(tmp_path) if stored_preferences else None
+    if preferences:
+        preferences.save(brightness=0.7)
+    monkeypatch.setattr(engine_adapter, "_preferences", preferences)
+    monkeypatch.setitem(engine_adapter._state, "brightness_scale", 0.5 if preferences else 0.7)
     snap = engine_adapter.get_runtime_state_snapshot()
     assert snap["brightness_scale"] == pytest.approx(0.7)
 

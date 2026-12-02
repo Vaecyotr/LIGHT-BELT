@@ -114,8 +114,8 @@ class RenderContext:
         self._effect_name = runtime.show.id
         self._diagnostics["mode"] = runtime.show.id
 
-    def _reset_content_timeline(self) -> None:
-        if self._video_analyzer is not None and hasattr(self._video_analyzer, "reset"):
+    def _reset_content_timeline(self, *, reset_video: bool = True) -> None:
+        if reset_video and self._video_analyzer is not None and hasattr(self._video_analyzer, "reset"):
             self._video_analyzer.reset()
         if self._effect is not None:
             self._effect.reset()
@@ -123,17 +123,20 @@ class RenderContext:
             self._show_runtime.reset()
         self._latest_video = None
 
-    def _get_video_features(self) -> Optional[VideoFeatures]:
+    def _get_video_features(
+        self, position: float | None = None, *, continuous: bool = False,
+    ) -> Optional[VideoFeatures]:
         """Get latest video features from the current media reader."""
+        position = self._timestamp if position is None else position
         if self._video_reader is not None:
             if self._video_analyzer is None:
                 raise RuntimeError("Video reader is active without a video analyzer")
-            frame = self._video_reader.read_frame(self._timestamp)
+            frame = self._video_reader.read_frame(position, continuous=continuous)
             if frame is None:
                 raise RuntimeError(
-                    f"Video frame decoding failed at {self._timestamp:.3f}s"
+                    f"Video frame decoding failed at {position:.3f}s"
                 )
-            return self._video_analyzer.analyze(frame, self._timestamp)
+            return self._video_analyzer.analyze(frame, position)
         return None
 
 

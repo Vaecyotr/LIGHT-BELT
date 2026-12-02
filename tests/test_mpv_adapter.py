@@ -133,6 +133,13 @@ def test_read_state_stamps_position_before_slower_pause_and_eof_queries(monkeypa
     assert state.observed_at == 2.8
 
 
+@pytest.mark.parametrize("position", [None, True, "0.0", float("nan"), float("inf")])
+def test_read_state_does_not_invent_a_media_position(position, monkeypatch):
+    monkeypatch.setattr(MpvIPCAdapter, "get_property", lambda _self, _property: position)
+    with pytest.raises(MpvIPCError, match="invalid playback-time"):
+        MpvIPCAdapter("unused").read_state()
+
+
 @pytest.mark.parametrize("reply", [b"", b"not-json\n", b"[]\n", b"null\n", b"\xff\n"])
 def test_ipc_eof_or_malformed_response_closes_connection(monkeypatch, reply):
     transport = ScriptedSocket(lambda _request_id: reply)

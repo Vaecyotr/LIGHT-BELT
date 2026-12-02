@@ -105,13 +105,15 @@ def test_candidate_preparation_discards_video_decoded_for_old_position(monkeypat
     }
     content = Content.prepare(config, spec, RenderContext(config)._layout)
     try:
+        audio = SimpleNamespace(poll=lambda position: (None, None))
+        frame = content.render(audio, spec)
         assert decoded == [1.0, 1.4]
-        assert content.prepared_media.position == 1.4
+        assert frame.timestamp == 1.4
     finally:
         content.close()
 
 
-def test_handoff_claim_rejects_candidate_when_media_moves_after_render():
+def test_handoff_claim_rejects_candidate_that_missed_output_slots():
     handoff = FrameHandoff()
     handoff.request(4)
     frame = type("Frame", (), {"timestamp": 12.0, "metadata": {
@@ -122,22 +124,34 @@ def test_handoff_claim_rejects_candidate_when_media_moves_after_render():
     handoff.publish(4, "show", frame, {}, 3.0)
     item = handoff.sample(3.0)
 
-    assert not handoff.claim(item, now=3.05, period=1 / 30)
+    assert not handoff.claim(item, now=3.09, period=1 / 30)
     assert handoff.discard(item)
-    assert handoff.sample(3.05) is None
+    assert handoff.sample(3.09) is None
 
 
-def test_handoff_accepts_paused_candidate_after_wall_time_passes():
+def test_handoff_allows_independent_render_and_sender_budgets():
     handoff = FrameHandoff()
     handoff.request(4)
     frame = type("Frame", (), {"timestamp": 12.0, "metadata": {
         "managed_media_position": 12.0,
-        "managed_media_paused": True,
+        "managed_media_paused": False,
         "managed_media_observed_at": 3.0,
     }})()
+    handoff.publish(4, "show", frame, {}, 3.05)
+    item = handoff.sample(3.10)
+    assert handoff.claim(item, now=3.10, period=1 / 30)
+
+
+@pytest.mark.parametrize("position, observed_at", [(12.1, 3.0), (12.0, 2.9)])
+def test_handoff_rejects_inconsistent_or_expired_media_observation(position, observed_at):
+    handoff = FrameHandoff()
+    handoff.request(4)
+    frame = type("Frame", (), {"timestamp": 12.0, "metadata": {
+        "managed_media_position": position,
+        "managed_media_observed_at": observed_at,
+    }})()
     handoff.publish(4, "show", frame, {}, 3.0)
-    item = handoff.sample(3.5)
-    assert handoff.claim(item, now=3.5, period=1 / 30)
+    assert not handoff.claim(handoff.sample(3.0), now=3.01, period=1 / 30)
 
 
 def test_stale_candidate_is_retried_while_committed_role_keeps_sending(monkeypatch):
@@ -218,10 +232,10 @@ def test_stale_candidate_is_retried_while_committed_role_keeps_sending(monkeypat
             base, n=2, role="show",
             show={"show_yaml": str(show), "media_path": "show.mp4"},
         )))
-        assert candidate_mapped.wait(5)
+        assert candidate_mapped.wait(5), (list(reports.queue), errors)
         position[0] = 1.5
         period = 1 / config.get("system.output_fps")
-        allow_candidate.wait(max(0, first_observation[0] + 2 * period - time.monotonic()))
+        allow_candidate.wait(max(0, first_observation[0] + 4 * period - time.monotonic()))
         assert len(old_frames) >= 1
         assert not show_frames
         allow_candidate.set()

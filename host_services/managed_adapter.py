@@ -172,7 +172,9 @@ class ManagedAdapter:
             self.status = {"role_phase": "preparing",
                            "effective_role": self.status["effective_role"]}
         else:
-            for field in ("node_submissions", "node_safe_submissions", "submitted_ms", "frame_seq"):
+            for field in (
+                "node_submissions", "node_safe_submissions", "submitted_ms", "frame_seq", "runtime",
+            ):
                 self.status.pop(field, None)
         payload = dict(spec, n=self.number, mpv_socket=self._mpv_socket)
         self._write(payload)

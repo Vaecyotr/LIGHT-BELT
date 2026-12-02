@@ -1366,6 +1366,7 @@ def control_snapshot():
                             "phase":"fault" if (power_error or _lighting_error) else status.get("role_phase","idle"),
                             "brightness":_preference("brightness"),
                             "reason":power_error or _lighting_error or status.get("reason"),
+                            "runtime":status.get("runtime"),
                             "brightness_error": management_error if management_scale else None,
                             "node_submissions": {
                                 f"node_{node_id}": {k: v for k, v in result.items() if k != "host"}

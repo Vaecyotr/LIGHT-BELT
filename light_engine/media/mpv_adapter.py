@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from math import isfinite
 import socket
 import time
 from dataclasses import dataclass
@@ -35,7 +36,10 @@ class MpvIPCAdapter:
         if self._socket is not None:
             return
         self._read_buffer.clear()
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        family = getattr(socket, "AF_UNIX", None)
+        if family is None:
+            raise MpvIPCError("mpv Unix-domain IPC is unavailable in this Python build")
+        sock = socket.socket(family, socket.SOCK_STREAM)
         sock.settimeout(self._timeout)
         try:
             sock.connect(self._ipc_path)
@@ -47,11 +51,13 @@ class MpvIPCAdapter:
     def read_state(self) -> MpvState:
         position = self.get_property("playback-time")
         observed_at = time.monotonic()
+        if type(position) not in (int, float) or not isfinite(position) or position < 0:
+            raise MpvIPCError("mpv returned invalid playback-time")
         paused = self.get_property("pause")
         idle = self.get_property("idle-active")
         eof = self.get_property("eof-reached")
         return MpvState(
-            position=float(position or 0.0),
+            position=float(position),
             paused=bool(paused),
             ended=bool(idle) or bool(eof),
             observed_at=observed_at,

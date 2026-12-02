@@ -84,7 +84,9 @@ class VideoReader:
     def resolution(self) -> Tuple[int, int]:
         return (self._width, self._height)
 
-    def read_frame(self, timestamp: Optional[float] = None) -> Optional[np.ndarray]:
+    def read_frame(
+        self, timestamp: Optional[float] = None, *, continuous: bool = False,
+    ) -> Optional[np.ndarray]:
         """Read the next frame, or seek to timestamp.
 
         Returns BGR frame as numpy array, or None if at end.
@@ -99,11 +101,14 @@ class VideoReader:
         if self._previous_pts is not None and self._previous_pts <= target < self._last_pts:
             return self._previous_image
         period = 1.0 / max(self.fps, 0.001)
+        # A live forward skip can continue well beyond the random-access
+        # window without re-decoding an earlier keyframe and its dependents.
+        forward_limit = max(12, int(0.75 / period)) if continuous else 12
         if self._last_pts is not None and not self._irregular_pts:
             steps = int((target - self._last_pts) / period)
-            if 2 <= steps <= 12:
+            if 2 <= steps <= forward_limit:
                 self._skip_regular_frames(steps, period)
-        if self._last_pts is None or not 0 <= target - self._last_pts <= 12 * period:
+        if self._last_pts is None or not 0 <= target - self._last_pts <= forward_limit * period:
             # Some OpenCV backends convert millisecond seeks to nominal frame
             # numbers. Decode from an earlier position if that lands too late.
             start = min(target, max(0.0, self.duration - period))
