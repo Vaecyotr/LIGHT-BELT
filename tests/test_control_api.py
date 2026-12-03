@@ -290,7 +290,11 @@ def test_latest_brightness_is_managed_when_renderer_preparation_fails(
     applied = threading.Event()
 
     def configure(spec, *, wait):
-        assert wait and spec["role"] == "music"
+        assert not wait and spec["role"] == "music"
+        return (1, None, "music")
+
+    def wait_applied(request):
+        assert request == (1, None, "music")
         assert applied.wait(1)
         raise EnginePreparationError("injected preparation failure")
 
@@ -301,7 +305,7 @@ def test_latest_brightness_is_managed_when_renderer_preparation_fails(
 
     for name, value in {
         "_preferences": prefs, "ENGINE_ADAPTER": "real",
-        "_real_adapter": SimpleNamespace(seek_generation=0, configure=configure),
+        "_real_adapter": SimpleNamespace(seek_generation=0, configure=configure, wait_applied=wait_applied),
         "_devices": [{"device_id": "node_1", "host": "192.0.2.1",
                       "device_type": host.WLED_DEVICE_TYPE}],
     }.items():

@@ -308,21 +308,26 @@ class ParecCapture:
         if process.stderr is not None:
             process.stderr.close()
 
-    def close(self) -> None:
+    def close(self) -> bool:
         with self._condition:
             self._stop.set()
             process, self._process = self._process, None
             thread = self._thread
+            self._phase = "closing"
             self._queue.clear()
             self._condition.notify_all()
         if process is not None:
             self._close_process(process)
         if thread is not None:
             thread.join(timeout=2.0)
-            with self._condition:
-                if not thread.is_alive() and self._thread is thread:
-                    self._thread = None
-                self._queue.clear()
+        with self._condition:
+            self._queue.clear()
+            if thread is not None and thread.is_alive():
+                return False
+            if self._thread is thread:
+                self._thread = None
+            self._phase = "closed"
+            return True
 
     def __enter__(self) -> "ParecCapture":
         return self.start()

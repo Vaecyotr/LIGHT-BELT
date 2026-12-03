@@ -476,6 +476,70 @@ def test_real_play_does_not_report_ready_without_file_loaded(monkeypatch):
     assert host._state['playback_state'] == 'stopped'
 
 
+@pytest.mark.parametrize("intent,show_yaml", [("off", "show.yaml"), ("manual", "show.yaml"),
+                                               ("music", "show.yaml"), ("follow", None)])
+def test_media_play_does_not_wait_for_an_unrequested_show(monkeypatch, intent, show_yaml):
+    from host_services.control_preferences import ControlPreferences
+
+    monkeypatch.setattr(host, "ENGINE_ADAPTER", "real")
+    monkeypatch.setattr(host, "_state", dict(host._state, playback_state="stopped"))
+    monkeypatch.setattr(host, "_find_show", lambda _: {"duration_ms": 5000, "media_path": "movie.mp4",
+                                                       "show_yaml": show_yaml})
+    monkeypatch.setattr(host, "_validate_playback_content", lambda _: None)
+    player = MagicMock()
+    monkeypatch.setattr(host, "_ensure_mpv", lambda: player)
+    adapter = MagicMock()
+    adapter.wait_applied.side_effect = AssertionError("a media-only operation waited for lights")
+    monkeypatch.setattr(host, "_real_adapter", adapter)
+    prefs = ControlPreferences(None)
+    prefs.data["intent"] = intent
+    monkeypatch.setattr(host, "_preferences", prefs)
+    ready = threading.Event()
+    ready.set()
+    observer = {"loaded": ready, "load_error": None, "stop": threading.Event(), "socket": MagicMock()}
+    monkeypatch.setattr(host, "_start_mpv_observer", lambda *_: observer)
+    assert host.playback_play("new", None, preserve_controls=True)[1] is None
+    player.resume.assert_called_once()
+    adapter.wait_applied.assert_not_called()
+
+
+def test_stop_can_cancel_play_while_waiting_for_file_loaded(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(host, "ENGINE_ADAPTER", "real")
+    monkeypatch.setattr(host, "_state", dict(host._state, playback_state="stopped"))
+    monkeypatch.setattr(host, "_find_show", lambda _: {"duration_ms": 5000, "media_path": "movie.mp4"})
+    monkeypatch.setattr(host, "_validate_playback_content", lambda _: None)
+    monkeypatch.setattr(host, "_preferences", None)
+    monkeypatch.setattr(host, "_real_adapter", MagicMock())
+    player = MagicMock()
+    monkeypatch.setattr(host, "_mpv", player)
+    monkeypatch.setattr(host, "_mpv_proc", None)
+    monkeypatch.setattr(host, "_mpv_observer", None)
+    monkeypatch.setattr(host, "_ensure_mpv", lambda: player)
+    loading = threading.Event()
+    player.play_file.side_effect = lambda _: loading.set()
+    observer = {"loaded": threading.Event(), "load_error": None,
+                "stop": threading.Event(), "socket": MagicMock()}
+
+    def create_observer(*_):
+        host._mpv_observer = observer
+        return observer
+
+    monkeypatch.setattr(host, "_start_mpv_observer", create_observer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        play = pool.submit(host.playback_play, "new", None)
+        assert loading.wait(2)
+        try:
+            stop = pool.submit(host.playback_stop)
+            assert stop.result(timeout=1)[1] is None
+        finally:
+            observer["loaded"].set()
+        assert play.result(timeout=1)[1] == "PLAYBACK_SUPERSEDED"
+    player.stop.assert_called_once()
+    player.resume.assert_not_called()
+
+
 def test_stop_reports_failure_when_engine_does_not_exit(monkeypatch):
     monkeypatch.setattr(host, '_state', dict(host._state, playback_state='playing', show_id='show'))
     player = MagicMock()
@@ -491,7 +555,7 @@ def test_stop_reports_failure_when_engine_does_not_exit(monkeypatch):
     player.stop.assert_called_once()
 
 
-def test_stop_reports_sender_failure_after_stopping_media(monkeypatch):
+def test_stop_still_stops_media_after_revoking_a_failed_sender(monkeypatch):
     monkeypatch.setattr(host, '_state', dict(host._state, playback_state='playing', show_id='show'))
     player = MagicMock()
     monkeypatch.setattr(host, '_mpv', player)
@@ -501,7 +565,7 @@ def test_stop_reports_sender_failure_after_stopping_media(monkeypatch):
     monkeypatch.setattr(host, '_preferences', object())
 
     def fail_sender(**_):
-        player.stop.assert_called_once()
+        player.stop.assert_not_called()
         assert host._session_show is None
         raise OSError('cannot stop sender')
 
@@ -510,6 +574,7 @@ def test_stop_reports_sender_failure_after_stopping_media(monkeypatch):
 
     assert data is None and error == 'ENGINE_UNAVAILABLE'
     assert host._state['playback_state'] == 'error'
+    player.stop.assert_called_once()
     adapter.on_playback_stop.assert_called_once()
 
     monkeypatch.setattr(host, '_sync_lighting', lambda **_: None)

@@ -137,9 +137,14 @@ class ColorSampler:
 
     def _video(self, ctx: EffectContext, *, dominant: bool) -> tuple[float, float, float]:
         video = ctx.video_features
-        if video is None:
+        weight = ctx.video_color_weight
+        if video is None or weight <= 0:
             return self._fallback()
-        return tuple(video.dominant_rgb if dominant else video.average_rgb)
+        color = tuple(video.dominant_rgb if dominant else video.average_rgb)
+        if weight >= 1:
+            return color
+        return tuple(fallback + (actual - fallback) * weight
+                     for fallback, actual in zip(self._fallback(), color))
 
     def _dominant_frequency(self, ctx: EffectContext) -> tuple[float, float, float]:
         audio = ctx.audio_features

@@ -362,6 +362,7 @@ class EffectContext:
     intensity: float = 1.0
     mode_parameters: dict[str, Any] = field(default_factory=dict)
     motion: Optional[MotionInterval] = None
+    video_color_weight: float = 1.0
 
     def __post_init__(self) -> None:
         if math.isnan(self.timestamp) or math.isinf(self.timestamp):
@@ -374,6 +375,7 @@ class EffectContext:
         self.intensity = _validate_float(
             self.intensity, "intensity", min_val=0.0, max_val=10.0
         )
+        self.video_color_weight = _validate_float(self.video_color_weight, "video_color_weight")
         if self.motion is not None and not isinstance(self.motion, MotionInterval):
             raise TypeError("motion must be a MotionInterval or None")
 

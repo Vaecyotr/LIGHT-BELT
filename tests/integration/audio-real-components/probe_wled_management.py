@@ -383,7 +383,8 @@ def core_regression(case):
         def wait_first(label):
             # Wait for the subprocess to render before measuring a fresh window.
             def moving_packet():
-                assert adapter.sender is not None and adapter.sender.poll() is None, adapter.status
+                status = adapter.status
+                assert status["role_phase"] != "fault", status
                 if not select.select([sockets[old]], [], [], 0)[0]:
                     return False
                 return any(motion.parse_ddp(sockets[old].recv(4096), 19).payload)
@@ -482,7 +483,14 @@ def core_regression(case):
                     host.control_intent("off", prefs.token)
                     eventually(lambda: host.control_snapshot()["lighting"]["off_status"] == "confirmed",
                                "OFF_NOT_CONFIRMED_WHILE_OLD_POST_PENDING")
+                    selected = {1: sockets[old], 2: sockets[stable]}
+                    tail = motion.capture(selected, {1: 19, 2: 10}, .2)
+                    assert all(not any(frame.payload) for frames in tail.values() for frame in frames), (
+                        "OFF_NONBLACK_DDP",
+                    )
+                    eventually(lambda: adapter.sender is None, "OFF_SENDER_NOT_RETIRED")
                     no_packets(old, "OFF_STALE_DDP")
+                    no_packets(stable, "OFF_STALE_PEER_DDP")
                     release.set()
                     eventually(lambda: states[old]["on"] and states[old]["bri"] == 191,
                                "OLD_POST_DID_NOT_APPLY_AFTER_CURRENT_OFF")
@@ -496,14 +504,15 @@ def core_regression(case):
                     host.brightness_scale_set(.5, 0)
                     wait_first("RESTORED_DDP_ORACLE")
                     capture("RESTORE_AFTER_OFF")
-                    with patch.object(adapter, "_close_sender", side_effect=OSError("injected stop failure")):
-                        try:
-                            host.control_intent("off", prefs.token)
-                        except OSError as exc:
-                            assert str(exc) == "injected stop failure", exc
-                        else:
-                            raise AssertionError("STOP_FAILURE_NOT_EXERCISED")
-                        time.sleep(.1)
+
+                    def fail_retirement(process):
+                        process.wait(timeout=3)
+                        raise OSError("injected stop failure")
+
+                    with patch.object(adapter, "_reap_sender", fail_retirement):
+                        host.control_intent("off", prefs.token)
+                        eventually(lambda: adapter.software_fault == "injected stop failure",
+                                   "STOP_FAILURE_NOT_EXERCISED")
                         no_packets(old, "STOP_FAILURE_STALE_DDP")
                         no_packets(stable, "STOP_FAILURE_STALE_PEER_DDP")
                     host._reconcile_lighting()
@@ -517,20 +526,48 @@ def core_regression(case):
                         ended = threading.Event()
                         resumed = threading.Event()
                         began = time.monotonic()
+                        entry_id = 1
 
                         class ClockFixture(StreamRequestHandler):
+                            rbufsize = 0
+
                             def handle(self):
-                                for line in self.rfile:
-                                    request = json.loads(line)
-                                    properties = {
-                                        "playback-time": time.monotonic() - began if resumed.is_set() else 0.0,
-                                        "pause": not resumed.is_set(),
-                                        "idle-active": ended.is_set(),
-                                        "eof-reached": ended.is_set(),
-                                    }
-                                    reply = {"request_id": request["request_id"], "error": "success",
-                                             "data": properties[request["command"][1]]}
-                                    self.wfile.write(json.dumps(reply).encode() + b"\n")
+                                subscriptions = {}
+                                last = {}
+                                try:
+                                    while True:
+                                        readable = select.select([self.connection], [], [], .02)[0]
+                                        properties = {
+                                            "playback-time": time.monotonic() - began if resumed.is_set() else 0.0,
+                                            "pause": not resumed.is_set(),
+                                            "idle-active": ended.is_set(),
+                                            "eof-reached": ended.is_set(),
+                                            "seeking": False,
+                                            "playlist": [{"id": entry_id, "playing": not ended.is_set()}],
+                                        }
+                                        if readable:
+                                            line = self.rfile.readline()
+                                            if not line:
+                                                return
+                                            request = json.loads(line)
+                                            command = request["command"]
+                                            reply = {"request_id": request["request_id"], "error": "success"}
+                                            if command[0] == "observe_property":
+                                                subscriptions[command[1]] = command[2]
+                                            else:
+                                                reply["data"] = properties[command[1]]
+                                            self.send(reply)
+                                        for number, name in subscriptions.items():
+                                            value = properties[name]
+                                            if last.get(number) != value:
+                                                self.send({"event": "property-change", "id": number,
+                                                           "name": name, "data": value})
+                                                last[number] = value
+                                except (BrokenPipeError, ConnectionResetError):
+                                    return
+
+                            def send(self, message):
+                                self.wfile.write(json.dumps(message).encode() + b"\n")
 
                         clock = stack.enter_context(ThreadingUnixStreamServer(str(root / "mpv.sock"), ClockFixture))
                         clock.daemon_threads = True
@@ -558,7 +595,15 @@ def core_regression(case):
                                               "media_path": str(root / "source.wav"),
                                               "_engine_duration_ms": 30000}
                         host._state.update(playback_state="playing", duration_ms=30000)
-                        host.control_intent("follow", prefs.token)
+                        configure = adapter.configure
+
+                        def configure_fixture_show(spec, *, wait=False):
+                            return configure(dict(spec, media_pid=os.getpid(), media_entry_id=entry_id), wait=wait)
+
+                        # The clock fixture runs in this process. The real sender still
+                        # checks the peer PID and playing playlist entry on its own socket.
+                        with patch.object(adapter, "configure", configure_fixture_show):
+                            host.control_intent("follow", prefs.token)
                         wait_first("SHOW_DDP_ORACLE")
                         began = time.monotonic()
                         resumed.set()

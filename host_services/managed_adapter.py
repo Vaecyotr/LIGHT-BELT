@@ -1,7 +1,10 @@
 """Parent side of the single-sender Engine control channel."""
 
+import io
 import json
 import logging
+import os
+from selectors import DefaultSelector, EVENT_WRITE
 import sys
 import subprocess
 import threading
@@ -53,9 +56,17 @@ class ManagedAdapter:
         self.sender = None
         self.changed = threading.Condition()
         self.number = 0
-        self._held_number = None
+        self._output_epoch = 0
+        self._writer = None
+        self._retiring = None
+        self._pending_write = False
+        self._stopping = False
+        self._application_floor = 0
+        self._operation_status = None
+        self.last_applied = None
         self.last_recovery = 0.0
         self.seek_generation = 0
+        self._seek_transition = None
         self.command = None
         self.status = {"role_phase": "idle", "effective_role": "none"}
         self._ddp_destinations = None
@@ -63,12 +74,14 @@ class ManagedAdapter:
 
     def set_ddp_destinations(self, destinations):
         """Publish physical routes without replacing the active content command."""
+        destinations = {str(node): host for node, host in destinations.items()}
         with self.changed:
-            if self._ddp_destinations == destinations:
+            if self._stopping or self._ddp_destinations == destinations:
                 return
-            self._ddp_destinations = dict(destinations)
-            if self.sender is not None and self.sender.poll() is None:
-                self._write({"ddp_destinations": self._ddp_destinations})
+            self._ddp_destinations = destinations
+            self.status = self._current_routes(self.status)
+            if self.sender is not None and self.sender.poll() is None and self.command is not None:
+                self._schedule_write()
 
     @property
     def ddp_destinations(self):
@@ -77,6 +90,22 @@ class ManagedAdapter:
     @property
     def software_fault(self):
         return self._software_fault
+
+    def _current_routes(self, status):
+        if self._ddp_destinations is None:
+            return status
+        result = dict(status)
+        for field in ("node_submissions", "node_safe_submissions"):
+            if field in result:
+                result[field] = {
+                    node: attempt for node, attempt in result[field].items()
+                    if self._ddp_destinations.get(str(node)) == attempt.get("host")
+                }
+        runtime = result.get("runtime")
+        if (runtime and "ddp_submitted_at" in runtime
+                and not any(item["submitted"] for item in result.get("node_submissions", {}).values())):
+            result["runtime"] = dict(runtime, ddp_submitted_at=None)
+        return result
 
     def validate_software(self) -> None:
         from light_engine.config import Config
@@ -95,164 +124,251 @@ class ManagedAdapter:
             output.close()
 
     def configure(self, spec, *, wait=False):
+        """Publish a complete desired command. Only the pipe worker may block writing it."""
         with self.changed:
-            if spec["role"] == "none":
-                try:
-                    self._close_sender()
-                except (OSError, RuntimeError):
-                    self.command = None
-                    try:
-                        self.set_ddp_destinations({})
-                    except OSError:
-                        _log.exception("Unable to clear DDP destinations after sender stop failed")
-                    raise
-                return
-            if self.sender is not None and self.sender.poll() is not None:
-                if self.command == spec and self.status["role_phase"] in (
-                    "idle",
-                    "fault",
-                ):
-                    if wait and self.status["role_phase"] == "fault":
-                        raise EnginePreparationError(self.status.get("reason", "lighting failed"))
+            if self._stopping:
+                raise RuntimeError("managed lighting adapter is closed")
+            if spec != self.command:
+                self.number += 1
+                fields = ("role", "operation_id", "video_generation", "seek_generation", "media_phase",
+                          "media_pid", "media_entry_id")
+                previous = self.command or {}
+                if any(previous.get(field) != spec.get(field) for field in fields):
+                    self._application_floor = self.number
+                    self._operation_status = None
+                if spec["role"] == "none":
+                    self._output_epoch += 1
+                self.command = spec
+                self.status = {
+                    "n": self.number, "role_phase": "preparing",
+                    "effective_role": self.status["effective_role"],
+                }
+                if spec["role"] == "none" and self.sender is None and self._writer is None:
+                    self.status = {"n": self.number, "role_phase": "idle", "effective_role": "none"}
+                else:
+                    self._schedule_write()
+                self.changed.notify_all()
+            request = self.number, spec.get("operation_id"), spec["role"]
+        if wait:
+            self.wait_applied(request)
+        return request
+
+    def wait_applied(self, request, timeout=10):
+        number, operation, role = request
+
+        def current():
+            if self.command is None or self.command["role"] != role:
+                return False
+            if operation is not None:
+                return (self.command.get("operation_id") == operation
+                        and number >= self._application_floor)
+            return self.number == number
+
+        def result():
+            if operation is not None and self._operation_status is not None:
+                return self._operation_status
+            return self.status
+
+        def ready():
+            if not current():
+                return True
+            if role == "none":
+                return self.sender is None and not self._pending_write
+            status = result()
+            return (status.get("n", -1) >= number
+                    and status["role_phase"] in ("applied", "fault", "idle"))
+
+        with self.changed:
+            if not self.changed.wait_for(ready, timeout):
+                if current():
+                    self.status = {"n": self.number, "role_phase": "fault",
+                                   "effective_role": "none", "reason": "lighting content did not become ready"}
+                raise EnginePreparationError("lighting content did not become ready")
+            if not current():
+                return False
+            status = result()
+            if status["role_phase"] == "fault":
+                raise EnginePreparationError(status.get("reason", "lighting failed"))
+            if role != "none" and status["role_phase"] != "applied":
+                raise EnginePreparationError("lighting stopped before it became ready")
+            return True
+
+    def refresh_audio(self, select_target):
+        """Refresh the selected source without changing the media operation."""
+        with self.changed:
+            spec = self.command
+            if spec is not None and spec["role"] != "none":
+                self.configure(dict(spec, target=select_target(spec)))
+
+    def _schedule_write(self):
+        self._pending_write = True
+        if self._writer is None:
+            self._writer = threading.Thread(target=self._send, name="managed-control", daemon=True)
+            self._writer.start()
+        self.changed.notify_all()
+
+    def _spawn(self):
+        process = subprocess.Popen(
+            [self._python, "-m", "light_engine.managed", "--config", self._profile],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        with self.changed:
+            self.sender = process
+        _drain_stderr(process, "managed-engine")
+        threading.Thread(target=self._read, args=(process,), name="managed-status", daemon=True).start()
+        return process
+
+    def _send(self):
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self._pending_write or self._stopping)
+                if not self._pending_write:
                     return
-                failure = self.status if self.status["role_phase"] == "fault" else None
-                self._close_sender()
-                if failure is not None:
-                    self.status = failure
-            if self.sender is None:
-                self.sender = subprocess.Popen(
-                    [
-                        self._python,
-                        "-m",
-                        "light_engine.managed",
-                        "--config",
-                        self._profile,
-                    ],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                _drain_stderr(self.sender, "managed-engine")
-                threading.Thread(
-                    target=self._read, args=(self.sender,), daemon=True
-                ).start()
-                if self._ddp_destinations is not None:
-                    self._write({"ddp_destinations": self._ddp_destinations})
-            self._send_spec(spec)
-            if wait:
-                ready_phase = "held" if spec.get("await_media") else "applied"
-                if not self.changed.wait_for(
-                    lambda: (ready_phase == "held" and self._held_number == self.number)
-                    or (self.status.get("n") == self.number and
-                        self.status["role_phase"] in (ready_phase, "fault", "idle")),
-                    10,
-                ):
-                    reason = "lighting content did not become ready"
-                    self.status.update(n=self.number, role_phase="fault", reason=reason)
-                    raise EnginePreparationError(reason)
-                if self.status["role_phase"] == "fault" and not (
-                    ready_phase == "held" and self._held_number == self.number
-                ):
-                    raise EnginePreparationError(self.status.get("reason", "lighting failed"))
+                self._pending_write = False
+                spec, number, process = self.command, self.number, self.sender
+                if spec is None:
+                    continue
+            if process is not None and process.poll() is not None:
+                self._forget_sender(process)
+                process = None
+            try:
+                if process is None and spec["role"] != "none":
+                    process = self._spawn()
+                with self.changed:
+                    # An off received during process startup fences the first command.
+                    spec, number = self.command, self.number
+                    self._pending_write = False
+                    payload = dict(spec, n=number, mpv_socket=self._mpv_socket,
+                                   output_epoch=self._output_epoch)
+                    if self._ddp_destinations is not None:
+                        payload["ddp_destinations"] = self._ddp_destinations
+                    if spec["role"] == "none":
+                        self._retiring = process
+                if process is not None:
+                    self._write(process, payload)
+                    if spec["role"] == "none":
+                        self._reap_sender(process)
+                else:
+                    with self.changed:
+                        if self.number == number:
+                            self.status = {"n": number, "role_phase": "idle", "effective_role": "none"}
+                        self.changed.notify_all()
+            except (OSError, RuntimeError, ValueError) as exc:
+                with self.changed:
+                    self._software_fault = str(exc)
+                    if process is not self._retiring or self.number == number:
+                        self.status = {"n": self.number, "role_phase": "fault",
+                                       "effective_role": "none", "reason": str(exc)}
+                    self.changed.notify_all()
+                if process is not None:
+                    try:
+                        _kill_proc(process, "managed sender")
+                    except RuntimeError:
+                        _log.exception("Could not reap failed managed sender")
+                    else:
+                        self._forget_sender(process)
 
-    def refresh_audio(self):
-        """Revise source eligibility without changing the current media operation."""
-        with self.changed:
-            if self.command and self.sender is not None and self.sender.poll() is None:
-                self._send_spec(self.command)
-
-    def _send_spec(self, spec):
-        if "program_playing" in spec:
-            from .engine_adapter import _lighting_audio_target
-            spec = dict(spec, target=_lighting_audio_target(spec))
-        if spec == self.command:
+    @staticmethod
+    def _write(process, payload):
+        data = (json.dumps(payload, allow_nan=False) + "\n").encode()
+        raw = getattr(process.stdin, "raw", None)
+        if os.name != "posix" or not isinstance(raw, io.FileIO):
+            process.stdin.write(data)
+            process.stdin.flush()
             return
-        self.number += 1
-        if self.status["role_phase"] != "fault":
-            self.status = {"role_phase": "preparing",
-                           "effective_role": self.status["effective_role"]}
-        else:
-            for field in (
-                "node_submissions", "node_safe_submissions", "submitted_ms", "frame_seq", "runtime",
-            ):
-                self.status.pop(field, None)
-        payload = dict(spec, n=self.number, mpv_socket=self._mpv_socket)
-        self._write(payload)
-        self.command = spec
-
-    def _write(self, payload):
-        try:
-            self.sender.stdin.write((json.dumps(payload, allow_nan=False) + "\n").encode())
-            self.sender.stdin.flush()
-        except OSError as exc:
-            self._software_fault = str(exc)
-            self.status.update(n=self.number, role_phase="fault", reason=str(exc))
-            raise
+        fd = raw.fileno()
+        os.set_blocking(fd, False)
+        pending = memoryview(data)
+        deadline = time.monotonic() + 3
+        with DefaultSelector() as writable:
+            writable.register(fd, EVENT_WRITE)
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not writable.select(remaining):
+                    raise TimeoutError("managed sender stopped reading controls")
+                try:
+                    pending = pending[os.write(fd, pending):]
+                except BlockingIOError:
+                    continue
 
     def _read(self, process):
         try:
             for line in process.stdout:
                 msg = json.loads(line)
                 with self.changed:
-                    if process is self.sender and msg.get("n") == self.number:
-                        if msg.get("role_phase") == "held":
-                            self._held_number = self.number
+                    if process is not self.sender:
+                        continue
+                    operation = (self.command or {}).get("operation_id")
+                    phase = msg.get("role_phase")
+                    if (operation is not None and msg.get("operation_id") == operation
+                            and self._application_floor <= msg.get("n", -1) <= self.number
+                            and phase in ("applied", "fault")
+                            and (phase == "fault" or msg.get("effective_role") == self.command["role"])):
+                        if self._operation_status is None:
+                            self._operation_status = msg
                             self.changed.notify_all()
-                        elif msg.get("role_phase") == "fault":
-                            self._held_number = None
-                        if (self.status["role_phase"] == "fault"
-                                and msg.get("role_phase") not in ("applied", "fault", "idle")):
-                            continue
-                        if "reason" not in msg:
-                            self.status.pop("reason", None)
-                        self.status.update(msg)
-                        if msg.get("software_fault"):
-                            self._software_fault = msg.get("reason", "managed sender fault")
-                        elif msg.get("role_phase") == "applied":
-                            self._software_fault = None
-                        if msg.get("node_submissions"):
-                            from .engine_adapter import _record_ddp_submissions
+                    if msg.get("n") != self.number:
+                        continue
+                    if (phase == "idle" and self._retiring is process
+                            and self.status.get("n") == self.number and self.status["role_phase"] == "fault"):
+                        continue
+                    msg = self._current_routes(msg)
+                    self.status = msg
+                    if msg.get("software_fault"):
+                        self._software_fault = msg.get("reason", "managed sender fault")
+                    elif msg["role_phase"] == "applied":
+                        self._software_fault = None
+                        self.last_applied = {key: msg[key] for key in
+                                             ("n", "operation_id", "frame_seq", "submitted_ms", "effective_role")
+                                             if key in msg}
+                    self.changed.notify_all()
+                if msg.get("node_submissions"):
+                    from .engine_adapter import _record_ddp_submissions
 
-                            _record_ddp_submissions(msg)
-                        self.changed.notify_all()
+                    _record_ddp_submissions(msg)
         finally:
             if hasattr(process.stdout, "close"):
                 process.stdout.close()
             with self.changed:
-                if process is self.sender and self.status.get("role_phase") not in (
-                    "idle",
-                    "fault",
-                ):
+                if (process is self.sender and process is not self._retiring
+                        and self.status.get("role_phase") not in ("idle", "fault")
+                        and (self.command is None or self.command["role"] != "none")):
                     self._software_fault = "lighting sender closed"
-                    self.status.update(
-                        n=self.number, role_phase="fault",
-                        effective_role="none",
-                        reason="lighting sender closed",
-                    )
+                    self.status = {"n": self.number, "role_phase": "fault",
+                                   "effective_role": "none", "reason": self._software_fault}
                     self.changed.notify_all()
 
-    def _close_sender(self):
-        proc = self.sender
-        if proc:
-            if proc.stdin:
-                try:
-                    proc.stdin.close()
-                except BrokenPipeError:
-                    pass
-                except OSError:
-                    _kill_proc(proc)
-                    raise
+    def _forget_sender(self, process):
+        if process.stdin:
             try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                _kill_proc(proc)
-        self.sender = self.command = None
-        self.status = {"role_phase": "idle", "effective_role": "none"}
+                process.stdin.close()
+            except OSError:
+                _log.debug("Managed sender pipe was already closed", exc_info=True)
+        with self.changed:
+            if self.sender is process:
+                self.sender = None
+            if self._retiring is process:
+                self._retiring = None
+            self.changed.notify_all()
+
+    def _reap_sender(self, process):
+        try:
+            exit_code = process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            _kill_proc(process, "managed sender")
+            exit_code = process.poll()
+        with self.changed:
+            if self.command["role"] == "none" and self.status["role_phase"] != "fault":
+                if exit_code == 0 and self.status["role_phase"] != "idle":
+                    self.status = {"n": self.number, "role_phase": "idle", "effective_role": "none"}
+                elif exit_code != 0:
+                    reason = f"managed sender stopped before a clean shutdown ({exit_code})"
+                    self._software_fault = reason
+                    self.status = {"n": self.number, "role_phase": "fault",
+                                   "effective_role": "none", "reason": reason}
+        self._forget_sender(process)
 
     def on_playback_start(self, show, start_ms):
-        from . import engine_adapter as host
-
-        host._sync_lighting(playing=True, start_ms=start_ms, wait=True)
         if show.get("aux_triggers"):
             self._start_aux_poll(show["aux_triggers"], start_ms or 0)
 
@@ -273,15 +389,19 @@ class ManagedAdapter:
 
     def on_playback_seek_prepare(self):
         self._stop_aux_poll()
-        self.seek_generation += 1
-        self.hold_show_for_media_change()
 
-    def hold_show_for_media_change(self):
-        if self.command and self.command["role"] == "show":
-            self.configure(
-                dict(self.command, seek_generation=self.seek_generation, await_media=True),
-                wait=True,
-            )
+    def begin_seek(self, video_generation):
+        with self.changed:
+            self.seek_generation += 1
+            self._seek_transition = (video_generation, self.seek_generation, time.monotonic() + 0.5)
+
+    def seek_hold_until(self, video_generation):
+        with self.changed:
+            if self._seek_transition is not None:
+                media, seek, deadline = self._seek_transition
+                if (media, seek) == (video_generation, self.seek_generation):
+                    return deadline
+        return None
 
     def resume_aux(self, show):
         if show and show.get("aux_triggers"):
@@ -337,20 +457,28 @@ class ManagedAdapter:
             stop.wait(1)
 
     def recover_sender(self):
-        # Keep repair in the existing Host watchdog and the playback session lock.
-        if (
-            self.sender
-            and self.sender.poll() is not None
-            and self.status["role_phase"] == "fault"
-            and time.monotonic() - self.last_recovery >= 5
-        ):
-            from . import engine_adapter as host
-
+        with self.changed:
+            if not (not self._stopping and self.sender and self.sender.poll() is not None
+                    and self.status["role_phase"] == "fault"
+                    and time.monotonic() - self.last_recovery >= 5):
+                return
             self.last_recovery = time.monotonic()
             self.command = None
-            host._reconcile_lighting()
+        from . import engine_adapter as host
+
+        host._reconcile_lighting()
 
     def shutdown(self):
         with self.changed:
-            self._close_sender()
-        self.on_playback_stop()
+            if not self._stopping:
+                self.configure({"role": "none"})
+                self._stopping = True
+                self.changed.notify_all()
+            request = self.number, None, "none"
+            writer = self._writer
+        try:
+            self.wait_applied(request)
+        finally:
+            if writer is not None:
+                writer.join(timeout=2)
+            self.on_playback_stop()

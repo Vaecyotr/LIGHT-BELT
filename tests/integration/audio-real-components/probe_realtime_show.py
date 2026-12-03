@@ -18,15 +18,18 @@ from threading import Event, Thread
 import time
 from unittest.mock import patch
 
+from fastapi import Request
 from host_services import config, engine_adapter as host
 from host_services.audio_routing import PulseAudioRouter
 from host_services.bluez_backend import LinuxBluezBackend
 from host_services.control_preferences import ControlPreferences
 from host_services.managed_adapter import ManagedAdapter
+from host_services.routers.playback import play
+from host_services.schemas import PlayRequest
 from scripts.hardware.capture_realtime_acceptance import process_sample
 from probe import pactl_with_installed_bt_policy
 from probe_av_sync import local_profile
-from probe_playback import compositor, invoke_play
+from probe_playback import compositor
 from probe_wled_motion import parse_ddp
 import yaml
 
@@ -167,7 +170,12 @@ def run(args):
                     started = time.monotonic()
                     write(samples, {"event": "start", "media_sha256": signature, "pixels": pixels})
                     host._start_natural_end_watchdog()
-                    invoke_play(show["show_id"], args.start_ms)
+                    response = play(PlayRequest(show_id=show["show_id"], start_position_ms=args.start_ms),
+                                    Request({"type": "http", "headers": []}))
+                    body = json.loads(response.body)
+                    write(samples, {"event": "api_reply", "path": "/api/v1/playback/play",
+                                    "status": response.status_code, "body": body})
+                    assert response.status_code == 200 and body["data"]["show_id"] == show["show_id"], body
                     playback_started = time.monotonic()
                     peer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                     peer.settimeout(0.25)

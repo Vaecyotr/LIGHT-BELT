@@ -259,14 +259,15 @@ def test_managed_program_pcm_rebinds_when_media_timeline_changes():
             return {"running": True}
 
     source = ManagedAudioInput(Config(), capture_factory=Capture)
-    from light_engine.managed import _audio_target_for_timeline
+    from light_engine.managed import audio_target
 
     target = {
         "kind": "program_pcm", "device": "sink.monitor",
         "monitor_stream": 19, "pa_generation": 1,
     }
-    first = source.configure("device", _audio_target_for_timeline(target, (7, 0)))
-    second = source.configure("device", _audio_target_for_timeline(target, (7, 1)))
+    command = {"mode": "device", "target": target, "video_generation": 7, "seek_generation": 0}
+    first = source.configure("device", audio_target(command))
+    second = source.configure("device", audio_target(dict(command, seek_generation=1)))
 
     assert second > first
     assert len(calls) == 2
@@ -295,11 +296,12 @@ def test_managed_phone_pcm_keeps_capture_across_media_timeline_changes():
             return {"running": True}
 
     source = ManagedAudioInput(Config(), capture_factory=Capture)
-    from light_engine.managed import _audio_target_for_timeline
+    from light_engine.managed import audio_target
 
     target = {"kind": "phone_pcm", "device": "phone.monitor", "monitor_stream": 19}
-    first = source.configure("device", _audio_target_for_timeline(target, (7, 0)))
-    second = source.configure("device", _audio_target_for_timeline(target, (7, 1)))
+    command = {"mode": "device", "target": target, "video_generation": 7, "seek_generation": 0}
+    first = source.configure("device", audio_target(command))
+    second = source.configure("device", audio_target(dict(command, seek_generation=1)))
 
     assert second == first
     assert len(calls) == 1

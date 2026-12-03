@@ -20,6 +20,19 @@ from light_engine.media import AudioReader
 from light_engine.models import AudioFeatures, AudioObservation, MusicControlState
 
 
+def project_audio_transition(features, music, gain):
+    """Ramp only render inputs, leaving source evidence and tempo untouched."""
+    features = replace(features, loudness=features.loudness * gain,
+                       bass=features.bass * gain, mid=features.mid * gain,
+                       treble=features.treble * gain,
+                       spectrum=tuple(band * gain for band in features.spectrum))
+    if music is not None:
+        music = replace(music, energy=music.energy * gain,
+                        bass_ambient=music.bass_ambient * gain,
+                        bass_pulse=music.bass_pulse * gain)
+    return features, music
+
+
 class ManagedAudioInput:
     """Select and analyze one source while preserving legacy feature outputs.
 
@@ -36,11 +49,13 @@ class ManagedAudioInput:
         clock_ns: Callable[[], int] = time.monotonic_ns,
         capture_factory: Callable[..., ParecCapture] = ParecCapture,
         wled_factory: Callable[..., WledAudioSyncV2Source] = WledAudioSyncV2Source,
+        render_fade: bool = True,
     ) -> None:
         self._config = config or Config.get_instance()
         self._clock_ns = clock_ns
         self._capture_factory = capture_factory
         self._wled_factory = wled_factory
+        self._render_fade = render_fade
         stale_ms = self._config.get("system.audio.source.stale_after_ms", 250)
         self._selector = AudioSourceSelector(stale_after_ms=stale_ms, clock_ns=clock_ns)
         self._music = MusicControlAnalyzer(timing_resolution=1 / max(
@@ -48,6 +63,7 @@ class ManagedAudioInput:
         self._audio_analyzer: AudioAnalyzer | None = None
         self._reader: AudioReader | None = None
         self._capture: ParecCapture | None = None
+        self._retiring_capture: ParecCapture | None = None
         self._capture_cleanup: Future | None = None
         self._capture_cleanup_executor: ThreadPoolExecutor | None = None
         self._wled: WledAudioSyncV2Source | None = None
@@ -79,7 +95,7 @@ class ManagedAudioInput:
         mode = "auto" if mode == "device" else mode
         if self._configured_key == (mode, target):
             return self._epoch
-        self._fade_pending = self._last_quality in {"fresh", "held"} or self._fade_pending
+        self._fade_pending = self._render_fade and (self._last_quality in {"fresh", "held"} or self._fade_pending)
         self._fade_start_ns = None
         self._close_source()
         self._music.reset()
@@ -146,8 +162,11 @@ class ManagedAudioInput:
                     if not self._capture_cleanup.done():
                         self._last_quality = "warming"
                         return
-                    cleanup, self._capture_cleanup = self._capture_cleanup, None
-                    cleanup.result()
+                    if self._capture_cleanup.result() is False:
+                        self._capture_cleanup = self._capture_cleanup_executor.submit(self._retiring_capture.close)
+                        self._last_quality = "warming"
+                        return
+                    self._capture_cleanup = self._retiring_capture = None
                 device = self._target.get("device") or self._target.get("monitor")
                 if not device:
                     raise ValueError("PCM target requires device")
@@ -479,16 +498,7 @@ class ManagedAudioInput:
             if gain == 1.0:
                 self._fade_pending = False
             else:
-                # Ramp only the rendering projection; the tempo tracker and
-                # freshness/silence diagnostics retain the actual observation.
-                features = replace(features, loudness=features.loudness * gain,
-                                   bass=features.bass * gain, mid=features.mid * gain,
-                                   treble=features.treble * gain,
-                                   spectrum=tuple(band * gain for band in features.spectrum))
-                if music is not None:
-                    music = replace(music, energy=music.energy * gain,
-                                    bass_ambient=music.bass_ambient * gain,
-                                    bass_pulse=music.bass_pulse * gain)
+                features, music = project_audio_transition(features, music, gain)
         return features, music
 
     def status(self) -> dict[str, object]:
@@ -542,17 +552,21 @@ class ManagedAudioInput:
             result["receiver"] = self._wled.diagnostics()
         return result
 
-    def close(self) -> None:
+    def close(self) -> bool:
         self._close_source()
+        closed = True
         if self._capture_cleanup_executor is not None:
             self._capture_cleanup_executor.shutdown(wait=True)
             self._capture_cleanup_executor = None
-            self._capture_cleanup = None
+        if self._capture_cleanup is not None:
+            closed = self._capture_cleanup.result() is not False
+        self._capture_cleanup = self._retiring_capture = None
         self._selector.select("none")
         self._kind = "none"
         self._source_id = None
         self._configured_key = None
         self._fault = None
+        return closed
 
     def _close_source(self) -> None:
         if self._reader is not None:
@@ -565,6 +579,7 @@ class ManagedAudioInput:
                     self._capture_cleanup_executor = ThreadPoolExecutor(
                         max_workers=1, thread_name_prefix="audio-capture-cleanup"
                     )
+                self._retiring_capture = capture
                 self._capture_cleanup = self._capture_cleanup_executor.submit(
                     capture.close
                 )

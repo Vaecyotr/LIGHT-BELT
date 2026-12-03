@@ -115,15 +115,18 @@ def direction_oracle(profile, layout, transform):
 def replay_show(profile, layout, show_path, managed):
     if managed:
         from light_engine.managed import Content
+        from light_engine.media.media_observer import MediaObservation
         from light_engine.media.mpv_adapter import MpvState
 
         command = {"role": "show", "mpv_socket": "offline", "target": {"kind": "none"},
+                   "video_generation": 1, "seek_generation": 0,
                    "show": {"show_yaml": str(show_path), "media_path": "offline.flac"}}
-        content = Content(profile, command, layout)
+        content = Content(profile, command, layout, definition=Content.prepare(profile, command, layout))
         audio = SimpleNamespace(poll=lambda at: (audio_at(at), None))
 
         def render(at, _dt, _index):
-            content._read_media = lambda _command: MpvState(at, False, False, at)
+            content.media_observer = SimpleNamespace(snapshot=lambda: MediaObservation(
+                timeline=(1, 0), state=MpvState(at, False, False, at), received_at=at, quality="fresh"))
             content.renderer._latest_video = video_at(at)
             return content.render(audio, command)
         return render, content.close

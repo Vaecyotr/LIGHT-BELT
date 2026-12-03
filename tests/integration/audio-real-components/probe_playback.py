@@ -138,10 +138,12 @@ def stop_during_replacement(endpoint, pid):
             assert entered_load.wait(5)
             stop = pool.submit(request_stop)
             assert requested_stop.wait(5)
+            wait_for(lambda: host._playback_operation.kind == "stop",
+                     "Stop could not revoke the media operation while load was pending")
             assert not stop.done()
         finally:
             issue_load.set()
-        assert play.result(timeout=10)[1] is None
+        assert play.result(timeout=10)[1] == "PLAYBACK_SUPERSEDED"
         assert stop.result(timeout=10)[1] is None
     assert_idle(endpoint, pid)
     wait_for(lambda: all(t.name != "mpv-events" for t in threading.enumerate()), "cancelled observer remains")
@@ -198,7 +200,7 @@ def exercise_lighting_during_stop(root, endpoint, adapter):
             preferences.set_intent("off", preferences.token)
             assert host._reconcile_lighting() is None
             wait_for(lambda: find_frame(lambda payload: not any(payload)), "sender did not emit a safe black DDP frame")
-            assert sender.poll() is not None
+            wait_for(lambda: sender.poll() is not None, "sender remained alive after Off")
         preferences.set_intent("follow", preferences.token)
     print("DDP_MANUAL_SURVIVES_MPV_STOP_FAULT; EXPLICIT_OFF_SENDS_BLACK")
 
@@ -285,14 +287,37 @@ def exercise(root, endpoint, shows, adapter):
         with patch.object(host, "_validate_playback_content", remove_after_preflight):
             assert host.playback_play("disappearing", None)[1] == "MEDIA_NOT_READY"
         assert_idle(endpoint, pid)
-        invoke_play("first")
-        hear_program()
-        with patch.object(adapter, "_close_sender", side_effect=OSError("injected sender stop failure")):
-            if os.getenv("LIGHT_BELT_SUPPRESS_PLAYBACK_STOP") == "1":
-                with patch.object(host, "_stop_program_media"):
+        retirement_show = root / "retirement.yaml"
+        retirement_show.write_text("""schema_version: 2
+show:
+  id: retirement
+  duration: 20
+  cues:
+    - id: visible
+      start: 0
+      end: 20
+      target: {type: digital_strip, id: strip_32}
+      effect: {mode: fixed, id: static}
+      color: {mode: solid, color: [1, 0, 0]}
+""", encoding="utf-8")
+        profile = "/work/config/profiles/rk3588-host-service.yaml"
+        shown = dict(shows["first"], show_id="retirement", show_yaml=str(retirement_show))
+
+        def refuse_retirement(process):
+            process.wait(timeout=3)
+            raise OSError("injected asynchronous sender retirement failure")
+
+        with patch.dict(shows, {"retirement": shown}), patch.object(adapter, "_profile", profile), \
+                patch.object(host, "ENGINE_PROFILE_PATH", profile):
+            invoke_play("retirement")
+            hear_program()
+            assert adapter.sender is not None
+            with patch.object(adapter, "_reap_sender", refuse_retirement):
+                if os.getenv("LIGHT_BELT_SUPPRESS_PLAYBACK_STOP") == "1":
+                    with patch.object(host, "_stop_program_media"):
+                        assert host.playback_stop()[1] == "ENGINE_UNAVAILABLE"
+                else:
                     assert host.playback_stop()[1] == "ENGINE_UNAVAILABLE"
-            else:
-                assert host.playback_stop()[1] == "ENGINE_UNAVAILABLE"
         assert_idle(endpoint, pid)
         assert host.playback_stop()[1] is None
         invoke_play("first")
@@ -382,6 +407,7 @@ def main():
         with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
                 patch.object(config, "wayland_session_environment", lambda: None):
             try:
+                host._start_natural_end_watchdog()
                 exercise(root, endpoint, shows, adapter)
             finally:
                 host.shutdown()
