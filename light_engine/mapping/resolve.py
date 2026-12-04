@@ -17,18 +17,31 @@ logger = logging.getLogger(__name__)
 
 @lru_cache(maxsize=64)
 def sample_edge_pixels(profile, count):
-    """Pool ordered edge samples into logical groups, retaining compact highlights."""
-    import cv2
+    """Average source-cell overlap, or interpolate source centers when enlarging.
+
+    Source sample i occupies [i, i+1). Destination j occupies
+    [j*L/N, (j+1)*L/N). Enlargement samples the destination center in the
+    source-center coordinate system and extends endpoint colors.
+    """
     import numpy as np
 
-    rgb = np.asarray(profile, dtype=np.float32)[None, :, :]
-    luma = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    weight = 0.001 + luma ** 2
-    size = (count, 1)
-    interpolation = cv2.INTER_AREA if count <= len(profile) else cv2.INTER_LINEAR
-    weighted = cv2.resize(rgb * weight[:, :, None], size, interpolation=interpolation)
-    total = cv2.resize(weight, size, interpolation=interpolation)
-    return tuple(map(tuple, (weighted / total[:, :, None])[0].clip(0, 1).tolist()))
+    if count <= 0:
+        return ()
+    rgb = np.asarray(profile, dtype=np.float64)
+    length = len(rgb)
+    if not length:
+        raise ValueError("An edge profile must contain at least one sample")
+    if count > length:
+        centers = (np.arange(count) + 0.5) * length / count - 0.5
+        colors = np.column_stack([np.interp(centers, np.arange(length), rgb[:, channel])
+                                  for channel in range(3)])
+    else:
+        boundaries = np.linspace(0, length, count + 1)
+        whole = np.floor(boundaries).astype(int)
+        cumulative = np.vstack((np.zeros(3), np.cumsum(rgb, axis=0)))
+        integral = cumulative[whole] + (boundaries - whole)[:, None] * rgb[np.minimum(whole, length - 1)]
+        colors = np.diff(integral, axis=0) * count / length
+    return tuple(map(tuple, colors.clip(0, 1).tolist()))
 
 # Allowed video_zone values
 VALID_VIDEO_ZONES = frozenset({

@@ -31,7 +31,7 @@ sync_host_environment || die "锁定 Host 环境同步失败"
 "$LB_REPO/.venv/bin/python" - <<'PY'
 import sys
 import dbus_next, fastapi, uvicorn, websockets
-import numpy, scipy, cv2, soundfile, serial, yaml
+import av, numpy, scipy, cv2, soundfile, serial, yaml
 assert sys.version_info[:2] == (3, 11), sys.version
 print("PYTHON_ENV_OK", sys.version.split()[0])
 PY

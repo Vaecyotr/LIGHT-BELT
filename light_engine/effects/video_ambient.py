@@ -38,7 +38,22 @@ class VideoAmbientEffect(BaseEffect):
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         alpha = runtime_float(ctx, "smoothing", self._alpha)
+        # Authored retention is calibrated at the 30 Hz output cadence.
+        # A paused refresh consumes a new picture without advancing motion.
+        alpha = max(0.0, min(1.0, alpha)) ** (ctx.delta_time * 30) if ctx.delta_time > 0 else 0.0
         vf = ctx.video_features
+        weight = ctx.video_color_weight if vf is not None else 0.0
+        fallback = resolve_video_color("average", None)
+
+        def presented_color(key, rgb):
+            smoothed = self._get_smoother(key, alpha).update(*rgb)
+            if weight >= 1.0:
+                return smoothed
+            if weight <= 0.0:
+                return fallback
+            # Presentation owns lateness. Its fade must not acquire another EMA tail.
+            return tuple(base + weight * (actual - base)
+                         for base, actual in zip(fallback, smoothed))
 
         # --- Digital strips ---
         strips = []
@@ -49,13 +64,10 @@ class VideoAmbientEffect(BaseEffect):
             direction = sd.get("direction", "forward")
 
             profile = vf.edge_profiles.get(video_zone) if vf else None
-            if profile and n:
-                colors = sample_edge_pixels(profile, n)
-                pixels = [self._get_smoother((sid, i), alpha).update(*rgb)
-                          for i, rgb in enumerate(colors)]
-            else:
-                base_rgb = resolve_video_color(video_zone, vf, sid)
-                pixels = [self._get_smoother(sid, alpha).update(*base_rgb)] * n
+            colors = sample_edge_pixels(profile, n) if profile and n else [
+                resolve_video_color(video_zone, vf, sid)
+            ] * n
+            pixels = [presented_color((sid, i), rgb) for i, rgb in enumerate(colors)]
             # Direction reverse: only for digital strips
             if direction == "reverse":
                 pixels = list(reversed(pixels))
@@ -69,8 +81,7 @@ class VideoAmbientEffect(BaseEffect):
             video_zone = zd.get("video_zone", "center")
 
             base_rgb = resolve_video_color(video_zone, vf, zid)
-            sm = self._get_smoother(zid, alpha)
-            r, g, b = sm.update(*base_rgb)
+            r, g, b = presented_color(zid, base_rgb)
 
             zones.append(ZoneOutput(
                 zone_id=zid,

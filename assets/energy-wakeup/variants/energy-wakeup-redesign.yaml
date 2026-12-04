@@ -1,0 +1,1407 @@
+# 光的旅程·能量唤醒 | 305 s | 279 × 5 cm
+# Explicit Host candidate. The canonical energy-wakeup.yaml stays in place.
+# Base = 10, additive accents = 20, foreground events = 30.
+# At scene changes, the arriving replace cue crossfades over the outgoing cue.
+schema_version: 2
+show:
+  id: energy-wakeup-redesign
+  duration: 305
+  brightness_tracks:
+    - id: final-black
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_12", "strip_21", "strip_22", "strip_31", "strip_32", "strip_41", "strip_43", "strip_44"]}
+      keyframes:
+        - {time: 300, value: 1}
+        - {time: 302, value: 0.62}
+        - {time: 304, value: 0.12}
+        - {time: 305, value: 0}
+  cues:
+
+    # I · 能量唤醒 | 0–17: bottom center-out, then the screen surround
+    - id: ember-from-floor
+      start: 0
+      end: 4.9
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.22, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.55, params: {"speed": 25, "edge_softness_px": 2}}
+      origin: center
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.4, 0.075, 0.012]}
+          - {time: 3, color: [0.85, 0.18, 0.025]}
+          - {time: 4, color: [1, 0.53, 0.095]}
+    - id: floor-ember-breath
+      start: 4
+      end: 17.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.3, params: {"period": 4.2, "min_brightness": 0.18}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: floor-ember-embers
+      start: 4
+      end: 17.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.8, blend: add}
+      effect: {mode: fixed, id: chase, intensity: 0.48, params: {"speed": 12, "width": 6, "gap": 16, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: screen-low-wake
+      start: 4
+      end: 17.8
+      target: {"type": "digital_strip", "id": "strip_21"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.37, params: {"period": 4.5, "min_brightness": 0.2}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: screen-side-wake
+      start: 5
+      end: 17.8
+      target: {"type": "digital_set", "ids": ["strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 2.4, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.41, params: {"period": 4.5, "min_brightness": 0.3}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: screen-top-wake
+      start: 10
+      end: 17.8
+      target: {"type": "digital_strip", "id": "strip_11"}
+      priority: 10
+      transition: {fade_in: 2.2, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.46, params: {"period": 4.5, "min_brightness": 0.34}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: wall-embers-left
+      start: 12
+      end: 17.8
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 2.7, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.36, params: {"feature_size_px": 5, "drift_rate": 0.45, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: wall-embers-right
+      start: 12
+      end: 17.8
+      target: {"type": "digital_set", "ids": ["strip_43", "strip_44"]}
+      priority: 10
+      transition: {fade_in: 2.7, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.32, params: {"feature_size_px": 7, "drift_rate": 0.43, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+
+    # I · 17–35: ceiling wake at 19, right wall relay at 27
+    - id: floor-energy-run
+      start: 17
+      end: 35.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.68, params: {"speed": 18, "width": 6, "gap": 12, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: screen-warm-run
+      start: 17
+      end: 35.8
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.48, params: {"period": 4.5, "min_brightness": 0.2}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: left-energy-run
+      start: 17
+      end: 35.8
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.64, params: {"speed": 12, "width": 3, "gap": 7, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: right-bank-pending
+      start: 17
+      end: 27.7
+      target: {"type": "digital_set", "ids": ["strip_43", "strip_44"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.28, params: {"feature_size_px": 7, "drift_rate": 0.55, "contrast": 1.7, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+    - id: ceiling-wake
+      start: 19
+      end: 20.95
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.12, fade_out: 0.53, blend: replace}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.74, params: {"speed": 76, "edge_softness_px": 2}}
+      origin: center
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: ceiling-first-meteors
+      start: 20.35
+      end: 35.75
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.55, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.67, params: {"speed": 24, "count": 2, "tail_length": 0.08, "trajectory": "wrap", "decay": 0.9}}
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: right-wall-sweep
+      start: 27
+      end: 28.6
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 30
+      transition: {fade_in: 0.12, fade_out: 0.3, blend: replace}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.72, params: {"speed": 36, "edge_softness_px": 2}}
+      origin: start
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: right-wall-forward-run
+      start: 28.25
+      end: 35.8
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.3, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.7, params: {"speed": 20, "width": 5, "gap": 10, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: right-wall-return-run
+      start: 27
+      end: 35.8
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.65, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.66, params: {"speed": 20, "width": 5, "gap": 10, "trail": 0.3, "color_source": "static", "direction": "reverse", "beat_boost": 0}}
+      color: {mode: solid, color: [0.85, 0.18, 0.025]}
+
+    # I · 35–62: eight ceiling accents over independently moving walls
+    - id: ceiling-rapid-meteors
+      start: 35
+      end: 62.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.75, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.72, params: {"speed": 30, "count": 2, "tail_length": 0.1, "trajectory": "wrap", "decay": 0.9}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: floor-blue-counterpoint
+      start: 35
+      end: 62.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.27, params: {"feature_size_px": 14, "drift_rate": 0.42, "contrast": 1.45, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: floor-gold-counterpoint
+      start: 35
+      end: 62.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.8, blend: add}
+      effect: {mode: fixed, id: chase, intensity: 0.6, params: {"speed": 18, "width": 6, "gap": 14, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: left-picture-beats
+      start: 35
+      end: 62.8
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.7, params: {"band_width_px": 3, "gap_width_px": 2, "steps_per_second": 4, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 0, "direction": "forward"}}
+      color_source: {type: video_dominant, fallback: [1, 0.53, 0.095]}
+    - id: left-ember-in-dark-water
+      start: 35
+      end: 50.2
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.3, fade_out: 4.0, blend: add}
+      effect: {mode: fixed, id: chase, intensity: 0.34, params: {"speed": 12, "width": 3, "gap": 9, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: wall-gold-beats
+      start: 35
+      end: 62.8
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.71, params: {"speed": 24, "width": 5, "gap": 9, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: wall-red-countermotion
+      start: 35
+      end: 62.8
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.66, params: {"speed": 24, "width": 5, "gap": 9, "trail": 0.3, "color_source": "static", "direction": "reverse", "beat_boost": 0}}
+      color: {mode: solid, color: [0.92, 0.27, 0.055]}
+    - id: screen-warm-movie
+      start: 35
+      end: 62.8
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.5, params: {"smoothing": 0.2}}
+    - id: ceiling-accent-35
+      start: 35
+      end: 35.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.82, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-38
+      start: 38
+      end: 38.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.76, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-42
+      start: 42
+      end: 42.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.84, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-45
+      start: 45
+      end: 45.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.72, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-48
+      start: 48
+      end: 48.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.8, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-52
+      start: 52
+      end: 52.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.78, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-55
+      start: 55
+      end: 55.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.86, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-accent-59
+      start: 59
+      end: 59.96
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.07, fade_out: 0.2, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.92, params: {"speed": 118, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+
+    # I · 62–90: amber reflections turn blue between 82 and 90
+    - id: ceiling-amber-cools
+      start: 62
+      end: 90.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.58, params: {"feature_size_px": 12, "drift_rate": 0.62, "contrast": 1.52, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [1, 0.53, 0.095]}
+          - {time: 20, color: [1, 0.53, 0.095]}
+          - {time: 24, color: [0.17, 0.52, 0.68]}
+          - {time: 28, color: [0.025, 0.11, 0.43]}
+    - id: ceiling-amber-afterimages
+      start: 62
+      end: 90
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 2.5, blend: add}
+      effect: {mode: fixed, id: comet, intensity: 0.4, params: {"speed": 22, "count": 2, "tail_length": 0.075, "trajectory": "wrap", "decay": 0.9}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [1, 0.53, 0.095]}
+          - {time: 20, color: [1, 0.53, 0.095]}
+          - {time: 24, color: [0.17, 0.52, 0.68]}
+          - {time: 28, color: [0.025, 0.11, 0.43]}
+    - id: floor-water-threshold
+      start: 62
+      end: 90.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.62, params: {"speed": 16, "width": 8, "gap": 12, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [1, 0.53, 0.095]}
+          - {time: 20, color: [1, 0.53, 0.095]}
+          - {time: 24, color: [0.17, 0.52, 0.68]}
+          - {time: 28, color: [0.025, 0.11, 0.43]}
+    - id: wall-video-water-threshold
+      start: 62
+      end: 90.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.68, params: {"band_width_px": 3, "gap_width_px": 2, "steps_per_second": 3, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 0, "direction": "forward"}}
+      color_source: {type: video_dominant, fallback: [0.025, 0.11, 0.43]}
+    - id: wall-amber-cools
+      start: 62
+      end: 90.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.6, params: {"speed": 16, "width": 5, "gap": 11, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [1, 0.53, 0.095]}
+          - {time: 20, color: [1, 0.53, 0.095]}
+          - {time: 24, color: [0.17, 0.52, 0.68]}
+          - {time: 28, color: [0.025, 0.11, 0.43]}
+    - id: wall-amber-afterlight
+      start: 62
+      end: 90.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.56, params: {"feature_size_px": 7, "drift_rate": 0.55, "contrast": 1.58, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [1, 0.53, 0.095]}
+          - {time: 20, color: [1, 0.53, 0.095]}
+          - {time: 24, color: [0.17, 0.52, 0.68]}
+          - {time: 28, color: [0.025, 0.11, 0.43]}
+    - id: screen-cooling-movie
+      start: 62
+      end: 90.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.55, params: {"smoothing": 0.2}}
+
+    # II · 90–112: descent gives way to blue–cyan sea currents at 97
+    - id: ceiling-dive
+      start: 90
+      end: 97.8
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.56, params: {"feature_size_px": 15, "drift_rate": 0.38, "contrast": 1.52, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.055, 0.35, 0.88], [0.025, 0.11, 0.43]]}
+    - id: floor-dive-reflection
+      start: 90
+      end: 97.8
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.39, params: {"feature_size_px": 13, "drift_rate": 0.28, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.04, 0.34, 0.57], [0.025, 0.11, 0.43]]}
+    - id: ceiling-sea-current
+      start: 97
+      end: 112.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.75, params: {"feature_size_px": 10, "drift_rate": 0.65, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.04, 0.44, 0.69], [0.16, 0.8, 0.9], [0.055, 0.35, 0.88], [0.025, 0.11, 0.43]]}
+    - id: floor-sea-current
+      start: 97
+      end: 112.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.52, params: {"feature_size_px": 12, "drift_rate": 0.4, "contrast": 1.3, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.055, 0.35, 0.88], [0.16, 0.8, 0.9], [0.04, 0.44, 0.69], [0.025, 0.11, 0.43]]}
+    - id: left-sea-current
+      start: 90
+      end: 112.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.66, params: {"band_width_px": 3, "gap_width_px": 2, "steps_per_second": 4, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 0, "direction": "forward"}}
+      color_source: {type: video_dominant, fallback: [0.16, 0.8, 0.9]}
+    - id: right-sea-currents
+      start: 90
+      end: 112.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.66, params: {"speed": 16, "width": 6, "gap": 10, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.04, 0.44, 0.69], [0.16, 0.8, 0.9], [0.055, 0.35, 0.88], [0.025, 0.11, 0.43]]}
+    - id: right-sea-caustics
+      start: 90
+      end: 112.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.63, params: {"feature_size_px": 6, "drift_rate": 0.7, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.055, 0.35, 0.88], [0.16, 0.8, 0.9], [0.04, 0.44, 0.69], [0.025, 0.11, 0.43]]}
+    - id: deep-surface-glints
+      start: 97
+      end: 112
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.2, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.3, params: {"density": 0.018, "fade_time": 0.68, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: screen-deep-ocean
+      start: 90
+      end: 128.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.55, params: {"smoothing": 0.2}}
+
+    # II · 112–128: isolated fish at a comparable physical scale
+    - id: fish-school-ceiling
+      start: 112
+      end: 128.9
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.79, params: {"speed": 24, "count": 3, "tail_length": 0.06, "trajectory": "wrap", "decay": 0.9}}
+      color: {mode: solid, color: [0.16, 0.8, 0.9]}
+    - id: fish-school-floor
+      start: 112
+      end: 128.9
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.6, params: {"speed": 18, "count": 2, "tail_length": 0.06, "trajectory": "wrap", "decay": 0.9}}
+      origin: end
+      color: {mode: solid, color: [0.055, 0.35, 0.88]}
+    - id: fish-school-left
+      start: 112
+      end: 128.9
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.73, params: {"speed": 18, "count": 1, "tail_length": 0.2, "trajectory": "sine", "decay": 0.9}}
+      color: {mode: solid, color: [0.34, 0.9, 0.94]}
+    - id: fish-school-right-sweep
+      start: 112
+      end: 128.9
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.77, params: {"speed": 22, "count": 2, "tail_length": 0.12, "trajectory": "sine", "decay": 0.9}}
+      color: {mode: solid, color: [0.3, 0.94, 0.75]}
+    - id: fish-school-right-return
+      start: 112
+      end: 128.9
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.73, params: {"speed": 26, "count": 2, "tail_length": 0.12, "trajectory": "bounce", "decay": 0.9}}
+      color: {mode: solid, color: [0.24, 0.58, 1]}
+    - id: fish-ceiling-onsets
+      start: 112
+      end: 128
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.6, blend: add}
+      effect: {mode: fixed, id: onset_ripple, intensity: 0.33, params: {"onset_threshold": 0.98, "wave_speed_pps": 24, "wave_width_px": 3, "decay_seconds": 0.78, "event_origin": "random", "propagation": "bidirectional", "wrap": false, "floor_gain": 0}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+      audio_modulation:
+        brightness: {source: music.transient, amount: 1, min_multiplier: 0, max_multiplier: 1.55, smoothing_seconds: 0.09}
+    - id: fish-right-onsets
+      start: 112
+      end: 128
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.6, blend: add}
+      effect: {mode: fixed, id: onset_ripple, intensity: 0.28, params: {"onset_threshold": 0.98, "wave_speed_pps": 24, "wave_width_px": 3, "decay_seconds": 0.78, "event_origin": "random", "propagation": "bidirectional", "wrap": false, "floor_gain": 0}}
+      color: {mode: solid, color: [0.16, 0.8, 0.9]}
+      audio_modulation:
+        brightness: {source: music.transient, amount: 1, min_multiplier: 0, max_multiplier: 1.55, smoothing_seconds: 0.09}
+    - id: side-bubbles
+      start: 113
+      end: 127.4
+      target: {"type": "digital_set", "ids": ["strip_31", "strip_41"]}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.0, blend: add}
+      effect: {mode: fixed, id: single_dot, intensity: 0.27, params: {"speed": 6, "direction": "bounce"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+
+    # II · 128–143: fish disappear, ocean turns toward grass
+    - id: ceiling-after-fish
+      start: 128
+      end: 143.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.63, params: {"feature_size_px": 10, "drift_rate": 0.45, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.16, 0.8, 0.9]}
+          - {time: 13, color: [0.055, 0.35, 0.88]}
+          - {time: 15, color: [0.22, 0.64, 0.12]}
+    - id: floor-after-fish
+      start: 128
+      end: 143.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.49, params: {"feature_size_px": 12, "drift_rate": 0.3, "contrast": 1.3, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.16, 0.8, 0.9]}
+          - {time: 13, color: [0.055, 0.35, 0.88]}
+          - {time: 15, color: [0.22, 0.64, 0.12]}
+    - id: left-after-fish
+      start: 128
+      end: 143.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.58, params: {"band_width_px": 3, "gap_width_px": 2, "steps_per_second": 3, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 1, "direction": "forward"}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.16, 0.8, 0.9]}
+          - {time: 13, color: [0.055, 0.35, 0.88]}
+          - {time: 15, color: [0.22, 0.64, 0.12]}
+    - id: right-after-fish
+      start: 128
+      end: 143.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.62, params: {"band_width_px": 4, "gap_width_px": 4, "steps_per_second": 3, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 1, "direction": "forward"}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.16, 0.8, 0.9]}
+          - {time: 13, color: [0.055, 0.35, 0.88]}
+          - {time: 15, color: [0.22, 0.64, 0.12]}
+    - id: right-slow-after-fish
+      start: 128
+      end: 143.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.59, params: {"speed": 12, "width": 5, "gap": 12, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.16, 0.8, 0.9]}
+          - {time: 13, color: [0.055, 0.35, 0.88]}
+          - {time: 15, color: [0.22, 0.64, 0.12]}
+    - id: deep-glints-recede
+      start: 128
+      end: 139
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 7, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.3, params: {"density": 0.027, "fade_time": 0.8, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: screen-sea-recedes
+      start: 128
+      end: 143.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.5, params: {"smoothing": 0.2}}
+
+    # III · 143–159: distant sky moves more slowly than the grass
+    - id: sky-over-grass
+      start: 143
+      end: 159.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.58, params: {"feature_size_px": 15, "drift_rate": 0.35, "contrast": 1.25, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.055, 0.35, 0.88], [0.16, 0.8, 0.9], [0.29, 0.65, 0.77], [0.055, 0.35, 0.88]]}
+    - id: floor-grass-gusts
+      start: 143
+      end: 159.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.71, params: {"feature_size_px": 8, "drift_rate": 0.8, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.22, 0.64, 0.12], [0.51, 0.83, 0.19], [0.22, 0.64, 0.12], [0.51, 0.83, 0.19]]}
+    - id: left-grass-gusts
+      start: 143
+      end: 159.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.64, params: {"speed": 12, "width": 4, "gap": 6, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.51, 0.83, 0.19]}
+    - id: right-grass-texture
+      start: 143
+      end: 159.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.7, params: {"feature_size_px": 7, "drift_rate": 0.85, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.22, 0.64, 0.12], [0.51, 0.83, 0.19], [0.22, 0.64, 0.12]]}
+    - id: right-grass-gold
+      start: 143
+      end: 159.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.69, params: {"band_width_px": 5, "gap_width_px": 3, "steps_per_second": 3.5, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 1, "direction": "forward"}}
+      color_source: {type: spatial_palette, palette: [[0.51, 0.83, 0.19], [1, 0.69, 0.21], [0.22, 0.64, 0.12]]}
+    - id: screen-grass-movie
+      start: 143
+      end: 163.8
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.6, params: {"smoothing": 0.2}}
+
+    # III · 159–163: one cue-local climate color timeline
+    - id: climate-sky-shift
+      start: 159
+      end: 163.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.59, params: {"feature_size_px": 15, "drift_rate": 0.42, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.22, 0.64, 0.12]}
+          - {time: 1.5, color: [0.32, 0.72, 0.65]}
+          - {time: 3, color: [0.45, 0.65, 0.95]}
+          - {time: 4, color: [0.35, 0.55, 0.9]}
+    - id: climate-floor-shift
+      start: 159
+      end: 163.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.52, params: {"feature_size_px": 9, "drift_rate": 0.6, "contrast": 1.48, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.22, 0.64, 0.12]}
+          - {time: 1.5, color: [0.32, 0.72, 0.65]}
+          - {time: 3, color: [0.45, 0.65, 0.95]}
+          - {time: 4, color: [0.35, 0.55, 0.9]}
+    - id: climate-wall-shift
+      start: 159
+      end: 163.85
+      target: {"type": "digital_set", "ids": ["strip_32", "strip_43", "strip_44"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.61, params: {"feature_size_px": 7, "drift_rate": 0.68, "contrast": 1.65, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.22, 0.64, 0.12]}
+          - {time: 1.5, color: [0.32, 0.72, 0.65]}
+          - {time: 3, color: [0.45, 0.65, 0.95]}
+          - {time: 4, color: [0.35, 0.55, 0.9]}
+
+    # III · 163–199: snow fog, individual flakes, sharper storm after 183
+    - id: ceiling-snow-clouds
+      start: 163
+      end: 199.9
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.58, params: {"feature_size_px": 12, "drift_rate": 0.35, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.055, 0.35, 0.88], [0.32, 0.51, 0.81], [0.025, 0.11, 0.43]]}
+    - id: floor-snow-shadow
+      start: 163
+      end: 199.9
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.48, params: {"feature_size_px": 9, "drift_rate": 0.25, "contrast": 1.2, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.15, 0.34, 0.66], [0.025, 0.11, 0.43]]}
+    - id: left-snow-shadow
+      start: 163
+      end: 199.9
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.36, params: {"feature_size_px": 5, "drift_rate": 0.53, "contrast": 1.7, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: right-snow-shadow
+      start: 163
+      end: 199.9
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.58, params: {"feature_size_px": 5, "drift_rate": 0.75, "contrast": 1.8, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.12, 0.29, 0.65]}
+    - id: right-wind-early
+      start: 163
+      end: 183.7
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.66, params: {"speed": 12, "width": 4, "gap": 11, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: right-wind-storm
+      start: 183
+      end: 199.9
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.7, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.72, params: {"speed": 16, "width": 4, "gap": 11, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: left-single-flake-flight
+      start: 168
+      end: 199
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.4, blend: add}
+      effect: {mode: fixed, id: single_dot, intensity: 0.41, params: {"speed": 8, "direction": "bounce"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: first-snowflakes
+      start: 168
+      end: 183.7
+      target: {"type": "digital_set", "ids": ["strip_12", "strip_44"]}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.7, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.63, params: {"density": 0.055, "fade_time": 0.85, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: left-first-snowflakes
+      start: 168
+      end: 183.7
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.7, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.57, params: {"density": 0.045, "fade_time": 0.85, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: storm-snowflakes
+      start: 183
+      end: 199
+      target: {"type": "digital_set", "ids": ["strip_12", "strip_32", "strip_44"]}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.45, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.67, params: {"density": 0.066, "fade_time": 0.78, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: screen-snow-movie
+      start: 163
+      end: 199.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.4, params: {"smoothing": 0.2}}
+    - id: snow-accent-168
+      start: 168
+      end: 168.82
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 135, "edge_softness_px": 2}}
+      origin: center
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-171
+      start: 171
+      end: 171.82
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 39, "edge_softness_px": 2}}
+      origin: start
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-175
+      start: 175
+      end: 175.82
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 65, "edge_softness_px": 2}}
+      origin: end
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-179
+      start: 179
+      end: 179.82
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 135, "edge_softness_px": 2}}
+      origin: center
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-183
+      start: 183
+      end: 183.82
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 65, "edge_softness_px": 2}}
+      origin: start
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-187
+      start: 187
+      end: 187.82
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 39, "edge_softness_px": 2}}
+      origin: end
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-191
+      start: 191
+      end: 191.82
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 135, "edge_softness_px": 2}}
+      origin: center
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+    - id: snow-accent-195
+      start: 195
+      end: 195.82
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 30
+      transition: {fade_in: 0.1, fade_out: 0.18, blend: add}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.43, params: {"speed": 65, "edge_softness_px": 2}}
+      origin: end
+      color: {mode: solid, color: [0.92, 0.96, 1]}
+
+    # IV · 199–208: golden ceiling expansion, lower reflection
+    - id: sunrise-of-sunset
+      start: 199
+      end: 201.95
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.25, fade_out: 0.48, blend: replace}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.74, params: {"speed": 38, "edge_softness_px": 3}}
+      origin: center
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: ceiling-golden-clouds
+      start: 200.75
+      end: 208.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.67, params: {"feature_size_px": 14, "drift_rate": 0.43, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[1, 0.69, 0.21], [0.98, 0.24, 0.065], [0.92, 0.33, 0.52], [0.42, 0.15, 0.63]]}
+    - id: floor-golden-reflection
+      start: 199
+      end: 208.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.57, params: {"feature_size_px": 12, "drift_rate": 0.35, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.42, 0.15, 0.63], [0.92, 0.33, 0.52], [0.98, 0.24, 0.065], [1, 0.69, 0.21]]}
+    - id: left-golden-embers
+      start: 199
+      end: 208.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.64, params: {"speed": 8, "width": 4, "gap": 7, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [1, 0.53, 0.095]}
+    - id: right-golden-clouds
+      start: 199
+      end: 208.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.71, params: {"feature_size_px": 9, "drift_rate": 0.45, "contrast": 1.49, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[1, 0.69, 0.21], [0.98, 0.24, 0.065], [0.92, 0.33, 0.52], [0.42, 0.15, 0.63]]}
+    - id: right-scarlet-glow
+      start: 199
+      end: 208.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.62, params: {"speed": 10, "width": 6, "gap": 12, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.93, 0.28, 0.11]}
+    - id: screen-sunset-movie
+      start: 199
+      end: 220.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.55, params: {"smoothing": 0.2}}
+
+    # IV · 208–220: four-color dusk and ceiling expansion at 215
+    - id: ceiling-four-colour-dusk
+      start: 208
+      end: 220.95
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.76, params: {"feature_size_px": 15, "drift_rate": 0.5, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[1, 0.69, 0.21], [0.98, 0.24, 0.065], [0.92, 0.33, 0.52], [0.42, 0.15, 0.63]]}
+    - id: floor-four-colour-reflection
+      start: 208
+      end: 220.95
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.61, params: {"feature_size_px": 12, "drift_rate": 0.3, "contrast": 1.25, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.42, 0.15, 0.63], [0.92, 0.33, 0.52], [0.98, 0.24, 0.065], [1, 0.69, 0.21]]}
+    - id: left-sunset-meteor
+      start: 208
+      end: 220.95
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.68, params: {"speed": 10, "count": 1, "tail_length": 0.2, "trajectory": "bounce", "decay": 0.9}}
+      color: {mode: solid, color: [1, 0.69, 0.21]}
+    - id: right-sunset-clouds
+      start: 208
+      end: 220.95
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.72, params: {"feature_size_px": 8, "drift_rate": 0.55, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.42, 0.15, 0.63], [0.92, 0.33, 0.52], [0.98, 0.24, 0.065], [1, 0.69, 0.21]]}
+    - id: right-wide-colour-dusk
+      start: 208
+      end: 220.95
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.67, params: {"speed": 12, "width": 8, "gap": 12, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source: {type: spatial_palette, palette: [[1, 0.69, 0.21], [0.98, 0.24, 0.065], [0.92, 0.33, 0.52], [0.42, 0.15, 0.63]]}
+    - id: late-sunset-colour-sweep
+      start: 215
+      end: 217.25
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 30
+      transition: {fade_in: 0.15, fade_out: 0.33, blend: replace}
+      effect: {mode: fixed, id: color_wipe, intensity: 0.69, params: {"speed": 45, "edge_softness_px": 4}}
+      origin: center
+      color_source: {type: spatial_palette, palette: [[1, 0.69, 0.21], [0.98, 0.24, 0.065], [0.92, 0.33, 0.52], [0.42, 0.15, 0.63]]}
+
+    # IV · 220–230: dusk settles
+    - id: ceiling-dusk-texture
+      start: 220
+      end: 230.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.43, params: {"feature_size_px": 16, "drift_rate": 0.23, "contrast": 1.52, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.24, 0.09, 0.49]}
+    - id: ceiling-dusk-breath
+      start: 220
+      end: 230.7
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 3.2, blend: add}
+      effect: {mode: fixed, id: breath, intensity: 0.17, params: {"period": 6, "min_brightness": 0.08}}
+      color: {mode: solid, color: [0.6, 0.3, 0.9]}
+    - id: floor-dusk-texture
+      start: 220
+      end: 230.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.44, params: {"feature_size_px": 15, "drift_rate": 0.22, "contrast": 1.42, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.17, 0.11, 0.48]}
+    - id: left-dusk-texture
+      start: 220
+      end: 230.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.34, params: {"feature_size_px": 7, "drift_rate": 0.26, "contrast": 1.55, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source:
+        type: timeline
+        interpolation: rgb_linear
+        keyframes:
+          - {time: 0, color: [0.44, 0.19, 0.59]}
+          - {time: 10, color: [0.12, 0.15, 0.42]}
+    - id: right-dusk-drift
+      start: 220
+      end: 230.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.45, params: {"speed": 8, "width": 8, "gap": 13, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.6, 0.3, 0.9]}
+    - id: right-dusk-shadow
+      start: 220
+      end: 230.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.33, params: {"speed": 8, "width": 8, "gap": 15, "trail": 0.3, "color_source": "static", "direction": "reverse", "beat_boost": 0}}
+      color: {mode: solid, color: [0.28, 0.14, 0.5]}
+    - id: screen-dusk-movie
+      start: 220
+      end: 230.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.37, params: {"smoothing": 0.2}}
+
+    # V · 230–245: isolated points and a very dark reflection
+    - id: night-ceiling-shadow
+      start: 230
+      end: 245.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.25, params: {"feature_size_px": 15, "drift_rate": 0.17, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.42}}
+      color: {mode: solid, color: [0.06, 0.09, 0.27]}
+    - id: night-floor-reflection
+      start: 230
+      end: 245.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.29, params: {"feature_size_px": 17, "drift_rate": 0.23, "contrast": 1.5, "floor_gain": 0.02, "ceiling_gain": 0.46}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: night-wall-shadow
+      start: 230
+      end: 245.85
+      target: {"type": "digital_set", "ids": ["strip_32", "strip_43", "strip_44"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.27, params: {"feature_size_px": 7, "drift_rate": 0.27, "contrast": 1.55, "floor_gain": 0.02, "ceiling_gain": 0.37}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: ceiling-first-stars
+      start: 230
+      end: 245.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.85, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.69, params: {"density": 0.075, "fade_time": 1.2, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: floor-star-reflections
+      start: 230
+      end: 245.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.85, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.42, params: {"density": 0.024, "fade_time": 0.95, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.055, 0.35, 0.88]}
+    - id: right-first-stars
+      start: 230
+      end: 245.85
+      target: {"type": "digital_set", "ids": ["strip_43", "strip_44"]}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 0.85, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.52, params: {"density": 0.035, "fade_time": 1.1, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: left-night-point-1
+      start: 232.4
+      end: 233.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.3, fade_out: 0.42, blend: add}
+      effect: {mode: fixed, id: single_dot, intensity: 0.6, params: {"speed": 11, "direction": "bounce"}}
+      color: {mode: solid, color: [0.055, 0.35, 0.88]}
+    - id: left-night-point-2
+      start: 237.1
+      end: 238.54999999999998
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.3, fade_out: 0.42, blend: add}
+      effect: {mode: fixed, id: single_dot, intensity: 0.6, params: {"speed": 11, "direction": "bounce"}}
+      color: {mode: solid, color: [0.055, 0.35, 0.88]}
+    - id: left-night-point-3
+      start: 242.0
+      end: 243.45
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 20
+      transition: {fade_in: 0.3, fade_out: 0.42, blend: add}
+      effect: {mode: fixed, id: single_dot, intensity: 0.6, params: {"speed": 11, "direction": "bounce"}}
+      color: {mode: solid, color: [0.055, 0.35, 0.88]}
+    - id: screen-night-movie
+      start: 230
+      end: 245.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.31, params: {"smoothing": 0.2}}
+
+    # V · 245–265: first green curtains
+    - id: ceiling-first-aurora
+      start: 245
+      end: 265.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.73, params: {"feature_size_px": 12, "drift_rate": 0.7, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.05, 0.31, 0.61], [0.12, 0.85, 0.4], [0.08, 0.7, 0.8]]}
+    - id: floor-first-aurora-reflection
+      start: 245
+      end: 265.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.46, params: {"feature_size_px": 15, "drift_rate": 0.35, "contrast": 1.45, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.08, 0.7, 0.8], [0.055, 0.35, 0.88], [0.08, 0.7, 0.8], [0.025, 0.11, 0.43]]}
+    - id: left-first-aurora-flight
+      start: 245
+      end: 265.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.72, params: {"speed": 14, "count": 1, "tail_length": 0.21, "trajectory": "sine", "decay": 0.9}}
+      color: {mode: solid, color: [0.08, 0.7, 0.8]}
+    - id: right-first-aurora
+      start: 245
+      end: 265.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.69, params: {"feature_size_px": 7, "drift_rate": 0.8, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.055, 0.35, 0.88], [0.08, 0.7, 0.8]]}
+    - id: right-first-aurora-bands
+      start: 245
+      end: 265.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: flowing_bands, intensity: 0.73, params: {"band_width_px": 5, "gap_width_px": 3, "steps_per_second": 4, "base_gain": 0.03, "highlight_gain": 0.7, "phase_offset_steps": 2, "direction": "forward"}}
+      color_source: {type: spatial_palette, palette: [[0.12, 0.85, 0.4], [0.08, 0.7, 0.8], [0.055, 0.35, 0.88]]}
+    - id: ceiling-aurora-stars
+      start: 245
+      end: 265
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.4, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.38, params: {"density": 0.035, "fade_time": 1.05, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: screen-first-aurora
+      start: 245
+      end: 265.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.55, params: {"smoothing": 0.2}}
+
+    # V · 265–272: curtain opens; 272–280: comet and wall relay
+    - id: ceiling-aurora-opening
+      start: 265
+      end: 280.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.82, params: {"feature_size_px": 10, "drift_rate": 1.1, "contrast": 1.9, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.095, 0.29, 0.75], [0.6, 0.3, 0.9], [0.08, 0.7, 0.8]]}
+    - id: floor-aurora-reflection
+      start: 265
+      end: 290.85
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.58, params: {"feature_size_px": 14, "drift_rate": 0.55, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.6, 0.3, 0.9], [0.095, 0.29, 0.75], [0.12, 0.85, 0.4], [0.08, 0.7, 0.8]]}
+    - id: left-aurora-comet
+      start: 265
+      end: 290.85
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: comet, intensity: 0.74, params: {"speed": 20, "count": 1, "tail_length": 0.21, "trajectory": "bounce", "decay": 0.9}}
+      color: {mode: solid, color: [0.4, 0.49, 0.94]}
+    - id: right-aurora-opening
+      start: 265
+      end: 272.65
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.77, params: {"feature_size_px": 8, "drift_rate": 0.97, "contrast": 1.75, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.6, 0.3, 0.9], [0.095, 0.29, 0.75], [0.12, 0.85, 0.4], [0.08, 0.7, 0.8]]}
+    - id: right-aurora-opening-relay
+      start: 265
+      end: 272.65
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.66, params: {"speed": 16, "width": 6, "gap": 10, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.055, 0.35, 0.88]]}
+    - id: right-aurora-fast-relay
+      start: 272
+      end: 280.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.65, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.82, params: {"feature_size_px": 6, "drift_rate": 1.2, "contrast": 1.9, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.6, 0.3, 0.9], [0.095, 0.29, 0.75], [0.12, 0.85, 0.4], [0.08, 0.7, 0.8]]}
+    - id: right-aurora-fast-blocks
+      start: 272
+      end: 290.85
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 0.65, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.79, params: {"speed": 26, "width": 5, "gap": 8, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color_source: {type: spatial_palette, palette: [[0.6, 0.3, 0.9], [0.08, 0.7, 0.8], [0.12, 0.85, 0.4]]}
+    - id: ceiling-secondary-aurora-flight
+      start: 272
+      end: 290
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 0.55, fade_out: 3, blend: add}
+      effect: {mode: fixed, id: comet, intensity: 0.37, params: {"speed": 28, "count": 2, "tail_length": 0.08, "trajectory": "wrap", "decay": 0.9}}
+      color: {mode: solid, color: [0.62, 0.91, 1]}
+    - id: screen-aurora-climax
+      start: 265
+      end: 290.85
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.6, params: {"smoothing": 0.2}}
+
+    # V · 280–287: teal / green / violet and independent audio waves
+    - id: ceiling-aurora-chromatic-climax
+      start: 280
+      end: 290.85
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.88, params: {"feature_size_px": 9, "drift_rate": 1.24, "contrast": 1.94, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.6, 0.3, 0.9], [0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.6, 0.3, 0.9], [0.08, 0.7, 0.8]]}
+    - id: right-aurora-chromatic-climax
+      start: 280
+      end: 290.85
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.83, params: {"feature_size_px": 6, "drift_rate": 1.26, "contrast": 1.9, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.6, 0.3, 0.9], [0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.6, 0.3, 0.9]]}
+    - id: right-aurora-music-teal
+      start: 280
+      end: 288.1
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.1, blend: add}
+      effect: {mode: fixed, id: onset_ripple, intensity: 0.34, params: {"onset_threshold": 0.9, "wave_speed_pps": 28, "wave_width_px": 3, "decay_seconds": 0.8, "event_origin": "random", "propagation": "bidirectional", "wrap": false, "floor_gain": 0}}
+      color: {mode: solid, color: [0.16, 0.8, 0.9]}
+      audio_modulation:
+        brightness: {source: music.transient, amount: 1, min_multiplier: 0, max_multiplier: 1.45, smoothing_seconds: 0.09}
+    - id: right-aurora-music-violet
+      start: 280
+      end: 288.1
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 20
+      transition: {fade_in: 0.8, fade_out: 1.1, blend: add}
+      effect: {mode: fixed, id: onset_ripple, intensity: 0.32, params: {"onset_threshold": 0.9, "wave_speed_pps": 28, "wave_width_px": 3, "decay_seconds": 0.8, "event_origin": "random", "propagation": "bidirectional", "wrap": false, "floor_gain": 0}}
+      color: {mode: solid, color: [0.69, 0.45, 1]}
+      audio_modulation:
+        brightness: {source: music.transient, amount: 1, min_multiplier: 0, max_multiplier: 1.45, smoothing_seconds: 0.09}
+
+    # V · 290–305: curtain recedes, stars return, then all strips go black
+    - id: ceiling-receding-aurora
+      start: 287
+      end: 296.1
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 2.6, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.59, params: {"feature_size_px": 13, "drift_rate": 0.44, "contrast": 1.62, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.12, 0.85, 0.4], [0.095, 0.29, 0.75], [0.6, 0.3, 0.9], [0.08, 0.7, 0.8]]}
+    - id: floor-receding-aurora
+      start: 290
+      end: 296.1
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.48, params: {"feature_size_px": 15, "drift_rate": 0.29, "contrast": 1.4, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.025, 0.11, 0.43], [0.08, 0.7, 0.8], [0.025, 0.11, 0.43]]}
+    - id: left-receding-aurora
+      start: 290
+      end: 296.1
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.47, params: {"feature_size_px": 7, "drift_rate": 0.35, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color: {mode: solid, color: [0.6, 0.3, 0.9]}
+    - id: wall-receding-aurora
+      start: 287
+      end: 296.1
+      target: {"type": "digital_strip", "id": "strip_43"}
+      priority: 10
+      transition: {fade_in: 2.6, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.57, params: {"feature_size_px": 8, "drift_rate": 0.4, "contrast": 1.6, "floor_gain": 0.02, "ceiling_gain": 0.72}}
+      color_source: {type: spatial_palette, palette: [[0.08, 0.7, 0.8], [0.6, 0.3, 0.9], [0.055, 0.35, 0.88]]}
+    - id: right-receding-blocks
+      start: 287
+      end: 296.1
+      target: {"type": "digital_strip", "id": "strip_44"}
+      priority: 10
+      transition: {fade_in: 2.6, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: chase, intensity: 0.51, params: {"speed": 10, "width": 7, "gap": 13, "trail": 0.3, "color_source": "static", "direction": "forward", "beat_boost": 0}}
+      color: {mode: solid, color: [0.08, 0.7, 0.8]}
+    - id: screen-receding-movie
+      start: 290
+      end: 296.1
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 0.8, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.49, params: {"smoothing": 0.2}}
+    - id: ceiling-final-night
+      start: 295
+      end: 305
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 10
+      transition: {fade_in: 1.1, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.3, params: {"feature_size_px": 13, "drift_rate": 0.18, "contrast": 1.46, "floor_gain": 0.02, "ceiling_gain": 0.38}}
+      color: {mode: solid, color: [0.1, 0.15, 0.4]}
+    - id: floor-final-night
+      start: 295
+      end: 305
+      target: {"type": "digital_strip", "id": "strip_22"}
+      priority: 10
+      transition: {fade_in: 1.1, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.37, params: {"feature_size_px": 15, "drift_rate": 0.18, "contrast": 1.45, "floor_gain": 0.02, "ceiling_gain": 0.4}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: left-final-night
+      start: 295
+      end: 305
+      target: {"type": "digital_strip", "id": "strip_32"}
+      priority: 10
+      transition: {fade_in: 1.1, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: coherent_noise_field, intensity: 0.32, params: {"feature_size_px": 8, "drift_rate": 0.22, "contrast": 1.52, "floor_gain": 0.02, "ceiling_gain": 0.44}}
+      color: {mode: solid, color: [0.025, 0.11, 0.43]}
+    - id: wall-final-breath
+      start: 295
+      end: 305
+      target: {"type": "digital_set", "ids": ["strip_43", "strip_44"]}
+      priority: 10
+      transition: {fade_in: 1.1, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: breath, intensity: 0.2, params: {"period": 6, "min_brightness": 0.08}}
+      color: {mode: solid, color: [0.14, 0.22, 0.52]}
+    - id: ceiling-final-stars
+      start: 295
+      end: 305
+      target: {"type": "digital_strip", "id": "strip_12"}
+      priority: 20
+      transition: {fade_in: 1.0, fade_out: 0, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.55, params: {"density": 0.035, "fade_time": 1.4, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: wall-final-stars
+      start: 295
+      end: 305
+      target: {"type": "digital_set", "ids": ["strip_43", "strip_44"]}
+      priority: 20
+      transition: {fade_in: 1.0, fade_out: 0, blend: add}
+      effect: {mode: fixed, id: twinkle, intensity: 0.35, params: {"density": 0.019, "fade_time": 1.1, "event_width_px": 1, "blur_radius_px": 0.3, "color_source": "solid"}}
+      color: {mode: solid, color: [0.66, 0.85, 1]}
+    - id: screen-final-movie
+      start: 295
+      end: 305
+      target: {"type": "digital_set", "ids": ["strip_11", "strip_21", "strip_31", "strip_41"]}
+      priority: 10
+      transition: {fade_in: 1.1, fade_out: 0, blend: replace}
+      effect: {mode: fixed, id: video_ambient, intensity: 0.33, params: {"smoothing": 0.2}}

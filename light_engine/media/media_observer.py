@@ -22,6 +22,26 @@ class MediaObservation:
     request_sent_at: float | None = None
     quality: str = "unavailable"
     reason: str | None = None
+    video_stream_index: int | None = None
+
+
+def _selected_video_stream(tracks):
+    if not isinstance(tracks, list):
+        return None
+    for track in tracks:
+        if (isinstance(track, dict) and track.get("type") == "video"
+                and track.get("selected") is True and not track.get("external")):
+            index = track.get("ff-index")
+            return index if type(index) is int and index >= 0 else None
+    return None
+
+
+def _media_position(value):
+    if type(value) not in (int, float) or not isfinite(value):
+        return None
+    # mpv 0.34 can expose a negative preroll clock on an already loaded,
+    # paused audio track. Show time starts at the media origin.
+    return max(0.0, float(value))
 
 
 class MediaObserver:
@@ -147,6 +167,7 @@ class MediaObserver:
         properties = {}
         position = None
         position_at = None
+        video_stream_index = None
         initialized = False
         expected = command.get("media_entry_id")
 
@@ -167,10 +188,10 @@ class MediaObserver:
                              bool(properties.get("idle-active") or properties.get("eof-reached")), position_at)
             self._publish(revision, state=state, connection_generation=generation,
                           received_at=position_at, request_sent_at=sent_at,
-                          quality="fresh", reason=None)
+                          quality="fresh", reason=None, video_stream_index=video_stream_index)
 
         def event(value):
-            nonlocal position, position_at
+            nonlocal position, position_at, video_stream_index
             name = value.get("name")
             if value.get("event") == "start-file":
                 if initialized or (expected is not None and value.get("playlist_entry_id") != expected):
@@ -179,8 +200,11 @@ class MediaObserver:
             if value.get("event") == "property-change":
                 data = value.get("data")
                 if name == "playback-time":
-                    if type(data) in (int, float) and isfinite(data) and data >= 0:
-                        position, position_at = float(data), time.monotonic()
+                    observed = _media_position(data)
+                    if observed is not None:
+                        position, position_at = observed, time.monotonic()
+                elif name == "track-list":
+                    video_stream_index = _selected_video_stream(data)
                 elif name in ("pause", "idle-active", "eof-reached", "seeking") and type(data) is bool:
                     properties[name] = data
                     if name == "seeking" and data:
@@ -235,6 +259,8 @@ class MediaObserver:
 
         for index, name in enumerate(("playback-time", "pause", "idle-active", "eof-reached", "seeking"), 1):
             send(["observe_property", index, name])
+        if command["role"] == "show":
+            send(["observe_property", 6, "track-list"])
         playlist, _ = request("playlist")
         if not isinstance(playlist, list) or any(not isinstance(entry, dict) for entry in playlist):
             raise MpvIPCError("invalid mpv playlist observation")
@@ -248,17 +274,19 @@ class MediaObserver:
                 raise MpvIPCError("invalid mpv observation flag: " + name)
             properties[name] = value
         value, sent_at = request("playback-time")
-        if type(value) not in (int, float) or not isfinite(value) or value < 0:
+        position = _media_position(value)
+        if position is None:
             raise MpvIPCError("invalid mpv observation position")
-        position, position_at = float(value), time.monotonic()
+        position_at = time.monotonic()
         initialized = True
         install(sent_at)
         while current():
             # No-event periods include legitimate pause and a stalled clock.
             if position is None or time.monotonic() - position_at >= 0.2:
                 value, sent_at = request("playback-time")
-                if type(value) in (int, float) and isfinite(value) and value >= 0:
-                    position, position_at = float(value), time.monotonic()
+                observed = _media_position(value)
+                if observed is not None:
+                    position, position_at = observed, time.monotonic()
                 # Heartbeat readback also recognizes EOF if a peer suppresses events.
                 ended, _ = request("eof-reached")
                 properties["eof-reached"] = bool(ended)

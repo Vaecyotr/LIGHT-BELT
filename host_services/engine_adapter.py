@@ -1889,6 +1889,8 @@ def _ensure_mpv() -> MpvClient:
                 ["mpv", f"--input-ipc-server={sock}", "--idle=yes",
                  "--keep-open=no", "--no-terminal",
                  "--no-config",
+                 # Track-list ff-index identifies the exact stream decoded by the analysis reader.
+                 "--demuxer=lavf",
                  "--audio-client-name=LIGHT-BELT-LocalMedia",
                  *(["--audio-device=null/", "--audio-fallback-to-null=yes",
                     "--pulse-allow-suspended=yes"] if MANAGED_PULSE_AUDIO else []),

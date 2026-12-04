@@ -524,6 +524,9 @@ class CueRenderJob:
             if cue.color_source is None
             else ColorSampler(cue.color_source, cue_seed=cue_seed)
         )
+        self._explicit_video = self._color_sampler is not None and self._color_sampler.spec.type in {
+            "video_average", "video_dominant",
+        }
         if (
             cue.color_source is not None
             and get_effect_registration(parameter_effect_id).color_source_support
@@ -533,6 +536,8 @@ class CueRenderJob:
                 f"effect {parameter_effect_id!r} does not have meaningful ColorSource semantics"
             )
         self.effect = effect if effect is not None else self._create_effect()
+        self._last_contribution: FrameContribution | None = None
+        self._video_refresh: tuple[EffectContext, PixelFrame | None, float] | None = None
         self._branch_jobs: tuple[_BranchRenderJob, ...] = tuple(
             _BranchRenderJob(
                 release_progress=resolver.release_progress(
@@ -557,8 +562,18 @@ class CueRenderJob:
             for index, branch in enumerate(cue.branches)
         )
 
-    def render(self, ctx: EffectContext) -> FrameContribution:
+    def render(self, ctx: EffectContext, *, refresh_video: bool = False) -> FrameContribution:
         effect = self.effect
+        if refresh_video:
+            if self._video_refresh is None:
+                assert self._last_contribution is not None
+                return self._last_contribution
+            previous, uncolored, brightness = self._video_refresh
+            scoped = replace(previous, delta_time=0.0, motion=None,
+                             video_features=ctx.video_features, video_color_weight=ctx.video_color_weight)
+            assert effect is not None
+            frame = self._process_effect(effect, scoped) if uncolored is None else uncolored
+            return self._finish_render(scoped, effect, frame, brightness)
         decision = None
         speed = ctx.speed
         if self._selector is not None:
@@ -635,7 +650,26 @@ class CueRenderJob:
             motion=motion,
             mode_parameters=MappingProxyType(scoped_params),
         )
-        frame = effect.process(scoped)
+        frame = self._process_effect(effect, scoped)
+        native_video = effect.name in {"video_ambient", "video_audio_fusion", "chase"}
+        explicit_video = (
+            self._explicit_video
+            and get_effect_registration(effect.name).color_source_support in {"GLOBAL", "POSITIONAL"}
+        )
+        self._video_refresh = (
+            (scoped, None if native_video else frame, multipliers.brightness)
+            if native_video or explicit_video else None
+        )
+        return self._finish_render(scoped, effect, frame, multipliers.brightness)
+
+    def _process_effect(self, effect: BaseEffect, scoped: EffectContext) -> PixelFrame:
+        if self._explicit_video and effect.name == "chase":
+            # ColorSampler owns the fade for this combination. Keep the
+            # renderer's unweighted RGB amplitude for its existing envelope.
+            scoped = replace(scoped, video_color_weight=1.0)
+        return effect.process(scoped)
+
+    def _finish_render(self, scoped, effect, frame, brightness):
         if self._color_sampler is not None:
             frame = self._color_sampler.apply_to_frame(
                 scoped,
@@ -643,18 +677,25 @@ class CueRenderJob:
                 get_effect_registration(effect.name).color_source_support,
             )
         frame = _apply_origin(frame, self.origin)
-        frame = _scale_frame_brightness(frame, multipliers.brightness)
-        return frame_to_contribution(
+        frame = _scale_frame_brightness(frame, brightness)
+        self._last_contribution = frame_to_contribution(
             frame,
             resolved=self.resolved,
             cue_id=self.cue.id,
             priority=self.cue.priority,
             declaration_index=self.declaration_index,
             blend=self.cue.transition.blend,
-            weight=transition_weight(self.cue, ctx.timestamp),
+            weight=transition_weight(self.cue, scoped.timestamp),
         )
+        return self._last_contribution
+
+    def forget_frame(self):
+        self._last_contribution = self._video_refresh = None
+        for branch in self._branch_jobs:
+            branch.job.forget_frame()
 
     def reset(self) -> None:
+        self.forget_frame()
         if self._owns_motion_clock:
             self._motion_clock.reset()
         if self._selector is not None:
@@ -668,7 +709,7 @@ class CueRenderJob:
         for branch in self._branch_jobs:
             branch.job.reset()
 
-    def render_branches(self, ctx: EffectContext) -> tuple[FrameContribution, ...]:
+    def render_branches(self, ctx: EffectContext, *, refresh_video: bool = False) -> tuple[FrameContribution, ...]:
         """Advance bounded branches and return only those released this frame.
 
         ``pre_roll`` jobs render once on every active cue frame so they receive
@@ -688,7 +729,7 @@ class CueRenderJob:
                 abs_tol=1e-12,
             )
             if branch.lifecycle == "pre_roll" or released:
-                contribution = branch.job.render(ctx)
+                contribution = branch.job.render(ctx, refresh_video=refresh_video)
                 if released:
                     visible.append(contribution)
         return tuple(visible)
@@ -749,6 +790,7 @@ class ShowRuntime:
         )
         self._last_timestamp: float | None = None
         self._last_frame: PixelFrame | None = None
+        self._active_jobs: tuple[CueRenderJob, ...] = ()
 
     @classmethod
     def from_layout(
@@ -770,20 +812,25 @@ class ShowRuntime:
     def jobs(self) -> tuple[CueRenderJob, ...]:
         return self._jobs
 
-    def render(self, ctx: EffectContext, base: PixelFrame) -> PixelFrame:
+    def render(self, ctx: EffectContext, base: PixelFrame, *, refresh_video: bool = False) -> PixelFrame:
         if ctx.timestamp < 0.0 or ctx.timestamp >= self.show.duration:
             return base
         if self._last_timestamp is not None and ctx.timestamp < self._last_timestamp:
             raise RuntimeError(
                 "show runtime received backward timestamp; call reset() and replay from the beginning"
             )
-        if self._last_timestamp == ctx.timestamp and self._last_frame is not None:
+        repeat = self._last_timestamp == ctx.timestamp
+        if repeat and self._last_frame is not None and not refresh_video:
             return _copy_frame_with_identity(self._last_frame, base)
+        if not repeat:
+            for job in self._active_jobs:
+                if job.cue.end <= ctx.timestamp:
+                    job.forget_frame()
+            self._active_jobs = tuple(job for job in self._jobs if job.cue.start <= ctx.timestamp < job.cue.end)
         active: list[FrameContribution] = []
-        for job in self._jobs:
-            if job.cue.start <= ctx.timestamp < job.cue.end:
-                active.append(job.render(ctx))
-                active.extend(job.render_branches(ctx))
+        for job in self._active_jobs:
+            active.append(job.render(ctx, refresh_video=repeat))
+            active.extend(job.render_branches(ctx, refresh_video=repeat))
         frame = compose_frame(base, active)
         frame = apply_brightness_tracks(
             frame, self._brightness_tracks, ctx.timestamp
@@ -805,6 +852,7 @@ class ShowRuntime:
         )
         self._last_timestamp = None
         self._last_frame = None
+        self._active_jobs = ()
 
 
 def transition_weight(cue: Cue, t: float) -> float:

@@ -36,7 +36,7 @@ def native(monkeypatch):
     class Reader:
         total_frames = 30
         duration = 1
-        def __init__(self, path): self.path = path
+        def __init__(self, path, *, stream_index=None): self.path = path
         def open(self):
             records.append(("open", self.path, get_ident()))
             if self.path == "slow":
@@ -44,6 +44,7 @@ def native(monkeypatch):
                 assert release.wait(3)
             return self
         def read_frame(self, position, *, continuous=False):
+            self.frame_pts = self.frame_position = position
             records.append(("read", self.path, get_ident(), continuous))
             return position
         def close(self): records.append(("close", self.path, get_ident()))

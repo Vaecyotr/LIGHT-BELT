@@ -30,10 +30,12 @@ def player():
     peers = []
     model = {"playback-time": 1.0, "pause": True, "idle-active": False,
              "eof-reached": False, "seeking": False,
-             "playlist": [{"id": 7, "playing": True}], "delay": 0.024}
+             "playlist": [{"id": 7, "playing": True}], "delay": 0.024,
+             "track-list": []}
 
     def serve(peer):
         with peer, peer.makefile("rb") as source:
+            tracks = None
             while True:
                 try:
                     line = source.readline()
@@ -51,6 +53,12 @@ def player():
                              "data": model[command[1]]}
                 try:
                     payload = json.dumps(reply).encode() + b"\n"
+                    if command == ["observe_property", 6, "track-list"] or (
+                        tracks is not None and tracks != model["track-list"]
+                    ):
+                        tracks = model["track-list"]
+                        payload += json.dumps(dict(event="property-change", name="track-list",
+                                                   data=tracks)).encode() + b"\n"
                     if command == ["get_property", "playlist"] and model.pop("replace_after_playlist", False):
                         model["playlist"] = [{"id": 8, "playing": True}]
                         model["playback-time"] = 99.0
@@ -97,6 +105,42 @@ def test_delayed_initial_properties_produce_one_valid_snapshot_without_render_ti
         first = observer.snapshot().received_at
         wait_for(lambda: observer.snapshot().received_at > first)
         assert observer.snapshot().state.position == 1
+    finally:
+        assert observer.close()
+
+
+def test_selected_ffmpeg_index_changes_at_fixed_playback_time(player):
+    tracks = [
+        {"type": "audio", "selected": True, "id": 1, "ff-index": 0},
+        {"type": "video", "selected": True, "id": 2, "ff-index": 4},
+    ]
+    player["track-list"] = tracks
+    observer = MediaObserver(connect=player["connect"])
+    try:
+        observer.configure(config())
+        wait_for(lambda: observer.snapshot().video_stream_index == 4)
+        assert observer.snapshot().state.position == 1
+        player["track-list"] = tracks[:1] + [
+            {"type": "video", "selected": True, "id": 1, "ff-index": 3},
+        ]
+        wait_for(lambda: observer.snapshot().video_stream_index == 3)
+        player["track-list"] = tracks[:1]
+        wait_for(lambda: observer.snapshot().video_stream_index is None)
+        assert observer.snapshot().quality == "fresh"
+        assert observer.snapshot().state.position == 1
+    finally:
+        assert observer.close()
+
+
+def test_audio_preroll_clock_is_held_at_media_origin(player):
+    player["playback-time"] = -0.034
+    observer = MediaObserver(connect=player["connect"])
+    try:
+        observer.configure(config())
+        initial = wait_for(lambda: observer.snapshot().state)
+        assert initial.paused and initial.position == 0
+        player["playback-time"] = 0.2
+        wait_for(lambda: observer.snapshot().state and observer.snapshot().state.position == 0.2)
     finally:
         assert observer.close()
 

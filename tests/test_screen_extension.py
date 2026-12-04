@@ -39,11 +39,13 @@ def test_all_nine_strips_follow_local_edge_positions_and_sound_only_adds_light()
     image[18:27, :20] = (30, 155, 40)
     image[54:63, -20:] = (110, 25, 60)
     silent, sounding = _mapped(image, 0), _mapped(image, 0.8)
+    # The right edge patch sits at 0.6–0.7 in video coordinates. Production
+    # reverses the physical pixel order for 43 and 44, with 41 still forward.
     peak_interval = {"strip_11": (0.4, 0.5), "strip_12": (0.4, 0.5),
                      "strip_21": (0.6, 0.7), "strip_22": (0.6, 0.7),
                      "strip_31": (0.2, 0.3), "strip_32": (0.2, 0.3),
-                     "strip_41": (0.6, 0.7), "strip_43": (0.6, 0.7),
-                     "strip_44": (0.6, 0.7)}
+                     "strip_41": (0.6, 0.7), "strip_43": (0.3, 0.4),
+                     "strip_44": (0.3, 0.4)}
     assert silent.keys() == sounding.keys() == peak_interval.keys()
     for sid, pixels in silent.items():
         n = len(pixels)

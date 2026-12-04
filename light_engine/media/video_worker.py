@@ -12,10 +12,13 @@ from light_engine.models import VideoFeatures
 
 @dataclass(frozen=True)
 class VideoSample:
+    # The request position is the time the picture was selected for. It can be
+    # later than the picture PTS, notably when VFR holds one picture a long time.
     position: float
     features: VideoFeatures | None
     ended: bool
     sampled_at: float
+    frame_pts: float | None = None
 
 
 class VideoWorker:
@@ -29,11 +32,11 @@ class VideoWorker:
         self._analyzer = None
         self._work = LatestWorker("managed-video", finalize=self._release_reader)
 
-    def submit_frame(self, path, identity, position):
+    def submit_frame(self, path, identity, position, *, stream_index=None):
         with self._lock:
             if self._closed:
                 return None
-            request = path, identity
+            request = path, identity, stream_index
             self._wanted = request
             return self._work.submit(self._read, request, position)
 
@@ -62,28 +65,28 @@ class VideoWorker:
         self._require_current(request)
         if self._loaded != request:
             self._release_reader()
-            path, _ = request
-            reader = VideoReader(path)
+            path, _, stream_index = request
+            reader = VideoReader(path, stream_index=stream_index)
             try:
                 reader.open()
                 self._require_current(request)
-                if reader.total_frames <= 0:
-                    raise RuntimeError(f"Video contains no decodable frames: {path}")
                 analyzer = VideoAnalyzer(self._config)
             except Exception:
                 reader.close()
                 raise
             self._loaded, self._reader, self._analyzer = request, reader, analyzer
 
-        ended = position >= self._reader.duration
+        reader = self._reader
+        image = reader.read_frame(position, continuous=True) if position < reader.duration else None
+        ended = position >= reader.duration
         features = None
-        if not ended:
-            image = self._reader.read_frame(position, continuous=True)
-            if image is None:
-                raise RuntimeError(f"Video frame decoding failed at {position:.3f}s")
-            features = self._analyzer.analyze(image, position)
+        if image is not None:
+            features = self._analyzer.analyze(image, reader.frame_position)
+        elif not ended:
+            raise RuntimeError(f"Video frame decoding failed at {position:.3f}s")
         self._require_current(request)
-        return VideoSample(position, features, ended, time.monotonic())
+        return VideoSample(position, features, ended, time.monotonic(),
+                           reader.frame_pts if features is not None else None)
 
     def close(self):
         with self._lock:

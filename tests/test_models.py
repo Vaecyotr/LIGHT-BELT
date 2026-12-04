@@ -162,9 +162,13 @@ class TestEffectContext:
         with pytest.raises(ValueError):
             EffectContext(timestamp=0.0, delta_time=0.033, sequence=-1)
 
-    def test_rejects_zero_delta(self):
+    def test_accepts_zero_delta_for_color_refresh(self):
+        assert EffectContext(timestamp=0.0, delta_time=0.0).delta_time == 0.0
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+    def test_rejects_nonfinite_delta(self, value):
         with pytest.raises(ValueError):
-            EffectContext(timestamp=0.0, delta_time=0.0)
+            EffectContext(timestamp=0.0, delta_time=value)
 
     def test_rejects_negative_delta(self):
         with pytest.raises(ValueError):

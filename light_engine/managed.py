@@ -324,8 +324,9 @@ class Content:
         self.video_period = 1 / self.renderer._video_fps if self.renderer._video_fps > 0 else 0.1
         self.video = VideoPresentation(self.video_period)
         self.video_job = None
-        self.video_requested = None
+        self.video_requested_tick = None
         self.video_epoch = 0
+        self.video_stream_index = None
         self.video_error = None
         self.frozen = False
         self.repeated = False
@@ -354,8 +355,20 @@ class Content:
         if self.video_worker is not None and self.video_path is not None:
             self.video_worker.retire((self.video_key, self.video_epoch))
 
-    def _refresh_video(self, position):
+    def _discard_video(self):
+        self.close()
+        self.video_epoch += 1
+        self.video_job = self.video_requested_tick = self.video_error = None
+        self.video.reset()
+        self.renderer._latest_video = None
+
+    def _refresh_video(self, position, stream_index):
         if self.video_path is None or self.video_worker is None:
+            return
+        if stream_index != self.video_stream_index:
+            self._discard_video()
+            self.video_stream_index = stream_index
+        if stream_index is None:
             return
         sample = None
         if self.video_job is not None and self.video_job.done():
@@ -370,12 +383,18 @@ class Content:
                     self.video_error = None
         self.video.update(position, sample, error=self.video_error)
         self.renderer._latest_video = self.video.features
+        # Keep the media-time sampling grid even when render observations
+        # straddle a boundary or mpv rounds playback-time to microseconds.
+        # Missed intervals are skipped while the one in-flight read completes.
+        tick = floor((position + 1e-6) / self.video_period)
         if not self.video.ended and self.video_job is None and (
-            self.video_requested is None or position - self.video_requested >= self.video_period
+            self.video_requested_tick is None or tick > self.video_requested_tick
         ):
-            result = self.video_worker.submit_frame(self.video_path, (self.video_key, self.video_epoch), position)
+            result = self.video_worker.submit_frame(
+                self.video_path, (self.video_key, self.video_epoch), position, stream_index=stream_index,
+            )
             if result is not None:
-                self.video_requested = position
+                self.video_requested_tick = tick
                 self.video_job = result
 
     @classmethod
@@ -411,11 +430,8 @@ class Content:
             )
         )
         if rewound or jumped:
-            self.close()
             self.renderer._reset_content_timeline(reset_video=False)
-            self.video_epoch += 1
-            self.video_job = self.video_requested = self.video_error = None
-            self.video.reset()
+            self._discard_video()
             self.last_time = self.frame = None
 
     def runtime_status(self):
@@ -427,6 +443,8 @@ class Content:
             "rendered_at": self.last_rendered_at,
             "video_phase": self.video.phase if self.video_path is not None else "not_required",
             "video_position_s": self.video.position,
+            "video_frame_position_s": self.video.features.timestamp if self.video.features is not None else None,
+            "video_stream_index": self.video_stream_index,
             "video_age_s": self.video.age_s,
             "video_sampled_at": self.video.sampled_at,
             "video_reason": self.video_error,
@@ -452,6 +470,7 @@ class Content:
         if self.role == "show" and media is None:
             raise MpvIPCError(observation.reason if observation and observation.reason
                               else "current media observation is unavailable")
+        video_changed = False
         if self.role == "show":
             if media.ended or media.position >= self.duration:
                 return None
@@ -459,7 +478,9 @@ class Content:
             self.paused = media.paused
             t = media.position
             if self.video_worker is not None:
-                self._refresh_video(t)
+                previous_video, previous_weight = self.video.features, self.video.weight
+                self._refresh_video(t, getattr(observation, "video_stream_index", None))
+                video_changed = self.video.features is not previous_video or self.video.weight != previous_weight
         else:
             t = time.perf_counter() - self.start
         if media is None and command["target"].get("kind") == "file":
@@ -475,7 +496,8 @@ class Content:
         ):
             self.repeated = True
             self.frozen = self.paused
-            return self._frame_with_observation()
+            if not video_changed:
+                return self._frame_with_observation()
         if features is not None:
             features = copy(features)
             features.timestamp = t
@@ -514,7 +536,7 @@ class Content:
                 analog_zones=e._layout.zones,
                 digital_strips=e._layout.strips,
             )
-            self.frame = e._show_runtime.render(ctx, base)
+            self.frame = e._show_runtime.render(ctx, base, refresh_video=self.repeated)
         else:
             self.frame = e._effect.process(ctx)
             for strip in self.frame.strips:

@@ -141,6 +141,10 @@ show:
                         parts = query["command"]
                         if parts[0] == "observe_property":
                             response = {}
+                            if parts[2] == "track-list":
+                                write({"event": "property-change", "name": "track-list", "data": [
+                                    {"type": "video", "selected": True, "id": 1, "ff-index": 0},
+                                ]})
                         else:
                             state = read_state(None)
                             values = {"playlist": [{"id": 1, "playing": True}], "pause": state.paused,
@@ -263,7 +267,7 @@ def test_first_show_frame_does_not_wait_for_optional_video_open(run_managed, mon
         duration = 120
         total_frames = 240
 
-        def __init__(self, _path):
+        def __init__(self, _path, *, stream_index=None):
             pass
 
         def open(self):
@@ -271,6 +275,7 @@ def test_first_show_frame_does_not_wait_for_optional_video_open(run_managed, mon
             assert release.wait(4)
 
         def read_frame(self, at, *, continuous=False):
+            self.frame_pts = self.frame_position = at
             return None
 
         def close(self):
@@ -547,13 +552,14 @@ def test_video_decoder_stall_keeps_media_clock_and_independent_rendering_live(
         duration = 120
         total_frames = 240
 
-        def __init__(self, _path):
+        def __init__(self, _path, *, stream_index=None):
             pass
 
         def open(self):
             return self
 
         def read_frame(self, at, *, continuous=False):
+            self.frame_pts = self.frame_position = at
             if at > 1.05 and not release.is_set():
                 blocked.set()
                 assert release.wait(3)
@@ -618,7 +624,7 @@ show:
         duration = 120
         total_frames = 240
 
-        def __init__(self, _path):
+        def __init__(self, _path, *, stream_index=None):
             pass
 
         def open(self):
@@ -628,6 +634,7 @@ show:
             pass
 
         def read_frame(self, at, *, continuous=False):
+            self.frame_pts = self.frame_position = at
             if at > 1.6 and not release.is_set():
                 blocked.set()
                 assert release.wait(4)

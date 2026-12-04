@@ -65,7 +65,10 @@ def test_acc_01_generator_is_deterministic_and_checked_in_outputs_match(
             assert first == (OUTPUT_DIR / name).read_bytes()
     evidence = (first_base / "software-baseline.json").read_bytes()
     assert evidence == (second_base / "software-baseline.json").read_bytes()
-    assert_campaign_evidence(first_base / "software-baseline.json", BASELINE_DIR / "software-baseline.json")
+    assert_campaign_evidence(
+        first_base / "software-baseline.json", BASELINE_DIR / "software-baseline.json",
+        revised_video_colors=True,
+    )
 
 
 def test_acc_02_all_three_shows_validate_against_live_profile():

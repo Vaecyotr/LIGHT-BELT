@@ -342,7 +342,7 @@ class EffectContext:
     Attributes:
         timestamp: Current time in seconds.
         sequence: Engine-assigned logical frame sequence.
-        delta_time: Time since last frame in seconds.
+        delta_time: Elapsed media time in seconds. A color refresh can have zero elapsed time.
         video_features: Latest video analysis features (may be None).
         audio_features: Latest audio analysis features (may be None).
         speed: Global speed multiplier.
@@ -367,8 +367,8 @@ class EffectContext:
     def __post_init__(self) -> None:
         if math.isnan(self.timestamp) or math.isinf(self.timestamp):
             raise ValueError(f"timestamp must be finite, got {self.timestamp}")
-        if self.delta_time <= 0:
-            raise ValueError(f"delta_time must be positive, got {self.delta_time}")
+        if not math.isfinite(self.delta_time) or self.delta_time < 0:
+            raise ValueError(f"delta_time must be finite and nonnegative, got {self.delta_time}")
         if self.sequence < 0:
             raise ValueError(f"sequence must be >= 0, got {self.sequence}")
         self.speed = _validate_float(self.speed, "speed", min_val=0.0, max_val=10.0)

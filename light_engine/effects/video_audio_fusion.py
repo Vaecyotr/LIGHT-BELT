@@ -33,6 +33,8 @@ def _apply_mid_saturation(
 ) -> tuple[float, float, float]:
     """Increase saturation gently while preserving hue and value."""
 
+    if mid <= 0.0:
+        return rgb
     hue, saturation, value = colorsys.rgb_to_hsv(*rgb)
     boosted = min(1.0, saturation * (1.0 + 0.2 * mid))
     return colorsys.hsv_to_rgb(hue, boosted, value)
@@ -60,6 +62,7 @@ class VideoAudioFusionEffect(BaseEffect):
         treble_limit = runtime_float(ctx, "treble_limit", self._treble_limit)
         vf = ctx.video_features
         af = ctx.audio_features
+        weight = ctx.video_color_weight if vf is not None else 0.0
 
         # ---- Audio features (with safe defaults) ----
         audio_rms = af.rms if af else 0.0
@@ -72,10 +75,11 @@ class VideoAudioFusionEffect(BaseEffect):
         # ---- Brightness: blend video + audio ----
         # Zone RGB carries picture luminance. Multiplying it by global luma
         # again crushes dark scenes before the output gamma and quantization.
-        video_gain = 1.0 if vf else 0.5
-        target_brightness = video_gain * video_weight + audio_rms * audio_weight
+        # Availability is represented once in the color below. Changing this
+        # gain when features disappear would introduce a second fade and jump.
+        target_brightness = video_weight + audio_rms * audio_weight
         if silent:
-            target_brightness = max(target_brightness, video_gain * 0.3)
+            target_brightness = max(target_brightness, 0.3)
 
         # Edge pixels already retain picture contrast. Follow changes in sound
         # level within a few output ticks rather than holding the last accent.
@@ -98,7 +102,19 @@ class VideoAudioFusionEffect(BaseEffect):
 
         # ---- Global smoothed average (for blend) ----
         avg_rgb = vf.average_rgb if vf else (0.02, 0.02, 0.05)
+        alpha = 0.12 ** (ctx.delta_time * 30) if ctx.delta_time > 0 else 0.0
+        self._color_sm._r.alpha = self._color_sm._g.alpha = self._color_sm._b.alpha = alpha
         sr, sg, sb = self._color_sm.update(*avg_rgb)
+        fallback = _apply_mid_saturation((0.02, 0.02, 0.05), mid)
+
+        def presented_color(rgb):
+            if weight <= 0.0:
+                return fallback
+            actual = _apply_mid_saturation(rgb, mid)
+            if weight >= 1.0:
+                return actual
+            return tuple(base + weight * (channel - base)
+                         for base, channel in zip(fallback, actual))
 
         # ---- Treble shimmer cap ----
         treble_shimmer = 0.0 if silent else min(treble_limit, treble * 0.15) * audio_rms
@@ -120,11 +136,9 @@ class VideoAudioFusionEffect(BaseEffect):
             zone_r = base_rgb[0] * 0.7 + sr * 0.3
             zone_g = base_rgb[1] * 0.7 + sg * 0.3
             zone_b = base_rgb[2] * 0.7 + sb * 0.3
-            zone_r, zone_g, zone_b = _apply_mid_saturation(
-                (zone_r, zone_g, zone_b), mid
-            )
             profile = vf.edge_profiles.get(video_zone) if vf else None
             colors = sample_edge_pixels(profile, n) if profile else [(zone_r, zone_g, zone_b)] * n
+            colors = [presented_color(rgb) for rgb in colors]
 
             pixels = []
             for i in range(n):
@@ -164,7 +178,7 @@ class VideoAudioFusionEffect(BaseEffect):
             zr = base_rgb[0] * 0.7 + sr * 0.3
             zg = base_rgb[1] * 0.7 + sg * 0.3
             zb = base_rgb[2] * 0.7 + sb * 0.3
-            zr, zg, zb = _apply_mid_saturation((zr, zg, zb), mid)
+            zr, zg, zb = presented_color((zr, zg, zb))
             zone_bri = bri + bass_pulse * 0.2
             peak = max(zr, zg, zb)
             if peak * zone_bri > 1.0:

@@ -46,11 +46,11 @@ layout:
   digital_outputs:
     - {node_id: 1, output_id: 1, gpio: 16, strip_id: strip_32, direction: forward}
     - {node_id: 2, output_id: 1, gpio: 16, strip_id: strip_41, direction: forward}
-    - {node_id: 3, output_id: 1, gpio: 16, strip_id: strip_44, direction: forward}
+    - {node_id: 3, output_id: 1, gpio: 16, strip_id: strip_44, direction: reverse}
     - {node_id: 4, output_id: 1, gpio: 16, strip_id: strip_12, direction: forward}
     - {node_id: 5, output_id: 1, gpio: 16, strip_id: strip_22, direction: forward}
     - {node_id: 6, output_id: 1, gpio: 16, strip_id: strip_31, direction: forward}
-    - {node_id: 7, output_id: 1, gpio: 16, strip_id: strip_43, direction: forward}
+    - {node_id: 7, output_id: 1, gpio: 16, strip_id: strip_43, direction: reverse}
     - {node_id: 8, output_id: 1, gpio: 16, strip_id: strip_11, direction: forward}
     - {node_id: 9, output_id: 1, gpio: 16, strip_id: strip_21, direction: forward}
   virtual_paths: []

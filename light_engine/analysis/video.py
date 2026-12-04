@@ -12,6 +12,7 @@ from typing import Optional, Tuple
 
 import cv2
 import numpy as np
+from scipy.ndimage import convolve1d
 
 from light_engine.config import Config
 from light_engine.models import VideoFeatures
@@ -59,6 +60,7 @@ class VideoAnalyzer:
         # Previous frame for scene change detection
         self._prev_frame: Optional[np.ndarray] = None
         self._prev_rgb: Optional[Tuple[float, float, float]] = None
+        self._dominant_candidate = None
 
     def analyze(
         self, frame: Optional[np.ndarray], timestamp: float
@@ -85,31 +87,35 @@ class VideoAnalyzer:
         # Downscale for performance
         small = cv2.resize(frame, self._analysis_size, interpolation=cv2.INTER_AREA)
 
-        # Detect black borders (simple: check edge rows/cols)
+        # All spatial features share this one active-picture coordinate system.
         mask = self._black_border_mask(small)
+        rows = np.flatnonzero(mask.any(axis=1))
+        cols = np.flatnonzero(mask.any(axis=0))
+        picture = small[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+        picture_mask = np.ones(picture.shape[:2], dtype=bool)
 
         # Compute average color excluding detected black borders.
-        avg_rgb = self._average_color(small, mask)
+        avg_rgb = self._average_color(picture, picture_mask)
 
         # Compute dominant color via quantized histogram
-        dom_rgb = self._dominant_color(small, mask)
+        dom_rgb = self._dominant_color(picture, picture_mask)
 
         # Compute brightness
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        brightness = cv2.mean(gray, mask.view(np.uint8))[0] / 255.0
+        gray = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
+        brightness = float(np.clip(cv2.mean(gray)[0] / 255.0, 0.0, 1.0))
 
         # Compute saturation
-        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        saturation = cv2.mean(hsv, mask.view(np.uint8))[1] / 255.0
+        hsv = cv2.cvtColor(picture, cv2.COLOR_BGR2HSV)
+        saturation = float(np.clip(cv2.mean(hsv)[1] / 255.0, 0.0, 1.0))
 
         # Zone colors
-        zone_colors = self._zone_colors(small, mask)
+        zone_colors = self._zone_colors(picture, picture_mask)
 
         # Scene change detection
         scene_change = 0.0
         if self._prev_frame is not None:
             diff = cv2.absdiff(small, self._prev_frame)
-            scene_change = float(np.mean(diff)) / 255.0
+            scene_change = float(np.clip(np.mean(diff) / 255.0, 0.0, 1.0))
         self._prev_frame = small
 
         # Discard the previous hue only on a large, opposing channel change.
@@ -147,47 +153,59 @@ class VideoAnalyzer:
                  "right": picture[:, -dx:].transpose(1, 0, 2)}
         profiles = {}
         for edge, band in bands.items():
-            rgb = band[:, :, ::-1].astype(np.float32) / 255
-            luma = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-            weights = 0.001 + luma ** 3
-            size = (min(64, band.shape[1]), 1)
-            weighted = cv2.resize(rgb * weights[:, :, None], size, interpolation=cv2.INTER_AREA)
-            total = cv2.resize(weights, size, interpolation=cv2.INTER_AREA)
-            colors = (weighted / total[:, :, None])[0].clip(0, 1)
+            colors = band.mean(axis=0, dtype=np.float64)[:, ::-1] / 255.0
             profiles[edge] = tuple(map(tuple, colors.tolist()))
         return profiles
 
     def _black_border_mask(self, frame: np.ndarray) -> np.ndarray:
-        """Exclude paired dark bars while preserving dark picture content."""
+        """Infer a rectangular matte only from opposing near-neutral black edges.
+
+        Unequal and thick mattes are valid. A small local overlay may interrupt
+        their otherwise uniform rows. One dark edge and uniformly dark scenes
+        remain ambiguous and retain their complete picture.
+        """
         h, w = frame.shape[:2]
         mask = np.ones((h, w), dtype=bool)
 
         def paired_bars(dark_lines: np.ndarray) -> tuple[int, int]:
             count = len(dark_lines)
-            limit = count // 4
             start = 0
-            while start < limit and dark_lines[start]:
+            while start < count and dark_lines[start]:
                 start += 1
             end = 0
-            while end < limit and dark_lines[count - end - 1]:
+            while end < count and dark_lines[count - end - 1]:
                 end += 1
-            # A uniformly dark frame and a dark edge of the picture are ambiguous.
-            if not start or not end or start == limit or end == limit:
-                return 0, 0
-            if abs(start - end) > max(2, int(0.2 * max(start, end))):
+            if not start or not end or start + end >= count:
                 return 0, 0
             return start, end
 
         # Dim saturated pixels (such as evening sky) can have black-level
         # luma while still carrying picture color well above the matte.
         threshold = int(self._black_threshold)
-        dark = cv2.inRange(frame, (0, 0, 0), (threshold,) * 3) != 0
-        top, bottom = paired_bars(np.mean(dark, axis=1) >= self._black_ratio_limit)
+        maximum = np.maximum(np.maximum(frame[:, :, 0], frame[:, :, 1]), frame[:, :, 2])
+        minimum = np.minimum(np.minimum(frame[:, :, 0], frame[:, :, 1]), frame[:, :, 2])
+        dark = (maximum <= threshold) & (maximum - minimum <= 3)
+
+        def matte_bars(pixels):
+            coverage = np.mean(pixels, axis=1)
+            # A subtitle can occupy a minority of a matte row. Require genuine
+            # near-uniform edge rows on both ends before accepting that evidence.
+            strict = coverage >= self._black_ratio_limit
+            if not (strict[0] and strict[-1]):
+                return 0, 0
+            start, end = paired_bars(coverage >= 0.55)
+            # A matte has a broad rectangular content boundary. A sparse scene
+            # fading gradually into darkness supplies no such crop evidence.
+            if start and coverage[start] <= 0.2 and coverage[-end - 1] <= 0.2:
+                return start, end
+            return 0, 0
+
+        top, bottom = matte_bars(dark)
         if top:
             mask[:top] = False
             mask[h - bottom:] = False
         # Evaluate columns within the picture, excluding detected horizontal bars.
-        left, right = paired_bars(np.mean(dark[top:h - bottom], axis=0) >= self._black_ratio_limit)
+        left, right = matte_bars(dark[top:h - bottom].T)
         if left:
             mask[:, :left] = False
             mask[:, w - right:] = False
@@ -203,16 +221,46 @@ class VideoAnalyzer:
     def _dominant_color(
         self, frame: np.ndarray, mask: np.ndarray
     ) -> Tuple[float, float, float]:
-        """Extract dominant color using quantized histogram.
+        """Select a supported neighboring RGB cluster and average its real pixels.
 
-        Uses 8 bins per channel (512 total), suitable for real-time use.
+        Sixteen-code bins use a one-bin neighborhood, so a quantization boundary
+        cannot split nearby colors into competing votes. A coherent colored
+        subject covering at least 3% of the picture can supersede near-black
+        background. Smaller scattered noise retains the dark scene. Ten-percent
+        support hysteresis stabilizes close competitors without delaying a cut
+        whose previous color has disappeared.
         """
-        bins = (frame >> 5).astype(np.uint16)
-        indices = (bins[:, :, 2] << 6) | (bins[:, :, 1] << 3) | bins[:, :, 0]
-        hist = np.bincount(indices[mask], minlength=512)
-        dominant_idx = np.argmax(hist)
+        bins = (frame >> 4).astype(np.uint16)
+        indices = (bins[:, :, 2] << 8) | (bins[:, :, 1] << 4) | bins[:, :, 0]
+        histogram = np.bincount(indices[mask], minlength=4096).reshape(16, 16, 16)
+        def neighborhood_counts(hist):
+            for axis in range(3):
+                hist = convolve1d(hist, (1, 1, 1), axis=axis, mode="constant")
+            return hist
 
-        return self._average_color(frame, mask & (indices == dominant_idx))
+        maximum = np.maximum(np.maximum(frame[:, :, 0], frame[:, :, 1]), frame[:, :, 2])
+        minimum = np.minimum(np.minimum(frame[:, :, 0], frame[:, :, 1]), frame[:, :, 2])
+        chroma = maximum - minimum
+        colored = mask & (maximum > 24) & (chroma >= 12)
+        colored_hist = np.bincount(indices[colored], minlength=4096).reshape(16, 16, 16)
+        colored_support = neighborhood_counts(colored_hist)
+        eligible = mask
+        if colored_support.max() >= max(1, np.count_nonzero(mask) * 0.03):
+            eligible = mask & (maximum > 24)
+            histogram = np.bincount(indices[eligible], minlength=4096).reshape(16, 16, 16)
+        support = neighborhood_counts(histogram)
+        winner = np.unravel_index(int(support.argmax()), support.shape)
+        if self._dominant_candidate is not None:
+            previous = tuple(min(15, int(channel * 255) >> 4)
+                             for channel in self._dominant_candidate)
+            if support[previous] >= 0.9 * support[winner]:
+                winner = previous
+        participating = eligible.copy()
+        for channel, center in zip((2, 1, 0), winner):
+            participating &= (bins[:, :, channel] >= max(0, center - 1)) & (bins[:, :, channel] <= center + 1)
+        color = self._average_color(frame, participating)
+        self._dominant_candidate = color
+        return color
 
     def _zone_colors(
         self, frame: np.ndarray, mask: np.ndarray
@@ -250,3 +298,4 @@ class VideoAnalyzer:
         self._dominant_smooth.reset(0.0, 0.0, 0.0)
         self._prev_frame = None
         self._prev_rgb = None
+        self._dominant_candidate = None

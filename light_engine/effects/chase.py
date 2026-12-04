@@ -90,7 +90,9 @@ class ChaseEffect(BaseEffect):
         # Get video color if available
         video_rgb = None
         if ctx.video_features:
-            video_rgb = ctx.video_features.average_rgb
+            fallback = (1.0, 0.6, 0.0)
+            video_rgb = tuple(base + ctx.video_color_weight * (actual - base)
+                              for base, actual in zip(fallback, ctx.video_features.average_rgb))
         authored_rgb = runtime_rgb(ctx, "color", (1.0, 0.6, 0.0))
         base_rgb = video_rgb if color_source == "video" else authored_rgb
 

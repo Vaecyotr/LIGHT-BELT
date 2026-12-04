@@ -133,7 +133,9 @@ def test_video_sampling_matches_source_frames_for_forward_seek_rewind_and_eof(tm
             return seek(position)
 
         monkeypatch.setattr(reader, "seek", observed_seek)
-        for i in (0, 6, 24, 42, 64):
+        # The Managed owner sends monotonically advancing requests after a
+        # delayed sample. Reopening the same GOP would repeat work on every tick.
+        for i in (0, 6, 24, 60, 89):
             assert (reader.read_frame(i / 30, continuous=True) == i).all()
         assert len(seeks) == 1
         assert (reader.read_frame(10 / 30, continuous=True) == 10).all()

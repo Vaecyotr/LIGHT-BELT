@@ -87,8 +87,6 @@ class RenderContext:
         reader = VideoReader(path)
         try:
             reader.open()
-            if reader.total_frames <= 0:
-                raise RuntimeError(f"Video contains no decodable frames: {path}")
         except Exception as exc:
             reader.close()
             self._diagnostics["last_error"] = f"Video input failed: {exc}"
@@ -133,10 +131,12 @@ class RenderContext:
                 raise RuntimeError("Video reader is active without a video analyzer")
             frame = self._video_reader.read_frame(position, continuous=continuous)
             if frame is None:
+                if position >= self._video_reader.duration:
+                    return None
                 raise RuntimeError(
                     f"Video frame decoding failed at {position:.3f}s"
                 )
-            return self._video_analyzer.analyze(frame, position)
+            return self._video_analyzer.analyze(frame, self._video_reader.frame_position)
         return None
 
 

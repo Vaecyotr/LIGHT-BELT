@@ -620,7 +620,8 @@ def test_video_ambient_smoothing_parameter_changes_deterministic_video_output():
         )
     )
 
-    assert smoothed.strips[0].pixels[0] == pytest.approx((0.9, 0.0, 0.1))
+    # 0.1 seconds contains three output periods at the authored 30 Hz cadence.
+    assert smoothed.strips[0].pixels[0] == pytest.approx((0.729, 0.0, 0.271))
     assert instant.strips[0].pixels[0] == pytest.approx((0.0, 0.0, 1.0))
 
 
