@@ -383,6 +383,14 @@ def _validate_target_ref(
         raise ShowValidationError(f"{path}.id", target_id, f"unknown {kind}")
 
 
+def validate_manual_effect(entry: Mapping[str, Any]) -> tuple[EffectSpec, tuple[float, float, float]]:
+    """Apply the same effect and RGB constraints without inventing a Show cue."""
+    spec = _effect({"mode": "fixed", "id": entry.get("effect_type", "static"),
+                    "speed": entry.get("speed", 1), "intensity": entry.get("intensity", 1),
+                    "params": entry.get("effect_params", {})}, "manual.effect", version=2)
+    return spec, _rgb_color(entry.get("color", [1, 1, 1]), "manual.color")
+
+
 def _effect(value: Any, path: str, *, version: int = 1) -> EffectSpec:
     effect = _mapping(value, path)
     if version == 2:

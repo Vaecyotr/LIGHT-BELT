@@ -175,6 +175,10 @@ def test_audio_spectrum_maps_position_to_band_then_energy_to_authored_palette() 
     assert sampler.sample_position(_ctx(), 0.75) == pytest.approx((0.2, 0.2, 0.2))
     zero_spectrum_audio = AudioFeatures(timestamp=0.0, silence=False)
     assert sampler.sample_position(_ctx(audio=zero_spectrum_audio), 0.75) == pytest.approx(
+        (0.2, 0.2, 0.2)
+    )
+    valid_zero = AudioFeatures(timestamp=0.0, spectrum=(0.0,) * 16, silence=False)
+    assert sampler.sample_position(_ctx(audio=valid_zero), 0.75) == pytest.approx(
         (0.0, 1.0, 0.0)
     )
 
@@ -560,9 +564,10 @@ def test_live_registry_color_source_audit_covers_all_22_effects_exactly() -> Non
         "GLOBAL": {"static", "breath", "audio_pulse", "bass_pulse", "calm"},
         "POSITIONAL": {
             "chase", "comet", "color_wipe", "single_dot", "theater_phase",
-            "flowing_bands", "heat_fire", "history_stream", "coherent_noise_field",
+            "flowing_bands", "heat_fire", "coherent_noise_field",
         },
         "EVENT": {"twinkle", "onset_ripple"},
+        "HISTORY": {"history_stream"},
         "NOT_APPLICABLE": {
             "color_wave", "spectrum", "video_ambient", "video_audio_fusion", "demo", "step_pulse",
         },

@@ -42,8 +42,10 @@ def test_audio_observation_does_not_mutate_legacy_feature_model() -> None:
     features = AudioFeatures(timestamp=2, beat=True, peak=True)
     observation = AudioObservation(features=features, quality="held")
 
-    assert observation.features is features
+    assert observation.features == features
     assert features.beat is True
+    features.peak = False
+    assert observation.features.peak is True
 
 
 def test_audio_observation_exposes_capabilities_and_single_beat_identity() -> None:

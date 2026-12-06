@@ -7,6 +7,7 @@ from light_engine.cli import _load_show_for_config
 from light_engine.config import Config
 from light_engine.managed import Content
 from light_engine.media.mpv_adapter import MpvState
+from light_engine.models import AudioInputFrame
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -43,7 +44,7 @@ def test_host_keeps_original_and_explicitly_selects_candidate(tmp_path):
     sample = SimpleNamespace(timeline=(1, 0), state=MpvState(0.5, False, False, 0.5))
     observer = SimpleNamespace(snapshot=lambda: sample)
     content = Content(config, command, layout, definition=definition, media_observer=observer)
-    audio = SimpleNamespace(poll=lambda _position: (None, None))
+    audio = SimpleNamespace(poll=lambda _position, **_options: AudioInputFrame())
     opening_frame = content.render(audio, command)
     assert candidate.id == 'energy-wakeup-redesign'
     assert candidate.id != original.id

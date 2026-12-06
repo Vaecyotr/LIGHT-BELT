@@ -427,7 +427,7 @@ def _register_all() -> None:
         ),
         display_name="History Stream",
         common_params=("color", "speed", "intensity"),
-        color_source_support="POSITIONAL",
+        color_source_support="HISTORY",
     )
     register_effect(
         "coherent_noise_field",

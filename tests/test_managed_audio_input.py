@@ -7,6 +7,7 @@ from scipy.io import wavfile
 
 from light_engine.analysis.managed_audio_input import ManagedAudioInput
 from light_engine.analysis.pulse_capture import PCMChunk, ParecCapture
+from light_engine.analysis.wled_audio_sync import WledAudioRead, WledAudioWindow
 from light_engine.config import Config
 from light_engine.models import AudioFeatures
 
@@ -556,11 +557,12 @@ def test_managed_wled_preserves_sixteen_bands_frequency_and_single_beat_event():
                 "packet_age_seconds": 0.005,
             }
 
-        def poll(self, timestamp):
-            if self.count == 0:
-                self.count += 1
-            return AudioFeatures(
-                timestamp=timestamp,
+        def read(self):
+            if self.count:
+                return WledAudioRead()
+            self.count += 1
+            features = AudioFeatures(
+                timestamp=0.995,
                 rms=0.5,
                 loudness=0.5,
                 spectrum=tuple(i / 15 for i in range(16)),
@@ -568,6 +570,8 @@ def test_managed_wled_preserves_sixteen_bands_frequency_and_single_beat_event():
                 beat=True,
                 silence=False,
             )
+            latest = WledAudioWindow(features, self.count, 995_000_000)
+            return WledAudioRead(latest, (latest,))
 
     source = ManagedAudioInput(
         Config(), wled_factory=Wled, clock_ns=lambda: 1_000_000_000
@@ -602,13 +606,19 @@ def test_managed_microphone_waits_recovers_and_keeps_selected_sender():
         def __init__(self, *, expected_sender, **_kwargs):
             assert expected_sender == "192.0.2.10"
             self.received = 0
+            self.delivered = 0
             self.closed = False
 
         def open(self):
             return self
 
-        def poll(self, now):
-            return AudioFeatures(timestamp=now, loudness=0.6, beat=True)
+        def read(self):
+            if no_packets or self.delivered == self.received:
+                return WledAudioRead()
+            self.delivered = self.received
+            features = AudioFeatures(timestamp=now / 1e9, loudness=0.6, beat=True)
+            latest = WledAudioWindow(features, self.received, now)
+            return WledAudioRead(latest, (latest,))
 
         def diagnostics(self):
             return {"stale": no_packets, "packets_valid": self.received, "packet_age_seconds": 0}

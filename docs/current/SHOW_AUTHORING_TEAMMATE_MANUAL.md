@@ -80,7 +80,7 @@
 | `twinkle` | 随机星光 | 像素随机闪烁与指数衰减 | `EVENT` |
 | `onset_ripple` | 打击涟漪 | 声音冲击触发扩散波浪 | `EVENT` |
 | `heat_fire` | 模拟火焰 | 一维物理火焰燃烧与火星爆发 | `POSITIONAL` |
-| `history_stream` | 历史光流 | 将时间信号随流速推入空间 | `POSITIONAL` |
+| `history_stream` | 历史光流 | 将时间信号随流速推入空间 | `HISTORY` |
 | `coherent_noise_field` | 相干噪声场 | 柔和连续的云雾流动纹理 | `POSITIONAL` |
 | `audio_pulse` | 全频音频脉冲 | 随总音量冲击全局跳动 | `GLOBAL` |
 | `bass_pulse` | 低音律动 | 随重低音能量爆发起伏 | `GLOBAL` |
@@ -1314,7 +1314,7 @@ ScalarSource 只接受**自然归一化**输入，不接受 raw-domain 三项。
   | `color` | `rgb` | 各通道 `[0.0, 1.0]` | 白色 | 采样基准颜色 | 否 |
   | `color_timeline` | `color_timeline` | 关键帧列表 | 省略则固定色 | 随时间渐变的采样颜色 | 否 |
 - **Common Controls**：`speed` 改变传送带流速；`intensity` 缩放整体亮度。
-- **色彩与音视频**：支持 `ColorSourceSupport: POSITIONAL`。可绑定 `sample_gain_source` 记录音乐起伏。
+- **色彩与音视频**：支持 `ColorSourceSupport: HISTORY`。样本进入路径时保存 RGB，可以用 `sample_gain_source` 记录当时可用的音乐起伏。过去的未知区间保留空位。
 - **Virtual Path 表现**：历史队列容量自动匹配虚拟路径全长。
 - **最小 YAML 片段**：
   ```yaml

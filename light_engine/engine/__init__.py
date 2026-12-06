@@ -24,11 +24,14 @@ from light_engine.mapping import Layout, ZoneDef, PhysicalMapping
 from light_engine.media import AudioReader, VideoReader
 from light_engine.models import (
     AudioFeatures,
+    AudioInputFrame,
+    AudioObservation,
     EffectContext,
     MusicControlState,
     PixelFrame,
     VideoFeatures,
 )
+from light_engine.motion import CueMotionClock
 from light_engine.outputs import (
     LightOutput,
     create_outputs,
@@ -173,6 +176,7 @@ class Engine(RenderContext):
                 port=audio_source_config["port"],
                 interface=audio_source_config["interface_ipv4"],
                 stale_after=audio_source_config["stale_after_ms"] / 1000.0,
+                drain_budget=64,
             )
         self._live_audio_was_stale = True
 
@@ -212,6 +216,9 @@ class Engine(RenderContext):
 
         # Latest features
         self._latest_audio: Optional[AudioFeatures] = None
+        self._latest_audio_input: AudioInputFrame | None = None
+        self._audio_epoch = 0
+        self._audio_sample = 0
         self._latest_music_control_state: Optional[MusicControlState] = None
 
         # Diagnostic state
@@ -330,6 +337,9 @@ class Engine(RenderContext):
         next_video_time = 0.0
         next_audio_time = 0.0
         last_frame: PixelFrame | None = None
+        motion_clock = CueMotionClock()
+        effect_started = self._clock.now()
+        audio_was_paused = False
         try:
             self._begin_run_session()
             if on_ready is not None:
@@ -364,6 +374,8 @@ class Engine(RenderContext):
 
                 if seek_detected:
                     self._handle_timeline_reset()
+                    motion_clock.reset()
+                    effect_started = self._timestamp
                     last_frame = None
                     next_video_time = self._timestamp
                     next_audio_time = self._timestamp
@@ -421,15 +433,28 @@ class Engine(RenderContext):
 
                 # Audio analysis
                 file_at_rest = self._audio_reader is not None and last_frame is None
-                if self._audio_reader is not None and audio_finished:
+                live_socket = self._audio_reader is None and isinstance(self._live_audio_source, WledAudioSyncV2Source)
+                if live_socket and (paused or audio_was_paused):
+                    frame_audio = self._read_live_audio_input(accept_events=False)
+                    self._latest_audio = frame_audio.features
+                    self._latest_music_control_state = frame_audio.music
+                    self._latest_audio_input = frame_audio if frame_audio.observation is not None else None
+                elif self._audio_reader is not None and audio_finished:
                     self._latest_audio = None
+                    self._latest_audio_input = None
                     self._latest_music_control_state = None
                 elif (not paused or file_at_rest) and self._timestamp + 1e-9 >= next_audio_time:
-                    self._latest_audio = self._get_audio_features()
-                    self._latest_music_control_state = self._get_music_control_state(
-                        self._latest_audio
-                    )
+                    frame_audio = self._read_audio_input()
+                    self._latest_audio = frame_audio.features
+                    self._latest_music_control_state = frame_audio.music
+                    self._latest_audio_input = frame_audio if frame_audio.observation is not None else None
                     next_audio_time = (math.floor((self._timestamp + 1e-9) / audio_period) + 1) * audio_period
+                elif self._latest_audio_input is not None and self._latest_audio_input.observation.quality == "fresh":
+                    held = replace(self._latest_audio_input.observation, quality="held", beat_event=False,
+                                   event_id=None, event_strength=None)
+                    self._latest_audio_input = replace(self._latest_audio_input, observation=held,
+                                                       events=(), windows=())
+                audio_was_paused = paused
 
                 # Build context and run effect
                 self._advance_sequence()
@@ -441,6 +466,8 @@ class Engine(RenderContext):
                     video_features=self._latest_video,
                     audio_features=self._latest_audio,
                     music_control_state=self._latest_music_control_state,
+                    audio_input=self._latest_audio_input,
+                    realtime=not isinstance(self._clock, OfflineRenderClock),
                     mode_parameters={
                         "strip_defs": self._strip_defs,
                         "zone_defs": self._zone_defs,
@@ -451,6 +478,9 @@ class Engine(RenderContext):
                 elif self._show_runtime is None:
                     if self._effect is None:
                         raise RuntimeError("single-effect engine path has no active effect")
+                    local_time = max(0.0, self._timestamp - effect_started)
+                    ctx = replace(ctx, motion=motion_clock.advance(local_time, ctx.speed),
+                                  mode_parameters=dict(ctx.mode_parameters, cue_local_time=local_time))
                     frame = self._effect.process(ctx)
                 else:
                     base = black_base_frame(
@@ -505,6 +535,9 @@ class Engine(RenderContext):
             self._live_audio_was_stale = True
         self._music_control_analyzer.reset()
         self._latest_audio = None
+        self._latest_audio_input = None
+        self._audio_epoch += 1
+        self._audio_sample = 0
         self._latest_music_control_state = None
 
     def _advance_sequence(self) -> int:
@@ -541,6 +574,68 @@ class Engine(RenderContext):
         if self._data_source:
             return self._data_source.get_audio_features(self._timestamp)
         return None
+
+    def _read_audio_input(self) -> AudioInputFrame:
+        if self._audio_reader is None and isinstance(self._live_audio_source, WledAudioSyncV2Source):
+            return self._read_live_audio_input()
+        features = self._get_audio_features()
+        music = self._get_music_control_state(features)
+        if features is None or (self._audio_reader is None and self._data_source is None):
+            return AudioInputFrame(features=features, music=music)
+        now_ns = time.monotonic_ns()
+        self._audio_sample += 1
+        peaked = bool(features.peak and not features.silence)
+        observation = AudioObservation(
+            features, source_kind="file" if self._audio_reader else "synthetic",
+            source_id=getattr(self._audio_reader, "_path", None),
+            source_epoch=self._audio_epoch, sample_seq=self._audio_sample,
+            analysis_time_s=features.timestamp, media_time_s=self._timestamp, received_ns=now_ns,
+            beat_event=peaked, event_id=f"{self._audio_epoch}:{self._audio_sample}" if peaked else None,
+        )
+        return AudioInputFrame(observation, features, music, (observation,) if peaked else (), now_ns,
+                               windows=(observation,))
+
+    def _read_live_audio_input(self, *, accept_events=True) -> AudioInputFrame:
+        source = self._live_audio_source
+        read = source.read()
+        now_ns = time.monotonic_ns()
+        if read.latest is None:
+            prior = self._latest_audio_input
+            if source.stale:
+                if not self._live_audio_was_stale:
+                    self._music_control_analyzer.reset()
+                    self._audio_epoch += 1
+                self._live_audio_was_stale = True
+                return AudioInputFrame()
+            if prior is None or prior.observation is None:
+                return AudioInputFrame()
+            features = replace(prior.features, timestamp=self._timestamp, peak=False, beat=False,
+                               onset=0.0, spectral_flux=0.0)
+            observation = replace(prior.observation, quality="held", beat_event=False, event_id=None)
+            return replace(prior, observation=observation, features=features, events=(), windows=(),
+                           polled_ns=now_ns, events_eligible=accept_events)
+
+        self._live_audio_was_stale = False
+        windows = []
+        events = []
+        for window in read.windows:
+            peak = bool(accept_events and window.features.peak and not window.features.silence)
+            observation = AudioObservation(
+                window.features, source_kind="wled", source_epoch=self._audio_epoch,
+                sample_seq=window.sample_seq, clock_domain="monotonic",
+                analysis_time_s=window.features.timestamp, received_ns=window.received_ns,
+                beat_event=peak, event_id=f"{self._audio_epoch}:{window.sample_seq}" if peak else None,
+            )
+            windows.append(observation)
+            if peak:
+                events.append(observation)
+        flux = read.max_flux if accept_events else 0.0
+        features = replace(read.latest.features, timestamp=self._timestamp, peak=bool(events), beat=bool(events),
+                           onset=flux, spectral_flux=flux)
+        expiry = read.latest.received_ns + round(source.stale_after * 1e9)
+        return AudioInputFrame(windows[-1], features, self._get_music_control_state(features), tuple(events),
+                               now_ns, events_eligible=accept_events, event_max_age_s=source.stale_after,
+                               valid_until_ns=expiry, windows=tuple(windows) if accept_events else ())
 
     def _get_music_control_state(
         self, audio_features: Optional[AudioFeatures]

@@ -53,6 +53,7 @@ class OfflineProgramPCM:
             raise ValueError("Production PCM replay requires decoded48kHz stereo input")
         self.clock = clock
         self.music = None
+        self.frame = None
         self.owner = ManagedAudioInput(
             config, clock_ns=lambda: round(clock() * 1e9), render_fade=False,
             capture_factory=lambda **kwargs: OfflineCapture(samples=samples, clock=clock, **kwargs))
@@ -61,11 +62,15 @@ class OfflineProgramPCM:
                                       "channels": 2, "block_ms": 20})
 
     def read(self):
-        features, self.music = self.owner.poll(self.clock())
+        return self.read_frame().features
+
+    def read_frame(self):
+        self.frame = self.owner.read(self.clock())
+        self.music = self.frame.music
         status = self.owner.status()
         if status["quality"] == "fault":
             raise RuntimeError(f"Production PCM analysis failed: {status['reason']}")
-        return features
+        return self.frame
 
     def close(self):
         self.owner.close()

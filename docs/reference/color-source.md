@@ -125,6 +125,13 @@ birth, so an event retains its birth color while it decays or propagates.
 Event identity does not depend on the module/global RNG, physical mapping, or
 virtual-path member split.
 
+HISTORY support samples `history_stream` colors when each fixed-rate history
+slot is inserted. Saved RGB moves with that slot and remains unchanged when
+the current source color changes or a paused video frame refreshes. Authored
+timelines can be evaluated at past due times; live inputs require an observation
+or an owner-authorized held interval valid at that time. Unknown slots remain
+distinct from observed black, and later arrivals cannot fill unknown past slots.
+
 For GLOBAL use of `spatial_palette`, current color is the palette midpoint.
 For GLOBAL use of `audio_spectrum_palette`, current color is driven by the
 arithmetic mean band energy. These definitions avoid inventing a physical
@@ -156,8 +163,9 @@ The audit is stored on each live internal `EffectRegistration` and exported by
 | Support | Effects |
 |---|---|
 | GLOBAL | `static`, `breath`, `audio_pulse`, `bass_pulse`, `calm` |
-| POSITIONAL | `chase`, `comet`, `color_wipe`, `single_dot`, `theater_phase`, `flowing_bands`, `heat_fire`, `history_stream`, `coherent_noise_field` |
+| POSITIONAL | `chase`, `comet`, `color_wipe`, `single_dot`, `theater_phase`, `flowing_bands`, `heat_fire`, `coherent_noise_field` |
 | EVENT | `twinkle`, `onset_ripple` |
+| HISTORY | `history_stream` |
 | NOT_APPLICABLE | `color_wave`, `spectrum`, `video_ambient`, `video_audio_fusion`, `demo`, `step_pulse` |
 
 Input-native and multi-color effects in `NOT_APPLICABLE` keep their established

@@ -89,29 +89,49 @@ class MusicControlAnalyzer:
         if self.history_size > 0 and features.timestamp == self._last_state.timestamp:
             return self._last_state
 
+        previous = self._short[-1] if self._short else None
         recent_pcm = [item.pcm_rms for item in self._short
                       if item.pcm_rms is not None and features.timestamp - item.timestamp <= 0.25]
         self._short.append(features)
         self._medium.append(features)
         self._long.append(features)
 
-        raw_energy = clamp(0.65 * features.rms + 0.35 * max(features.bass, features.mid, features.treble))
+        raw_energy = _feature_energy(features)
         self._energy_smooth = 0.75 * self._energy_smooth + 0.25 * raw_energy
         energy = clamp(self._energy_smooth)
 
         spectral_motion = clamp(0.7 * features.spectral_flux + 0.3 * features.onset)
         pcm_rising = (features.pcm_rms is None or not recent_pcm or
                       features.pcm_rms > max(recent_pcm) * 1.03)
-        transient = self._transient(features, raw_energy, pcm_rising)
+        levels = tuple(features.band_level(name) for name in _BAND_NAMES)
+        previous_levels = (None if previous is None else
+                           tuple(previous.band_level(name) for name in _BAND_NAMES))
+        coverage_changed = (previous_levels is not None and
+                            tuple(value is not None for value in levels) !=
+                            tuple(value is not None for value in previous_levels))
+        if coverage_changed:
+            # Only comparable measurements can establish a rise. A returning
+            # band starts a new baseline, while independent RMS stays usable.
+            common = tuple(name for name, current, old in zip(_BAND_NAMES, levels, previous_levels)
+                           if current is not None and old is not None)
+            transient = clamp(max(0.0, _feature_energy(features, common)
+                                  - _feature_energy(previous, common)) * 4.0)
+            self._energy_baseline = raw_energy
+            if levels[0] is not None and previous_levels[0] is None:
+                self._bass_baseline = levels[0]
+        else:
+            transient = self._transient(features, raw_energy, pcm_rising)
         if features.pcm_rms is not None and recent_pcm and pcm_rising:
             previous_level = max(max(recent_pcm), 1e-5)
             transient = max(transient, clamp((features.pcm_rms / previous_level - 1.0) * 0.5))
 
-        bass_excess = max(0.0, features.bass - self._bass_baseline)
+        bass = features.band_level("bass")
+        bass_excess = 0.0 if bass is None else max(0.0, bass - self._bass_baseline)
         bass_pulse = clamp(bass_excess * 4.0)
         self._update_energy_baseline(raw_energy)
-        self._update_bass_baseline(features.bass)
-        bass_ambient = clamp(self._bass_baseline)
+        if bass is not None:
+            self._update_bass_baseline(bass)
+        bass_ambient = 0.0 if bass is None else clamp(self._bass_baseline)
 
         event_strength = max(transient, bass_pulse, 1.0 if features.beat and transient > 0.25 else 0.0)
         if allow_beat and self._is_beat_event(features.timestamp, event_strength):
@@ -180,7 +200,8 @@ class MusicControlAnalyzer:
         energy_excess = max(0.0, raw_energy - max(baseline, self._energy_baseline))
         if not pcm_rising:
             energy_excess = 0.0
-        bass_excess = max(0.0, features.bass - self._bass_baseline)
+        bass = features.band_level("bass")
+        bass_excess = 0.0 if bass is None else max(0.0, bass - self._bass_baseline)
         return clamp(max(energy_excess * 4.0, bass_excess * 3.0))
 
     def _update_energy_baseline(self, energy: float) -> None:
@@ -270,13 +291,22 @@ class MusicControlAnalyzer:
                 return 0.0
             change = (late_pcm - early_pcm) / scale
             return math.copysign(max(0.0, abs(change) - 0.15) / 0.85, change)
-        energies = np.array(
-            [0.65 * item.rms + 0.35 * max(item.bass, item.mid, item.treble) for item in self._medium],
-            dtype=np.float64,
-        )
+        common = tuple(name for name in _BAND_NAMES
+                       if all(item.band_level(name) is not None for item in self._medium))
+        energies = np.array([_feature_energy(item, common) for item in self._medium], dtype=np.float64)
         early = float(np.mean(energies[:split]))
         late = float(np.mean(energies[-split:]))
         return clamp((late - early) * 2.5, -1.0, 1.0)
+
+
+_BAND_NAMES = ("bass", "mid", "treble")
+
+
+def _feature_energy(features: AudioFeatures, names: tuple[str, ...] = _BAND_NAMES) -> float:
+    # AudioFeatures already derives these non-negative group levels from valid
+    # bands. Missing groups have no contribution to this maximum; history
+    # comparisons select only the groups measured across the whole interval.
+    return clamp(0.65 * features.rms + 0.35 * max((getattr(features, name) for name in names), default=0.0))
 
 
 def _mean(values: Iterable[float]) -> float:

@@ -168,8 +168,7 @@ def render(args):
             engine._get_video_features = pcm.video
     else:
         pcm = OfflineProgramPCM(config, audio, lambda: engine.timestamp)
-    engine._get_audio_features = pcm.read
-    engine._get_music_control_state = lambda _: pcm.music
+    engine._read_audio_input = pcm.read_frame
     strips = {strip.id: strip for strip in engine._layout.strips}
     if set(strips) != set(STRIP_ORDER):
         raise ValueError("Expected the production nine-strip layout")
@@ -236,6 +235,7 @@ def render(args):
                 "video": asdict(engine._latest_video) if engine._latest_video else None,
                 "music_control": asdict(engine._latest_music_control_state)
                 if engine._latest_music_control_state else None,
+                "audio_input": asdict(engine._latest_audio_input) if engine._latest_audio_input else None,
                 "audio_source": pcm.owner.status(),
                 "frame_metadata": current["logical"].metadata,
             }, default=_json, separators=(",", ":")) + "\n")

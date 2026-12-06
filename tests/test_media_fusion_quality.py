@@ -170,7 +170,8 @@ def test_mpv_late_poll_preserves_history_and_forward_seek_resets_it(monkeypatch)
         return MpvState(next(positions), False, False)
 
     monkeypatch.setattr("light_engine.engine.time",
-                        SimpleNamespace(perf_counter=lambda: wall, sleep=lambda _: None))
+                        SimpleNamespace(perf_counter=lambda: wall, monotonic_ns=lambda: round(wall * 1e9),
+                                        sleep=lambda _: None))
     clock = MpvIPCClock("fixture", adapter=SimpleNamespace(read_state=read_state))
     engine = Engine(Config(), clock=clock)
     engine.use_synthetic()

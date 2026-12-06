@@ -70,7 +70,7 @@ def test_history_capacity_follows_every_nonempty_logical_path_length(pixel_count
     assert frame.all_pixels_valid()
 
 
-def test_partial_and_skipped_fixed_steps_have_explicit_current_sample_semantics() -> None:
+def test_partial_and_skipped_steps_keep_unknown_slots_in_their_positions() -> None:
     effect = HistoryStreamEffect()
     first = effect.process(_ctx(0.0, (0.2, 0.0, 0.0), steps_per_second=4.0))
     partial = effect.process(_ctx(0.24, (0.4, 0.0, 0.0), steps_per_second=4.0))
@@ -80,9 +80,8 @@ def test_partial_and_skipped_fixed_steps_have_explicit_current_sample_semantics(
     assert _pixels(first)[:2] == ((0.2, 0.0, 0.0), (0.0, 0.0, 0.0))
     assert _pixels(partial) == _pixels(first)
     assert _pixels(boundary)[:3] == ((0.6, 0.0, 0.0), (0.2, 0.0, 0.0), (0.0, 0.0, 0.0))
-    # Steps 2 and 3 became due in one render; the only observable sample is
-    # the current one, so it is inserted for both due steps.
-    assert _pixels(skipped)[:4] == ((0.8, 0.0, 0.0),) * 2 + ((0.6, 0.0, 0.0), (0.2, 0.0, 0.0))
+    # The new sample occupies step 3. Step 2 has no known color observation.
+    assert _pixels(skipped)[:4] == ((0.8, 0.0, 0.0), (0.0, 0.0, 0.0), (0.6, 0.0, 0.0), (0.2, 0.0, 0.0))
 
 
 def test_30_and_60_fps_arrive_at_the_same_fixed_step_history() -> None:
@@ -140,7 +139,7 @@ def test_color_timeline_is_sampled_at_exact_off_frame_fixed_step_times() -> None
     assert render(30) == render(60)
 
 
-def test_timeline_uses_current_gain_without_reconstructing_past_audio() -> None:
+def test_timeline_leaves_missing_past_audio_gain_unknown() -> None:
     timeline = {
         "interpolation": "rgb_linear",
         "keyframes": (
@@ -161,7 +160,7 @@ def test_timeline_uses_current_gain_without_reconstructing_past_audio() -> None:
     )
     for actual, expected in zip(
         _pixels(frame),
-        ((0.0, 0.25, 0.0), (0.125, 0.125, 0.0), (0.25, 0.0, 0.0)),
+        ((0.0, 0.25, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
     ):
         assert actual == pytest.approx(expected)
 

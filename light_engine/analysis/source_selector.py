@@ -65,7 +65,7 @@ class AudioSourceSelector:
         self._last_seq = observation.sample_seq
         return True
 
-    def poll(self, now_ns: int | None = None) -> AudioObservation:
+    def poll(self, now_ns: int | None = None, *, media_time_s: float | None = None) -> AudioObservation:
         """Return newest window, a transient-free hold, or a stale zero window."""
         now_ns = self._clock_ns() if now_ns is None else now_ns
         if self._latest is None:
@@ -84,7 +84,12 @@ class AudioSourceSelector:
             if received_ns is not None
             else None
         )
-        stale = age_ms is not None and age_ms * 1_000_000 >= self.stale_after_ns
+        exact_file_position = (
+            self._latest.source_kind == "file" and media_time_s is not None
+            and media_time_s == self._latest.media_time_s
+        )
+        stale = (not exact_file_position and age_ms is not None
+                 and age_ms * 1_000_000 >= self.stale_after_ns)
         if stale:
             self._latest = None
             self._last_delivered_seq = -1
@@ -119,6 +124,7 @@ class AudioSourceSelector:
             quality=self._quality,
             beat_event=self._latest.beat_event if fresh else False,
             event_id=self._latest.event_id if fresh else None,
+            event_strength=self._latest.event_strength if fresh else None,
         )
 
     def status(self) -> dict[str, object]:

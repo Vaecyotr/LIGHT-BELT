@@ -4,7 +4,7 @@ from threading import Event, get_ident
 import time
 
 from light_engine.analysis.audio_provider import AudioProvider
-from light_engine.models import AudioFeatures
+from light_engine.models import AudioFeatures, AudioInputFrame, AudioObservation
 
 
 class Config:
@@ -29,10 +29,16 @@ def test_blocked_file_cannot_gate_live_source_or_publish_late_events():
                 opening.set()
                 assert unblock.wait(4)
 
-        def poll(self, at):
+        def read(self, at):
             self.seq += 1
-            return AudioFeatures(timestamp=at, rms=0.8 if self.kind == "file" else 0.2,
-                                 beat=self.seq == 1, silence=False), None
+            features = AudioFeatures(timestamp=at, rms=0.8 if self.kind == "file" else 0.2,
+                                     beat=self.seq == 1, silence=False)
+            observation = AudioObservation(
+                features, source_kind=self.kind, source_epoch=1, sample_seq=self.seq,
+                received_ns=time.monotonic_ns(), beat_event=self.seq == 1,
+                event_id=str(self.seq) if self.seq == 1 else None,
+            )
+            return AudioInputFrame(observation, features, events=(observation,) if self.seq == 1 else ())
 
         def status(self):
             return {"effective": self.kind, "phase": "applied", "quality": "fresh",
@@ -45,24 +51,29 @@ def test_blocked_file_cannot_gate_live_source_or_publish_late_events():
     provider = AudioProvider(Config(), factory=Input)
     try:
         provider.configure("auto", {"kind": "file", "path": "slow"})
-        assert provider.poll(1) == (None, None)
+        assert provider.poll(1).features is None
         assert opening.wait(1)
         provider.configure("auto", {"kind": "phone_pcm", "device": "phone"})
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
-            features, _ = provider.poll(1)
+            frame = provider.poll(1)
+            features = frame.features
             if features is not None:
                 break
             time.sleep(0.01)
         assert features is not None and features.rms == 0.2
+        assert frame.observation.source_kind == "phone_pcm"
+        assert all(event.source_kind == "phone_pcm" for event in frame.events)
         assert provider.status()["effective"] == "phone_pcm"
         assert not unblock.is_set()
         assert len({thread for kind, thread in calls if kind in ("file", "phone_pcm")}) == 2
         assert all(thread != owner for _, thread in calls)
         unblock.set()
         for _ in range(5):
-            features, _ = provider.poll(1)
+            frame = provider.poll(1)
+            features = frame.features
             assert features is None or (features.rms == 0.2 and not features.beat)
+            assert frame.events == ()
             time.sleep(0.01)
         assert provider.status()["effective"] == "phone_pcm"
     finally:

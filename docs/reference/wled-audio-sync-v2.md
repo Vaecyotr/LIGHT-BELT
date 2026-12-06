@@ -53,7 +53,10 @@ packet **不广播 `fftBin`**。因此当前 LIGHT-BELT 不拥有该数据，也
 
 ## Drain、fresh 与 stale
 
-一次 `poll(show_timestamp)` 会以 nonblocking `recvfrom` 排空当前 socket：
+接收器按 nonblocking `recvfrom` 的顺序读取 socket，连续特征采用最后一个合法包。
+`read()` 同时交付各包的本地接收顺序与时间，以及明确置位的 peak。WLED V2 没有发送端事件 ID
+或采集时间，Host 用源 epoch 与本地接收序号识别已消费观测。兼容 `poll(show_timestamp)` 继续提供
+OR 峰值与最大 positive flux 的投影：
 
 - 连续值取 drain 中最后一个合法 packet；无效 packet 不覆盖合法状态。
 - peak 对 drain 中全部合法 packet 做 OR，避免短 peak 在排空时丢失。
@@ -68,9 +71,10 @@ packet **不广播 `fftBin`**。因此当前 LIGHT-BELT 不拥有该数据，也
 
 ## Source priority 与 Engine 生命周期
 
-当前 Engine 音频优先级是：已加载音频文件 > 配置的 live WLED Audio Sync V2 > synthetic source > `None`。
-文件音频存在时 live source 不打开。live 已配置但 stale 时返回零特征，不偷偷降级到 synthetic。Engine 在
-fresh→stale 时重置 music-control history；媒体时间线 reset/seek 同时 reset live source 和效果状态。
+当前 Engine 音频优先级是已加载音频文件、配置的 live WLED Audio Sync V2、synthetic source、`None`。
+文件音频存在时 live source 不打开。live 过期后停止提供新音频观测，Engine 也在 fresh→stale 时重置
+music-control history。媒体时间线 reset/seek 同时 reset live source 和效果状态。节目暂停时继续排空
+接收队列，恢复后只向灯效交付新的合法事件。
 live source 的 bind/join 失败会让 Engine 启动显式失败，不会制造成功。
 
 ## RK3588 Profile 语义

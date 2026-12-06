@@ -91,7 +91,16 @@ def _source_value(source: str, ctx: EffectContext) -> float | None:
     state = getattr(ctx, context_field)
     if state is None:
         return None
-    value = float(getattr(state, source_field))
+    if (source in {"music.bass_ambient", "music.bass_pulse"}
+            and ctx.audio_features is not None
+            and ctx.audio_features.band_level("bass") is None):
+        return None
+    raw = (state.band_level(source_field)
+           if context_field == "audio_features" and source_field in {"bass", "mid", "treble"}
+           else getattr(state, source_field))
+    if raw is None:
+        return None
+    value = float(raw)
     return value if signed else 2.0 * value - 1.0
 
 

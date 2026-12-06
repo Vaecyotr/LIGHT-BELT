@@ -135,5 +135,5 @@ def test_obs_10_deterministic_rerender_metrics_reproduce(single_strip_regenerati
     assert_campaign_evidence(
         generated_baseline / "software-baseline.json",
         BASELINE_DIR / "software-baseline.json",
-        revised_video_colors=True,
+        revised_video_colors=True, vectorized_ripple=True,
     )

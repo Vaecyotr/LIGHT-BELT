@@ -7,7 +7,8 @@ prevent NaN/Inf propagation, and use explicit timestamp units (seconds).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import FrozenInstanceError, dataclass, field
 from typing import Any, Optional, Tuple
 
 import numpy as np
@@ -148,6 +149,25 @@ class AudioFeatures:
     pcm_rms: Optional[float] = None
     native_pcm_bands: bool = False
     spectrum_valid: Optional[Tuple[bool, ...]] = None
+    _bands_from_spectrum: Optional[bool] = field(default=None, repr=False, compare=False)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_read_only", False):
+            raise FrozenInstanceError(f"Cannot change published audio feature {name!r}")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if getattr(self, "_read_only", False):
+            raise FrozenInstanceError(f"Cannot delete published audio feature {name!r}")
+        object.__delattr__(self, name)
+
+    def snapshot(self) -> AudioFeatures:
+        """Seal a published copy without changing the analyzer's working value."""
+        if getattr(self, "_read_only", False):
+            return self
+        snapshot = copy(self)
+        snapshot._read_only = True
+        return snapshot
 
     def __post_init__(self) -> None:
         if math.isnan(self.timestamp) or math.isinf(self.timestamp):
@@ -186,10 +206,12 @@ class AudioFeatures:
             _validate_float(value, f"spectrum[{index}]")
             for index, value in enumerate(spectrum)
         )
-        if supplied_spectrum and not self.native_pcm_bands:
-            self.bass = sum(self.spectrum[0:3]) / 3.0
-            self.mid = sum(self.spectrum[3:10]) / 7.0
-            self.treble = sum(self.spectrum[10:16]) / 6.0
+        if self._bands_from_spectrum is None:
+            self._bands_from_spectrum = supplied_spectrum and not self.native_pcm_bands
+        if self._bands_from_spectrum:
+            self.bass = self.mean_spectrum(0, 3) or 0.0
+            self.mid = self.mean_spectrum(3, 10) or 0.0
+            self.treble = self.mean_spectrum(10, 16) or 0.0
 
         self.beat = _validate_bool(self.beat, "beat")
         self.silence = _validate_bool(self.silence, "silence")
@@ -210,6 +232,23 @@ class AudioFeatures:
             min_val=0.0,
             max_val=float("inf"),
         )
+
+
+    def spectrum_band(self, index: int) -> float | None:
+        """Return one measured band, preserving the difference between absence and zero."""
+        return self.spectrum[index] if self.spectrum_valid[index] else None
+
+    def mean_spectrum(self, start: int = 0, stop: int = 16) -> float | None:
+        values = [value for index in range(start, stop)
+                  if (value := self.spectrum_band(index)) is not None]
+        return sum(values) / len(values) if values else None
+
+    def band_level(self, name: str) -> float | None:
+        """Read a native or legacy level, or the available bands of a derived group."""
+        start, stop = {"bass": (0, 3), "mid": (3, 10), "treble": (10, 16)}[name]
+        if self._bands_from_spectrum and not any(self.spectrum_valid[start:stop]):
+            return None
+        return getattr(self, name)
 
 
 @dataclass(frozen=True)
@@ -239,10 +278,12 @@ class AudioObservation:
     capabilities: Tuple[str, ...] = ()
     beat_event: bool = False
     event_id: Optional[str] = None
+    event_strength: Optional[float] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.features, AudioFeatures):
             raise ValueError("features must be AudioFeatures")
+        object.__setattr__(self, "features", self.features.snapshot())
         if self.source_kind not in {
             "unknown", "file", "phone_pcm", "program_pcm", "wled", "synthetic"
         }:
@@ -257,6 +298,8 @@ class AudioObservation:
             raise ValueError("event_id is required for a beat_event")
         if self.event_id is not None and not isinstance(self.event_id, str):
             raise ValueError("event_id must be a string when provided")
+        if self.event_strength is not None:
+            _validate_float(self.event_strength, "event_strength")
         if len(set(self.capabilities)) != len(self.capabilities):
             raise ValueError("capabilities must not contain duplicates")
         if any(not isinstance(value, str) or not value for value in self.capabilities):
@@ -335,6 +378,55 @@ class MusicControlState:
         )
 
 
+@dataclass(frozen=True)
+class AudioInputFrame:
+    """One audio consumer read, with source evidence and its render projection.
+
+    Events are the accepted observations in delivery order, shared by all
+    effects of the frame. Source snapshots are replaced, never changed in place.
+    ``polled_ns`` belongs to the same monotonic clock as live receive times.
+    """
+
+    observation: AudioObservation | None = None
+    features: AudioFeatures | None = None
+    music: MusicControlState | None = None
+    events: tuple[AudioObservation, ...] = ()
+    polled_ns: int | None = None
+    events_eligible: bool = True
+    event_max_age_s: float = 0.25
+    valid_until_ns: int | None = None
+    windows: tuple[AudioObservation, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.features is not None:
+            object.__setattr__(self, "features", self.features.snapshot())
+
+    def timeline_time(self, observation: AudioObservation, timeline_now: float) -> float | None:
+        """Project a real observation onto this frame's timeline within its generation."""
+        if observation.clock_domain == "media":
+            return observation.media_time_s
+        observed_ns = observation.captured_ns if observation.captured_ns is not None else observation.received_ns
+        if observed_ns is None or self.polled_ns is None:
+            return None
+        return timeline_now - (self.polled_ns - observed_ns) / 1e9
+
+
+@dataclass(frozen=True)
+class VideoColorInput:
+    """Presentation interval of the visible feature on the media timeline."""
+
+    valid_from_s: float
+    hold_until_s: float
+    valid_until_s: float
+
+    def weight_at(self, media_time_s: float) -> float:
+        if media_time_s < self.valid_from_s or media_time_s >= self.valid_until_s:
+            return 0.0
+        if media_time_s <= self.hold_until_s:
+            return 1.0
+        return (self.valid_until_s - media_time_s) / (self.valid_until_s - self.hold_until_s)
+
+
 @dataclass
 class EffectContext:
     """Context passed to each effect's process() method.
@@ -363,6 +455,9 @@ class EffectContext:
     mode_parameters: dict[str, Any] = field(default_factory=dict)
     motion: Optional[MotionInterval] = None
     video_color_weight: float = 1.0
+    audio_input: AudioInputFrame | None = None
+    video_input: VideoColorInput | None = None
+    realtime: bool = False
 
     def __post_init__(self) -> None:
         if math.isnan(self.timestamp) or math.isinf(self.timestamp):

@@ -5,7 +5,7 @@ import gzip
 import json
 from pathlib import Path
 
-from light_engine.models import AudioFeatures, MusicControlState, VideoFeatures
+from light_engine.models import AudioFeatures, AudioInputFrame, AudioObservation, MusicControlState, VideoFeatures
 
 
 class StoredProgramFeatures:
@@ -44,15 +44,32 @@ class StoredProgramFeatures:
         return VideoFeatures(**data) if data else None
 
     def read(self):
+        return self.read_frame().features
+
+    @staticmethod
+    def _observation(data):
+        return AudioObservation(**dict(data, features=AudioFeatures(**data["features"]),
+                                       capabilities=tuple(data.get("capabilities", ())))) if data else None
+
+    def read_frame(self):
         record = self._current()
         self.music = MusicControlState(**record["music_control"]) if record["music_control"] else None
         features = AudioFeatures(**record["audio"]) if record["audio"] else None
         # Rehydration must preserve the actual producer values, including held
         # transient flags and native spectrum bands.
         if features is not None:
-            if json.dumps(asdict(features), sort_keys=True) != json.dumps(record["audio"], sort_keys=True):
+            restored = asdict(features)
+            if "_bands_from_spectrum" not in record["audio"]:
+                restored.pop("_bands_from_spectrum")
+            if json.dumps(restored, sort_keys=True) != json.dumps(record["audio"], sort_keys=True):
                 raise ValueError("Audio observation changed while loading stored analysis")
-        return features
+        evidence = record.get("audio_input") or {}
+        observation = self._observation(evidence.get("observation"))
+        events = tuple(self._observation(item) for item in evidence.get("events", ()))
+        windows = tuple(self._observation(item) for item in evidence.get("windows", ()))
+        return AudioInputFrame(observation, features, self.music, events, evidence.get("polled_ns"),
+                               evidence.get("events_eligible", True), evidence.get("event_max_age_s", 0.25),
+                               evidence.get("valid_until_ns"), windows)
 
     def status(self):
         return self._current()["audio_source"]

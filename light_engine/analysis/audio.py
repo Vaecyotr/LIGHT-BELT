@@ -45,6 +45,8 @@ class AudioAnalyzer:
         self._config = config
         self._managed_spectrum = managed_spectrum
         self._band_weights = None
+        self._band_valid = (False,) * 16
+        self._window_enbw = 1.0
 
         # Configurable frequency bands
         self._bass_range = config.get("system.audio.freq_bands.bass", [20, 200])
@@ -102,8 +104,19 @@ class AudioAnalyzer:
                     overlap = np.maximum(right - left, 0.0)
                     if high * unit > sr / 2 or (high - low + 1) * unit < 2 * half:
                         overlap.fill(0)
-                    weights.append(overlap / max(overlap.sum(), 1e-12))
+                    # DC is not a measured positive-frequency contribution.
+                    overlap[0] = 0.0
+                    # Integrate bin power rather than averaging amplitudes over
+                    # the band: a wider band must not attenuate an isolated tone.
+                    weights.append(overlap / (2 * half))
                 self._band_weights = np.asarray(weights)
+                window_sum = float(window.sum())
+                if window_sum > 0:
+                    self._window_enbw = n * float(np.dot(window, window)) / window_sum ** 2
+                else:
+                    self._window_enbw = 1.0
+                    self._band_weights.fill(0.0)
+                self._band_valid = tuple(bool(np.any(row > 0)) for row in self._band_weights)
             # Precompute band masks (truncate bands to Nyquist)
             nyquist = sr / 2
             bass_mask = (freqs >= self._bass_range[0]) & (freqs <= min(self._bass_range[1], nyquist - 1))
@@ -133,12 +146,15 @@ class AudioAnalyzer:
         """
         sr = sample_rate or self._target_sr
         features = AudioFeatures(timestamp=timestamp, native_pcm_bands=True)
-        if self._managed_spectrum and samples is not None and len(samples):
-            unit = 22050 / 512
-            features.spectrum_valid = tuple(
-                high * unit <= sr / 2 and (high - low + 1) * unit >= sr / len(samples)
-                for low, high in zip(_WLED_EDGES, _WLED_EDGES[1:])
-            )
+        if samples is not None:
+            samples = np.asarray(samples)
+            if (samples.ndim != 1 or not np.isrealobj(samples)
+                    or not np.issubdtype(samples.dtype, np.number)
+                    or not np.all(np.isfinite(samples))):
+                raise ValueError("PCM samples must be a finite real one-dimensional array")
+            if self._managed_spectrum and len(samples):
+                self._get_window_and_freqs(sr, len(samples))
+                features.spectrum_valid = self._band_valid
 
         # Handle edge cases
         if samples is None or len(samples) == 0 or np.all(samples == 0):
@@ -175,12 +191,18 @@ class AudioAnalyzer:
         window, freqs = self._get_window_and_freqs(sr, n)
         spectrum = np.abs(rfft(samples * window))
         power = spectrum ** 2
-        if self._managed_spectrum and len(freqs) > 1:
+        if self._managed_spectrum and len(freqs) > 1 and np.any(power[1:] > 0):
             amplitude = spectrum * (2.0 / max(float(window.sum()), 1e-12))
             peak_bin = int(np.argmax(power[1:])) + 1
             features.dominant_frequency = float(freqs[peak_bin])
-            features.dominant_magnitude = min(1.0, float(amplitude[peak_bin]))
-            bands = np.einsum("ij,j->i", self._band_weights, amplitude)
+            # The real FFT's Nyquist endpoint has no negative-frequency partner.
+            peak_amplitude = amplitude[peak_bin]
+            if n % 2 == 0 and peak_bin == n // 2:
+                peak_amplitude *= 0.5
+            features.dominant_magnitude = min(1.0, float(peak_amplitude))
+            # Hann equivalent noise bandwidth compensates spectral spreading.
+            band_power = np.einsum("ij,j->i", self._band_weights, amplitude ** 2)
+            bands = np.sqrt(band_power / self._window_enbw)
             dbfs = 20 * np.log10(np.maximum(bands, 1e-3))
             features.spectrum = tuple(np.clip((dbfs + 60) / 60, 0, 1))
 
@@ -258,6 +280,9 @@ class AudioAnalyzer:
         stereo = np.asarray(samples)
         if stereo.ndim != 2 or stereo.shape[1] != 2:
             raise ValueError("stereo samples must have shape (frames, 2)")
+        if (not np.isrealobj(stereo) or not np.issubdtype(stereo.dtype, np.number)
+                or not np.all(np.isfinite(stereo))):
+            raise ValueError("stereo PCM samples must be finite and real")
         if stereo.shape[0] == 0:
             return self.analyze(np.empty(0, dtype=np.float32), timestamp, sample_rate)
         centered = stereo.astype(np.float32, copy=False) - np.mean(stereo, axis=0, keepdims=True)

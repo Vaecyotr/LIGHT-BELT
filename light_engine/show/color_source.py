@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import Literal
-
 from light_engine.color import rgb_to_rgbcct
+from light_engine.effects.base import ColorSourceSupport
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, ZoneOutput
 from light_engine.show.models import ColorSourceSpec
-
-
-ColorSourceSupport = Literal["GLOBAL", "POSITIONAL", "EVENT", "NOT_APPLICABLE"]
 
 
 def color_source_support(effect_id: str) -> ColorSourceSupport:
@@ -42,7 +38,8 @@ class ColorSampler:
             audio = ctx.audio_features
             if audio is None:
                 return self._fallback()
-            return interpolate_palette(self.spec.palette, sum(audio.spectrum or ()) / 16.0)
+            value = audio.mean_spectrum()
+            return self._fallback() if value is None else interpolate_palette(self.spec.palette, value)
         if source_type == "dominant_frequency_palette":
             return self._dominant_frequency(ctx)
         raise RuntimeError(f"unsupported ColorSource type {source_type!r}")
@@ -57,8 +54,17 @@ class ColorSampler:
             audio = ctx.audio_features
             if audio is None:
                 return self._fallback()
-            spectrum = audio.spectrum or (0.0,) * 16
-            band = _sample_scalar(spectrum, position)
+            scaled = position * 15
+            left = min(int(math.floor(scaled)), 15)
+            right = min(left + 1, 15)
+            amount = scaled - left
+            samples = ((audio.spectrum_band(left), 1 - amount),
+                       (audio.spectrum_band(right), amount))
+            available = [(value, weight) for value, weight in samples
+                         if value is not None and weight > 0]
+            if not available:
+                return self._fallback()
+            band = sum(value * weight for value, weight in available) / sum(weight for _, weight in available)
             return interpolate_palette(self.spec.palette, band)
         return self.sample_current(ctx)
 
@@ -186,15 +192,6 @@ def normalized_pixel_position(index: int, pixel_count: int) -> float:
     if pixel_count <= 0 or index < 0 or index >= pixel_count:
         raise ValueError("pixel index must address a non-empty logical path")
     return 0.5 if pixel_count == 1 else index / (pixel_count - 1)
-
-
-def _sample_scalar(values: tuple[float, ...], coordinate: float) -> float:
-    value = _clamp01(coordinate)
-    scaled = value * (len(values) - 1)
-    left = min(int(math.floor(scaled)), len(values) - 1)
-    right = min(left + 1, len(values) - 1)
-    amount = scaled - left
-    return _clamp01(values[left] + (values[right] - values[left]) * amount)
 
 
 def _clamp01(value: float) -> float:

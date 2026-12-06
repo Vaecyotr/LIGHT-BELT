@@ -66,7 +66,10 @@ class ScalarSource:
                 raise ValueError(
                     f"{self.name} is unavailable in a {len(spectrum)}-bin spectrum"
                 )
-            return _normalized_value(spectrum[index], self.name)
+            value = audio.spectrum_band(index)
+            if value is None:
+                return None
+            return _normalized_value(value, self.name)
         if kind == "peak":
             peak = audio.peak
             if peak is None:
@@ -75,7 +78,7 @@ class ScalarSource:
                 raise ValueError(f"{self.name} must be a bool, got {peak!r}")
             return 1.0 if peak else 0.0
 
-        value = getattr(audio, kind)
+        value = audio.band_level(kind) if kind in {"bass", "mid", "treble"} else getattr(audio, kind)
         if value is None:
             return None
         return _normalized_value(value, self.name)

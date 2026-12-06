@@ -201,7 +201,7 @@ def test_history_dynamic_down_up_pause_and_resume_advance_motion_steps_only() ->
     assert effect._last_steps["path"] == 5
     assert paused.strips[0].pixels == fast.strips[0].pixels
     assert resumed.strips[0].pixels[0] == (1.0, 0.0, 0.0)
-    assert resumed.strips[0].pixels[1:5] == [(0.4, 0.0, 0.0)] * 4
+    assert resumed.strips[0].pixels[1:6] == [(0.4, 0.0, 0.0)] + [(0.0, 0.0, 0.0)] * 3 + [(0.2, 0.0, 0.0)]
 
 
 def test_history_timeline_samples_real_wall_crossings_and_is_vfr_equivalent() -> None:
@@ -252,7 +252,7 @@ def test_history_timeline_samples_real_wall_crossings_and_is_vfr_equivalent() ->
     )
 
 
-def test_history_live_scalar_uses_current_sample_for_all_crossed_steps() -> None:
+def test_history_live_scalar_does_not_fill_steps_before_observation() -> None:
     effect = HistoryStreamEffect()
     params = {
         "steps_per_second": 2.0,
@@ -270,7 +270,7 @@ def test_history_live_scalar_uses_current_sample_for_all_crossed_steps() -> None
             pixel_count=3,
         )
     )
-    assert frame.strips[0].pixels == [(0.25, 0.0, 0.0)] * 3
+    assert frame.strips[0].pixels == [(0.25, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
 
 
 def test_heat_uses_integrated_motion_ticks_without_rollback_and_replays() -> None:
@@ -407,7 +407,7 @@ def test_ripple_random_bidirectional_wrap_replays_with_motion_clock() -> None:
     right = OnsetRippleEffect(seed=88)
     assert render(left) == render(right)
     assert left._waves[0].origin == right._waves[0].origin
-    assert len(left._waves) <= left.MAX_WAVES
+    assert len(left._waves) == len(right._waves) == 1
 
 
 def test_comet_multi_emitters_follow_motion_distance_without_speed_teleport() -> None:

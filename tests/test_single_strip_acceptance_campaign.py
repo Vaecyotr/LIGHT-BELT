@@ -60,14 +60,14 @@ def test_acc_01_generator_is_deterministic_and_checked_in_outputs_match(
         first = (first_out / name).read_bytes()
         assert first == (second_out / name).read_bytes()
         if name == "coverage-plan.json":
-            assert_campaign_evidence(first_out / name, OUTPUT_DIR / name)
+            assert_campaign_evidence(first_out / name, OUTPUT_DIR / name, revised_history_capture=True)
         else:
             assert first == (OUTPUT_DIR / name).read_bytes()
     evidence = (first_base / "software-baseline.json").read_bytes()
     assert evidence == (second_base / "software-baseline.json").read_bytes()
     assert_campaign_evidence(
         first_base / "software-baseline.json", BASELINE_DIR / "software-baseline.json",
-        revised_video_colors=True,
+        revised_video_colors=True, vectorized_ripple=True,
     )
 
 

@@ -11,9 +11,11 @@ def test_zero_brightness_is_black_on_ddp_without_releasing_the_role(monkeypatch)
     from threading import Thread
 
     from light_engine.config import Config
+    from light_engine.analysis.audio_provider import AudioProvider
     from light_engine.engine import Engine
     from light_engine.managed import serve
     from light_engine.outputs import NullOutput
+    from light_engine.models import AudioFeatures, AudioInputFrame
 
     commands, reports = Queue(), Queue()
     frames = []
@@ -25,6 +27,9 @@ def test_zero_brightness_is_black_on_ddp_without_releasing_the_role(monkeypatch)
         output.open()
 
     monkeypatch.setattr(Engine, "init_outputs", init_outputs)
+    monkeypatch.setattr(AudioProvider, "poll", lambda _self, at, **_options: AudioInputFrame(
+        features=AudioFeatures(at, loudness=0.8, silence=False),
+    ))
     profile = Config(Path("config/profiles/rk3588-host-service.yaml").resolve())
     thread = Thread(target=serve, args=(profile, iter(commands.get, None), reports.put))
     thread.start()
@@ -243,7 +248,7 @@ def test_repeated_movie_frame_does_not_claim_a_new_audio_epoch_was_rendered(tmp_
     from light_engine.managed import Content
     from light_engine.mapping import Layout
     from light_engine.media.mpv_adapter import MpvState
-    from light_engine.models import AudioFeatures
+    from light_engine.models import AudioFeatures, AudioInputFrame
 
     show = tmp_path / "source.yaml"
     show.write_text("""schema_version: 2
@@ -276,8 +281,8 @@ show:
                                                                     __import__("time").monotonic()))
 
     class Audio:
-        def poll(self, position):
-            return AudioFeatures(timestamp=position, dominant_frequency=frequency), None
+        def poll(self, position, **_options):
+            return AudioInputFrame(features=AudioFeatures(timestamp=position, dominant_frequency=frequency))
 
     def pixel(frame):
         return next(strip.pixels[0] for strip in frame.strips if strip.strip_id == "strip_32")

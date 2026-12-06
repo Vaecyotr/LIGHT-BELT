@@ -13,7 +13,7 @@ import math
 import socket
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional, Protocol, Tuple
 
 from light_engine.models import AudioFeatures
@@ -41,6 +41,23 @@ class WledAudioSyncV2Packet:
     spectrum: Tuple[float, ...]
     dominant_magnitude: float
     dominant_frequency: float
+
+
+@dataclass(frozen=True)
+class WledAudioWindow:
+    """A decoded window identified by local receive order and receive time."""
+
+    features: AudioFeatures
+    sample_seq: int
+    received_ns: int
+
+
+@dataclass(frozen=True)
+class WledAudioRead:
+    latest: WledAudioWindow | None = None
+    peaks: tuple[WledAudioWindow, ...] = ()
+    max_flux: float = 0.0
+    windows: tuple[WledAudioWindow, ...] = ()
 
 
 def decode_wled_audio_sync_v2(data: bytes) -> WledAudioSyncV2Packet:
@@ -181,8 +198,17 @@ class WledAudioSyncV2Source:
         return self
 
     def poll(self, timestamp: float) -> AudioFeatures:
-        """Drain available datagrams and return one deterministic feature set."""
+        """Return the legacy feature projection for callers without event inputs."""
+        result = self.read()
+        if result.latest is not None:
+            return replace(result.latest.features, timestamp=timestamp, peak=bool(result.peaks),
+                           spectral_flux=result.max_flux, onset=result.max_flux)
+        if not self._stale and self._latest is not None:
+            return self._features(timestamp, self._latest, peak=False, flux=0.0)
+        return AudioFeatures(timestamp=timestamp)
 
+    def read(self) -> WledAudioRead:
+        """Drain to the latest packet and retain each decoded source window."""
         if not self._open or self._socket is None:
             raise RuntimeError("WledAudioSyncV2Source is not open")
         now = self._clock()
@@ -192,7 +218,10 @@ class WledAudioSyncV2Source:
         dropping = self._discarding
         drained = 0
         latest: Optional[WledAudioSyncV2Packet] = None
-        peak = False
+        received_at = now
+        flux = 0.0
+        peaks: list[WledAudioWindow] = []
+        windows: list[WledAudioWindow] = []
         max_flux = 0.0
         while self._budget is None or drained < self._budget:
             try:
@@ -217,6 +246,8 @@ class WledAudioSyncV2Source:
             self._packets_valid += 1
             self._last_error = None
             self._last_sender = sender
+            received_at = self._clock()
+            flux = 0.0
             if self._previous_spectrum is not None:
                 flux = sum(
                     max(current - previous, 0.0)
@@ -225,7 +256,14 @@ class WledAudioSyncV2Source:
                 max_flux = max(max_flux, flux)
             self._previous_spectrum = packet.spectrum
             latest = packet
-            peak = peak or packet.peak
+            window = WledAudioWindow(self._features(received_at, packet, peak=packet.peak, flux=flux),
+                                     self._packets_valid, round(received_at * 1e9))
+            windows.append(window)
+            # v16.0.1 clears the sender's UDP peak flag after each transmission.
+            # Preserve asserted datagrams in receive order. The wire carries
+            # neither a sender event ID nor a sample/capture timestamp.
+            if packet.peak:
+                peaks.append(window)
         else:
             self._discarding = dropping = True
 
@@ -235,13 +273,13 @@ class WledAudioSyncV2Source:
                 self._stale_transitions += 1
             self._stale = True
             self._previous_spectrum = self._latest = self._last_packet_time = None
-            return AudioFeatures(timestamp=timestamp)
+            return WledAudioRead()
 
         if latest is not None:
             self._latest = latest
-            self._last_packet_time = now
+            self._last_packet_time = received_at
             self._stale = False
-            return self._features(timestamp, latest, peak=peak, flux=max_flux)
+            return WledAudioRead(windows[-1], tuple(peaks), max_flux, tuple(windows))
 
         if self._last_packet_time is None or now - self._last_packet_time >= self.stale_after:
             if not self._stale:
@@ -249,10 +287,10 @@ class WledAudioSyncV2Source:
                 self._previous_spectrum = None
                 self._latest = None
             self._stale = True
-            return AudioFeatures(timestamp=timestamp)
+            return WledAudioRead()
 
         assert self._latest is not None
-        return self._features(timestamp, self._latest, peak=False, flux=0.0)
+        return WledAudioRead()
 
     def _features(
         self,

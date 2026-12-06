@@ -107,7 +107,7 @@ def test_live_audio_beats_synthetic_and_is_opened_and_closed_per_run(monkeypatch
 
     engine.run(max_frames=1)
 
-    assert engine._latest_audio is live_features
+    assert engine._latest_audio == live_features
     assert source.open_count == 1
     assert source.poll_timestamps
     assert source.close_count == 1

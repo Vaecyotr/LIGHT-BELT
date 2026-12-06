@@ -6,7 +6,7 @@ from light_engine.managed import Content
 from light_engine.mapping import Layout
 from light_engine.media.mpv_adapter import MpvState
 from light_engine.media.video_worker import VideoSample
-from light_engine.models import VideoFeatures
+from light_engine.models import AudioInputFrame, VideoFeatures
 
 
 def test_paused_render_refreshes_current_track_without_ticking_independent_cues(tmp_path):
@@ -45,7 +45,7 @@ show:
     layout = Layout.from_config(cfg)
     content = Content(cfg, command, layout, definition=Content.prepare(cfg, command, layout),
                       video_worker=worker, media_observer=observation)
-    audio = SimpleNamespace(poll=lambda _: (None, None))
+    audio = SimpleNamespace(poll=lambda _, **_options: AudioInputFrame())
 
     def pixels(frame, strip):
         return next(item.pixels for item in frame.strips if item.strip_id == strip)
@@ -117,5 +117,5 @@ show:
     for tick in range(60):
         # mpv IPC reports media positions rounded to six decimals.
         position = round(tick / 30, 6)
-        content.render(SimpleNamespace(poll=lambda _: (None, None)), command)
+        content.render(SimpleNamespace(poll=lambda _, **_options: AudioInputFrame()), command)
     assert requests == [index / 10 for index in range(20)]

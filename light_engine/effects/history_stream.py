@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from light_engine.color import evaluate_rgb_linear_timeline
@@ -70,214 +71,201 @@ def validate_history_stream_params(values: Mapping[str, Any]) -> Mapping[str, An
 
 
 class HistoryStreamEffect(BaseEffect):
-    """Insert fixed-rate color samples and move older ones through a path.
-
-    At cue-local time zero, sampling step zero is inserted immediately.  At a
-    later render call all due fixed steps through
-    ``floor(motion_time * steps_per_second)`` are inserted.  When an
-    authored ``color_timeline`` is present, its deterministic color function
-    is evaluated at each retained exact fixed-step time.  Otherwise a renderer
-    sees only its current context, so a call spanning unrendered steps inserts
-    that current color/gain once for every due step.  Live scalar gain always
-    remains current-context data; historical audio is never synthesized.
-    """
+    """Store RGB at insertion time and distinguish unknown slots from sampled black."""
 
     def __init__(self, name: str = "history_stream"):
         super().__init__(name)
-        self._histories: dict[str, list[tuple[float, float, float]]] = {}
+        self._histories: dict[str, list[tuple[float, float, float] | None]] = {}
         self._last_steps: dict[str, int] = {}
         self._last_cue_time: float | None = None
+        self._last_context: EffectContext | None = None
+        self._last_audio_key = None
+        self._audio_known_from: float | None = None
+        self._last_audio_known_from: float | None = None
+        self._last_color = None
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         steps_per_second = runtime_float(ctx, "steps_per_second", 10.0)
         direction = runtime_str(ctx, "direction", "forward")
-        sample_gain_source = runtime_param(ctx, "sample_gain_source", None)
+        gain_source = runtime_param(ctx, "sample_gain_source", None)
         color_timeline = runtime_param(ctx, "color_timeline", None)
+        if ctx.motion is None and ctx.speed == 0.0:
+            color_timeline = None
         color = runtime_rgb(ctx, "color", (1.0, 1.0, 1.0))
-        validate_history_stream_params(
-            {
-                "steps_per_second": steps_per_second,
-                "direction": direction,
-                "sample_gain_source": sample_gain_source,
-                "color": color,
-            }
-        )
+        validate_history_stream_params({"steps_per_second": steps_per_second, "direction": direction,
+                                        "sample_gain_source": gain_source, "color": color})
         cue_time = float(ctx.mode_parameters.get("cue_local_time", ctx.timestamp))
         if not math.isfinite(cue_time):
             raise ValueError("history_stream cue_local_time must be finite")
         cue_time = max(0.0, cue_time)
         if self._last_cue_time is not None and cue_time < self._last_cue_time:
             self.reset()
-
         motion = runtime_motion_interval(ctx, cue_time)
-        motion_time = motion.motion_time
-        step_position = motion_time * steps_per_second
-        if not math.isfinite(step_position):
+        position = motion.motion_time * steps_per_second
+        if not math.isfinite(position):
             raise ValueError("history_stream step position must be finite")
-        # The tolerance only neutralizes binary representation error at a
-        # mathematically exact fixed-step boundary (for example 0.3 * 10).
-        current_step = math.floor(step_position + 1e-12)
-        gain = (
-            1.0
-            if sample_gain_source is None
-            else ScalarSource(sample_gain_source).sample(ctx)
-        )
-        sample = tuple(channel * gain for channel in color)
+        current_step = math.floor(position + 1e-12)
+
+        sampler = ctx.mode_parameters.get("color_sampler")
+        source = sampler.spec.type if sampler is not None else None
+        video_live = source in {"video_average", "video_dominant"}
+        audio_color = source in {"audio_spectrum_palette", "dominant_frequency_palette"}
+        audio_gain = gain_source not in {None, "cue_progress"}
+        observation = ctx.audio_input.observation if ctx.audio_input is not None else None
+        audio_key = ((observation.source_epoch, observation.sample_seq) if observation is not None
+                     else id(ctx.audio_features))
+        if audio_key != self._last_audio_key:
+            observed_at = (ctx.audio_input.timeline_time(observation, ctx.timestamp)
+                           if observation is not None else None)
+            offset = ctx.timestamp - cue_time
+            self._audio_known_from = max(cue_time, observed_at - offset) if observed_at is not None else cue_time
+        previous = self._last_context
+        color_changed = (sampler is None and color_timeline is None and self._last_color is not None
+                         and color != self._last_color)
+
+        def sample(step):
+            due = self._step_time(step, steps_per_second, motion)
+            if color_changed and due < cue_time - 1e-12:
+                return None
+            sample_ctx = ctx
+            if video_live:
+                sample_ctx = self._video_at(due, cue_time, ctx, previous)
+                if sample_ctx is None:
+                    return None
+            audio_ctx = None
+            if audio_color or audio_gain:
+                audio_ctx = self._audio_at(due, cue_time, ctx, previous)
+                if audio_ctx is None:
+                    return None
+                if audio_color:
+                    sample_ctx = replace(sample_ctx, audio_features=audio_ctx.audio_features)
+            if sampler is not None:
+                if source == "timeline":
+                    sample_ctx = replace(sample_ctx, mode_parameters=dict(ctx.mode_parameters, cue_local_time=due))
+                rgb = sampler.sample_position(sample_ctx, 0.0 if direction == "forward" else 1.0)
+            elif color_timeline is not None:
+                rgb = evaluate_rgb_linear_timeline(color_timeline, due)
+            else:
+                rgb = color
+            step_gain = (1.0 if gain_source is None else
+                         ScalarSource(gain_source).sample_optional(audio_ctx if audio_gain else ctx))
+            if step_gain is None:
+                return None
+            if gain_source == "cue_progress" and cue_time > 0.0:
+                step_gain *= due / cue_time
+            return tuple(channel * step_gain for channel in rgb)
 
         strips = []
         active_ids = set()
         for strip_def in ctx.mode_parameters.get("strip_defs", ()):
             strip_id = str(strip_def["id"])
-            pixel_count = int(strip_def["pixel_count"])
-            if pixel_count <= 0:
+            count = int(strip_def["pixel_count"])
+            if count <= 0:
                 raise ValueError("history_stream requires every logical path to be non-empty")
             active_ids.add(strip_id)
-            history = self._resize_history(
-                self._histories.get(strip_id, []),
-                pixel_count,
-                direction,
-            )
-            last_step = self._last_steps.get(strip_id, -1)
-            due_steps = max(0, current_step - last_step)
-            if due_steps:
-                if color_timeline is None or (
-                    ctx.motion is None and ctx.speed == 0.0
-                ):
-                    # With no timeline, and while speed is paused, no past
-                    # color can be reconstructed.  Retain the documented
-                    # current-sample insertion behavior.
-                    history = self._advance(history, sample, due_steps, direction)
+            history = self._histories.get(strip_id, [])
+            if len(history) != count:
+                if direction == "forward":
+                    history = (history[:count] + [None] * count)[:count]
                 else:
-                    timeline_samples = self._timeline_samples(
-                        color_timeline,
-                        gain=gain,
-                        last_step=last_step,
-                        current_step=current_step,
-                        steps_per_second=steps_per_second,
-                        motion=motion,
-                        capacity=pixel_count,
-                    )
-                    history = self._advance_samples(
-                        history,
-                        timeline_samples,
-                        direction,
-                    )
+                    history = ([None] * count + history[-count:])[-count:]
+            last_step = self._last_steps.get(strip_id, -1)
+            if current_step > last_step:
+                first_step = max(last_step + 1, current_step - count + 1)
+                samples = [sample(step) for step in range(first_step, current_step + 1)]
+                retained = count - len(samples)
+                if direction == "forward":
+                    history = list(reversed(samples)) + history[:retained]
+                else:
+                    history = history[len(samples):] + samples
                 self._last_steps[strip_id] = current_step
             self._histories[strip_id] = history
-            strips.append(DigitalStrip(strip_id, pixel_count, list(history)))
+            strips.append(DigitalStrip(strip_id, count, [rgb if rgb is not None else _BLACK for rgb in history]))
 
         for stale_id in set(self._histories) - active_ids:
-            self._histories.pop(stale_id, None)
+            self._histories.pop(stale_id)
             self._last_steps.pop(stale_id, None)
         self._last_cue_time = cue_time
-
-        zones = [
-            ZoneOutput(zone_id=zone_def["id"], color=RGBCCTColor())
-            for zone_def in ctx.mode_parameters.get("zone_defs", ())
-        ]
-        return apply_common_intensity(
-            PixelFrame(
-                timestamp=ctx.timestamp,
-                sequence=ctx.sequence,
-                strips=strips,
-                zones=zones,
-            ),
-            ctx.intensity,
-        )
+        # Only the preceding render's inputs are needed: every intervening due
+        # slot is consumed now, and path storage bounds even a very large gap.
+        self._last_context = replace(ctx, mode_parameters=dict(ctx.mode_parameters))
+        self._last_audio_key = audio_key
+        self._last_audio_known_from = self._audio_known_from
+        self._last_color = color
+        zones = [ZoneOutput(zone_id=zone["id"], color=RGBCCTColor())
+                 for zone in ctx.mode_parameters.get("zone_defs", ())]
+        return apply_common_intensity(PixelFrame(ctx.timestamp, ctx.sequence, strips, zones), ctx.intensity)
 
     @staticmethod
-    def _resize_history(
-        history: list[tuple[float, float, float]],
-        pixel_count: int,
-        direction: str,
-    ) -> list[tuple[float, float, float]]:
-        """Resize while retaining the newest edge of the logical stream."""
+    def _video_at(due, cue_time, ctx, previous):
+        global_due = due + ctx.timestamp - cue_time
+        for candidate in (ctx, previous):
+            if candidate is None or candidate.video_features is None:
+                continue
+            if candidate is previous and ctx.video_features is None and due >= cue_time - 1e-12:
+                continue
+            window = candidate.video_input
+            if window is None:
+                # Direct callers without owner evidence know only this instant.
+                if candidate is ctx and abs(due - cue_time) <= 1e-12 and candidate.video_color_weight > 0:
+                    return candidate
+                continue
+            if global_due < window.valid_from_s - 1e-12 or global_due >= window.valid_until_s - 1e-12:
+                continue
+            return replace(candidate, video_color_weight=window.weight_at(max(global_due, window.valid_from_s)))
+        return None
 
-        if len(history) == pixel_count:
-            return list(history)
-        if direction == "forward":
-            return (history[:pixel_count] + [_BLACK] * pixel_count)[:pixel_count]
-        return ([_BLACK] * pixel_count + history[-pixel_count:])[-pixel_count:]
-
-    @staticmethod
-    def _advance(
-        history: list[tuple[float, float, float]],
-        sample: tuple[float, float, float],
-        due_steps: int,
-        direction: str,
-    ) -> list[tuple[float, float, float]]:
-        """Advance a bounded spatial history without allocating unbounded work."""
-
-        length = len(history)
-        if due_steps >= length:
-            return [sample] * length
-        if direction == "forward":
-            return [sample] * due_steps + history[: length - due_steps]
-        return history[due_steps:] + [sample] * due_steps
-
-    @staticmethod
-    def _timeline_samples(
-        timeline: Any,
-        *,
-        gain: float,
-        last_step: int,
-        current_step: int,
-        steps_per_second: float,
-        motion: MotionInterval,
-        capacity: int,
-    ) -> list[tuple[float, float, float]]:
-        """Rebuild only the retained fixed-step colors from a timeline.
-
-        The timeline is a deterministic authored function, unlike live audio.
-        It is therefore safe to evaluate it at the exact due step times.  The
-        current scalar gain remains deliberately shared across those samples:
-        no unavailable historical audio is invented.
-        """
-
-        first_step = max(last_step + 1, current_step - capacity + 1)
-        samples = []
-        for step in range(first_step, current_step + 1):
-            boundary_motion = step / steps_per_second
-            if motion.motion_delta > 0.0:
-                fraction = (
-                    (boundary_motion - motion.previous_motion_time)
-                    / motion.motion_delta
-                )
-                # Normally every due boundary lies in the current interval.
-                # Clamping only covers a newly introduced/resized logical path,
-                # for which earlier wall-time correspondence is unavailable.
-                fraction = min(1.0, max(0.0, fraction))
-                cue_time = (
-                    motion.previous_cue_time
-                    + fraction * motion.cue_delta
-                )
-            else:
-                cue_time = motion.previous_cue_time
-            samples.append(
-                tuple(
-                    channel * gain
-                    for channel in evaluate_rgb_linear_timeline(timeline, cue_time)
-                )
-            )
-        return samples
+    def _audio_at(self, due, cue_time, ctx, previous):
+        for candidate in (ctx, previous):
+            if candidate is None or candidate.audio_features is None:
+                continue
+            frame = candidate.audio_input
+            observation = frame.observation if frame is not None else None
+            if observation is None:
+                if candidate is ctx and abs(due - cue_time) <= 1e-12:
+                    return candidate
+                continue
+            if observation.quality not in {"fresh", "held"}:
+                continue
+            if candidate is previous:
+                current = ctx.audio_input.observation if ctx.audio_input is not None else None
+                changed = (current is not None and
+                           (current.source_epoch, current.sample_seq) !=
+                           (observation.source_epoch, observation.sample_seq))
+                # A source replacement or explicit loss revokes the old hold
+                # from the transition onward, while earlier due slots remain valid.
+                if changed and due >= self._audio_known_from - 1e-12:
+                    continue
+                if ctx.audio_features is None and due >= cue_time - 1e-12:
+                    continue
+            start = (self._audio_known_from if candidate is ctx else
+                     self._last_audio_known_from)
+            if start is None or due < start - 1e-12:
+                continue
+            # Use the current monotonic anchor for old snapshots too. A media
+            # pause must not turn an expired real-time observation fresh again.
+            now = ctx.audio_input.polled_ns if ctx.audio_input is not None else None
+            if frame.valid_until_ns is not None and now is not None:
+                until = cue_time + (frame.valid_until_ns - now) / 1e9
+                if due < until - 1e-12:
+                    return candidate
+            elif candidate is ctx and abs(due - cue_time) <= 1e-12:
+                return candidate
+        return None
 
     @staticmethod
-    def _advance_samples(
-        history: list[tuple[float, float, float]],
-        samples: list[tuple[float, float, float]],
-        direction: str,
-    ) -> list[tuple[float, float, float]]:
-        """Insert chronological timeline samples while retaining bounded work."""
-
-        length = len(history)
-        count = len(samples)
-        if count >= length:
-            return list(reversed(samples)) if direction == "forward" else list(samples)
-        if direction == "forward":
-            return list(reversed(samples)) + history[: length - count]
-        return history[count:] + list(samples)
+    def _step_time(step: int, rate: float, motion: MotionInterval) -> float:
+        if motion.motion_delta <= 0.0:
+            return motion.previous_cue_time
+        fraction = (step / rate - motion.previous_motion_time) / motion.motion_delta
+        return motion.previous_cue_time + min(1.0, max(0.0, fraction)) * motion.cue_delta
 
     def reset(self) -> None:
         self._histories.clear()
         self._last_steps.clear()
         self._last_cue_time = None
+        self._last_context = None
+        self._last_audio_key = None
+        self._audio_known_from = None
+        self._last_audio_known_from = None
+        self._last_color = None

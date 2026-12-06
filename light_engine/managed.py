@@ -1,7 +1,7 @@
 """One Host-owned frame sender with replaceable, output-free content contexts."""
 
 import argparse
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import dataclass, replace
 import json
 import logging
@@ -13,6 +13,7 @@ import time
 import traceback
 
 from light_engine.config import Config
+from light_engine.effects import create_effect
 from light_engine.engine import Engine, RenderContext
 from light_engine.media.latest_work import LatestWorker
 from light_engine.media.mpv_adapter import MpvIPCError
@@ -20,9 +21,14 @@ from light_engine.media.video_presentation import VideoPresentation
 from light_engine.media.media_observer import MediaObserver
 from light_engine.media.video_worker import VideoWorker
 from light_engine.models import EffectContext
+from light_engine.motion import CueMotionClock
 from light_engine.outputs import send_all
-from light_engine.show.compositor import ShowRuntime, black_base_frame
-from light_engine.show.loader import TargetCatalog, load_show, validate_show_data
+from light_engine.show.compositor import (
+    ShowRuntime, TargetResolver, black_base_frame, compose_frame,
+    frame_to_contribution, make_scoped_context,
+)
+from light_engine.show.loader import TargetCatalog, load_show, validate_manual_effect
+from light_engine.show.models import TargetSelector
 
 
 PREPARE_TIMEOUT = 10.0
@@ -265,35 +271,51 @@ class FrameSlot:
             return current, self.media_loss_reason
 
 
-def effect_show(targets, layout):
-    cues = []
-    for i, entry in enumerate(targets):
-        cues.append(
-            {
-                "id": f"manual_{i}",
-                "start": 0,
-                "end": 86400,
-                "target": {"type": "digital_strip", "id": entry["target_id"]},
-                "effect": {
-                    "mode": "fixed",
-                    "id": entry.get("effect_type", "static"),
-                    "intensity": entry.get("intensity", 1),
-                    "speed": entry.get("speed", 1),
-                    "params": entry.get("effect_params", {}),
-                },
-                "color": {"mode": "solid", "color": entry.get("color", [1, 1, 1])},
-            }
-        )
-    doc = {
-        "schema_version": 2,
-        "show": {
-            "id": "manual",
-            "duration": 86400,
-            "defaults": {"fade_in": 0, "fade_out": 0, "blend": "replace"},
-            "cues": cues,
-        },
-    }
-    return validate_show_data(doc, TargetCatalog.from_layout(layout))
+class ManualEffects:
+    """Own active manual renderers and motion for each configured target."""
+
+    def __init__(self, layout):
+        self.resolver = TargetResolver.from_layout(layout)
+        self.controls = None
+        self.jobs = {}
+
+    def render(self, ctx, base, targets):
+        if targets != self.controls:
+            jobs = {}
+            occurrences = {}
+            for entry in targets:
+                target_id = entry["target_id"]
+                occurrence = occurrences.get(target_id, 0)
+                occurrences[target_id] = occurrence + 1
+                key = target_id, occurrence
+                spec, color = validate_manual_effect(entry)
+                prior = self.jobs.get(key)
+                if prior is not None and prior[0].name == spec.id:
+                    effect, resolved, started, clock, old_spec, _ = prior
+                    clock.advance(ctx.timestamp - started, min(10.0, old_spec.speed))
+                else:
+                    effect = create_effect(spec.id)
+                    resolved = self.resolver.resolve(TargetSelector(kind="digital_strip", id=target_id))
+                    started, clock = ctx.timestamp, CueMotionClock()
+                jobs[key] = effect, resolved, started, clock, spec, color
+            self.jobs = jobs
+            self.controls = deepcopy(targets)
+
+        contributions = []
+        for index, (effect, target, started, clock, spec, color) in enumerate(self.jobs.values()):
+            scoped = make_scoped_context(ctx, target, declaration_index=index)
+            local = ctx.timestamp - started
+            speed = min(10.0, spec.speed)
+            cue_id = f"manual_{index}"
+            params = dict(scoped.mode_parameters)
+            params.update(spec.params)
+            params.update(cue_local_time=local, cue_id=cue_id, color=color)
+            scoped = replace(scoped, speed=speed, intensity=min(10.0, spec.intensity),
+                             motion=clock.advance(local, speed), mode_parameters=params)
+            frame = effect.process(scoped)
+            contributions.append(frame_to_contribution(frame, resolved=target, cue_id=cue_id,
+                                                       priority=0, declaration_index=index, blend="replace"))
+        return compose_frame(base, contributions)
 
 
 def validate_candidate(frame, layout):
@@ -314,6 +336,7 @@ class Content:
         self.renderer = RenderContext(config, layout)
         self.role = command["role"]
         self.start = time.perf_counter()
+        self.audio_started_ns = time.monotonic_ns()
         self.last_time = None
         self.frame = None
         self.duration = None
@@ -338,6 +361,8 @@ class Content:
         self.playing_since = None
         self.last_rendered_at = None
         self.show = None
+        self.manual_effects = None
+        self.music_clock = CueMotionClock() if self.role == "music" else None
         if self.role == "show":
             if definition is None:
                 raise ValueError("Show rendering requires a prepared definition")
@@ -347,7 +372,7 @@ class Content:
             if Path(path).suffix.lower() in (".mp4", ".mkv", ".mov"):
                 self.video_path = path
         elif self.role == "manual":
-            self.show = effect_show(command["targets"], layout)
+            self.manual_effects = ManualEffects(layout)
         elif self.role != "music":
             raise ValueError("unknown content role")
 
@@ -483,10 +508,6 @@ class Content:
                 video_changed = self.video.features is not previous_video or self.video.weight != previous_weight
         else:
             t = time.perf_counter() - self.start
-        if media is None and command["target"].get("kind") == "file":
-            features, music = audio.poll(None)
-        else:
-            features, music = audio.poll(media.position if media else t)
         self.frozen = False
         self.repeated = False
         if (
@@ -496,11 +517,17 @@ class Content:
         ):
             self.repeated = True
             self.frozen = self.paused
+        audio_position = media.position if media else t
+        if media is None and command["target"].get("kind") == "file":
+            audio_position = None
+        audio_frame = audio.poll(audio_position, accept_events=not self.paused,
+                                 render=not self.repeated, content_started_ns=self.audio_started_ns)
+        features, music = audio_frame.features, audio_frame.music
+        if self.repeated:
             if not video_changed:
                 return self._frame_with_observation()
         if features is not None:
-            features = copy(features)
-            features.timestamp = t
+            features = replace(features, timestamp=t)
         if music is not None:
             music = replace(music, timestamp=t)
         e = self.renderer
@@ -521,29 +548,28 @@ class Content:
             sequence=0,
             video_features=e._latest_video,
             video_color_weight=self.video.weight if self.video_path is not None else 1.0,
+            video_input=self.video.color_input,
             audio_features=features,
             music_control_state=music,
+            audio_input=audio_frame,
+            realtime=True,
             mode_parameters={"strip_defs": e._strip_defs, "zone_defs": e._zone_defs},
         )
-        if e._show_runtime:
-            if self.role == "manual":
-                ctx = replace(ctx, timestamp=t % 86400)
-                if self.frame and ctx.timestamp < self.frame.timestamp:
-                    e._show_runtime.reset()
+        if e._show_runtime or self.manual_effects is not None:
             base = black_base_frame(
                 timestamp=ctx.timestamp,
                 sequence=0,
                 analog_zones=e._layout.zones,
                 digital_strips=e._layout.strips,
             )
-            self.frame = e._show_runtime.render(ctx, base, refresh_video=self.repeated)
+            if self.manual_effects is not None:
+                self.frame = self.manual_effects.render(ctx, base, command["targets"])
+            else:
+                self.frame = e._show_runtime.render(ctx, base, refresh_video=self.repeated)
         else:
+            ctx = replace(ctx, motion=self.music_clock.advance(t, ctx.speed),
+                          mode_parameters=dict(ctx.mode_parameters, cue_local_time=t))
             self.frame = e._effect.process(ctx)
-            for strip in self.frame.strips:
-                strip.pixels = [
-                    (max(r, 0.035), max(g, 0.018), max(b, 0.009))
-                    for r, g, b in strip.pixels
-                ]
         self.last_rendered_at = time.monotonic()
         return self._frame_with_observation()
 
@@ -677,8 +703,13 @@ def serve(config, commands, report):
                     stop.set()
                     break
                 if active is not None and key != active_key:
-                    active.close()
-                    active = active_key = None
+                    if key[0] == active_key[0] == "manual" and key[1] == active_key[1]:
+                        # Publication still validates the complete new command.
+                        # Retain the producer's compatible per-target renderers.
+                        active_key = key
+                    else:
+                        active.close()
+                        active = active_key = None
                 if pending is not None and pending_key != key:
                     cancelled.set()
                     pending.cancel()

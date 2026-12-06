@@ -61,7 +61,7 @@ ParameterKind = Literal[
     "id_list",
     "object",
 ]
-ColorSourceSupport = Literal["GLOBAL", "POSITIONAL", "EVENT", "NOT_APPLICABLE"]
+ColorSourceSupport = Literal["GLOBAL", "POSITIONAL", "EVENT", "HISTORY", "NOT_APPLICABLE"]
 
 _PARAMETER_KINDS = frozenset(
     {
@@ -78,7 +78,7 @@ _PARAMETER_KINDS = frozenset(
 )
 _COMMON_MODULATION_OWNERS = frozenset({"brightness", "speed", "intensity"})
 _COLOR_SOURCE_SUPPORT_VALUES = frozenset(
-    {"GLOBAL", "POSITIONAL", "EVENT", "NOT_APPLICABLE"}
+    {"GLOBAL", "POSITIONAL", "EVENT", "HISTORY", "NOT_APPLICABLE"}
 )
 
 

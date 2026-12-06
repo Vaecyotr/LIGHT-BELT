@@ -12,7 +12,7 @@ from light_engine.effects.base import (
     BaseEffect,
     runtime_float,
     runtime_int,
-    runtime_motion_time,
+    runtime_motion_interval,
     runtime_rgb,
 )
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
@@ -96,8 +96,8 @@ class HeatFireEffect(BaseEffect):
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", 0.0)))
-        motion_time = runtime_motion_time(ctx, cue_time)
-        target_tick = int(math.floor(motion_time * self.STEP_HZ + 1e-9))
+        motion = runtime_motion_interval(ctx, cue_time)
+        target_tick = int(math.floor(motion.motion_time * self.STEP_HZ + 1e-9))
         if target_tick < self._last_target_tick:
             self.reset()
         self._last_target_tick = target_tick
@@ -107,15 +107,19 @@ class HeatFireEffect(BaseEffect):
         diffusion = runtime_float(ctx, "diffusion", 0.35)
         spark_zone = runtime_int(ctx, "spark_zone_px", 3)
         color = runtime_rgb(ctx, "color", (1.0, 0.32, 0.04))
+        observed_fraction = min(1.0, ctx.delta_time / motion.cue_delta) if motion.cue_delta > 0.0 else 0.0
+        recent_ticks = math.ceil(observed_fraction * motion.motion_delta * self.STEP_HZ - 1e-9)
+        live_start_tick = max(0, target_tick - recent_ticks) if ctx.realtime else 0
         strips = []
         active = set()
         for strip_def in ctx.mode_parameters.get("strip_defs", ()):
             strip_id = strip_def["id"]
             count = strip_def["pixel_count"]
             active.add(strip_id)
-            if strip_id not in self._heat or len(self._heat[strip_id]) != count:
+            previous_tick = self._strip_ticks.get(strip_id, 0)
+            if strip_id not in self._heat or len(self._heat[strip_id]) != count or previous_tick < live_start_tick:
                 self._heat[strip_id] = [0.0] * count
-                self._strip_ticks[strip_id] = 0
+                self._strip_ticks[strip_id] = live_start_tick
             heat = self._heat[strip_id]
             for tick in range(self._strip_ticks[strip_id], target_tick):
                 self._step(heat, self._rng(strip_id, tick), cooling, spark_rate, spark_strength, diffusion, spark_zone)

@@ -518,11 +518,11 @@ A 同色但 gain 更高的状态。空间 pattern 本身不平移；离散步进
 
 ## 19. `onset_ripple`：起音涟漪
 
-该效果只读取通用 `AudioFeatures`，不读取 WLED 字段名。peak 的上升沿或 onset 从阈值下方越过阈值
-时出生一条波；持续高值不会逐帧重触发。每条波保存真实 cue 出生时间、motion 出生时间、强度、低频、高频和响度，最多保留
-16 条，超限淘汰最旧波。silence 或 stale 音频不产生新 wave，但不会隐藏已经出生的 wave；已有 wave
-按 motion age 计算传播距离，按真实 cue age 计算指数 decay，直至自然衰减并在真实年龄超过
-`decay_seconds × 8` 后淘汰。改变通用 speed 不会缩短或延长 `decay_seconds`。
+该效果按顺序读取真实音频事件和新鲜观测。一个已接受的峰值事件出生一条波；同一观测的 onset
+也越过阈值时仍只出生一条。只有新鲜观测能更新阈值比较，高能量持续或换源首个高电平不会逐帧重触发。
+每条波保存事件身份、出生时的 cue 时间、运动积分、RGB 和强度。短暂静音或过期音频期间，已有波
+继续沿用运动时钟传播，并按真实 cue 年龄指数衰减。离开有限路径的波立即回收；环绕或速度为零的波
+在年龄超过 `decay_seconds × 8` 后回收。通用 speed 只改变位移速率，衰减仍使用 cue 时间。
 效果从逻辑 start 坐标向外渲染；center/edges/end 仍由 compositor 做确定性重映射。
 
 | 参数 | 范围与默认值 | 语义 |
@@ -537,8 +537,8 @@ A 同色但 gain 更高的状态。空间 pattern 本身不平移；离散步进
 | `wrap` | boolean，默认 `false` | 波前是否在有限逻辑路径首尾环绕 |
 | `color` / `color_timeline` | RGB / Show v2 时间线 | 波形基础颜色 |
 
-低频来自 16-band 的 0..2 bins 与 legacy `bass` 的较大值，高频来自 10..15 bins 与 legacy
-`treble` 的较大值；因此文件/合成旧特征与 16-band live adapter 都能驱动效果。通用 intensity 作用于
+低频来自 16-band 的 0..2 有效频段均值与 legacy `bass` 的较大值，高频来自 10..15 有效频段均值与 legacy
+`treble` 的较大值。通用 intensity 作用于
 最终 RGB。一次调用命中多条独立逻辑路径时，同一 random event 保存一个 `[0,1)` 相对位置，再按每条
 路径自己的 `pixel_count` 映射，因此不同长度路径的起点始终有效；等长路径保持同位置。`virtual_path`
 仍先作为一条连续逻辑路径映射一次，不会在成员 strip 接缝重启。
@@ -548,7 +548,8 @@ A 同色但 gain 更高的状态。空间 pattern 本身不平移；离散步进
 每条逻辑 strip 持有独立 heat 数组，以私有 60 Hz 步长执行冷却、向上扩散和底部火花注入。
 随机数由 cue 创建时捕获的 seed、strip ID 和 tick 共同确定，不依赖输出帧率；目标 tick 来自 cue 级
 积分 motion time，相同 seed 和 motion schedule 下 30/60 fps 得到相同状态。向后时间仍要求 reset/replay；显式 `reset()` 产生相同重放。
-长度变化时按新长度从 tick 0 重建，且不包含节点、GPIO 或传输知识。
+实时跳转或处理停顿留下的未知热历史从当前可执行区间重新起算，避免用当前位置同步补跑整段。
+确定性离线重放从 tick 0 重建；热场长度仍由逻辑路径决定。
 
 | 参数 | 范围与默认值 | 语义 |
 | --- | --- | --- |
@@ -580,15 +581,24 @@ ESP32 缓冲区。`virtual_path` 始终先作为一条连续路径推进，再�
 | --- | --- | --- |
 | `steps_per_second` | finite `0.001..1000`，默认 `10` | 固定采样步率；再乘通用 `effect.speed` |
 | `direction` | `forward` / `reverse`，默认 `forward` | 新样本进入路径的端点与旧样本推进方向 |
-| `sample_gain_source` | 可选 ScalarSource V1 | 当前 sample RGB 的 gain；缺失音频为 0 |
+| `sample_gain_source` | 可选 ScalarSource V1 | 采样时刻的 RGB gain；缺失输入保留为未知历史槽位，输出为黑色 |
 | `color` | 三个 finite `0..1` RGB 通道，默认白色 | 当前 authored sample color |
 | `color_timeline` | Show v2 `rgb_linear` 时间线 | 在每个精确 fixed-step 时间取色并保存为空间历史 |
 
 跨过多个未渲染 motion step 时，renderer 从 motion 区间插值每个边界实际跨越的 cue 墙钟时间，并在
-该时间采 authored color timeline；只计算路径容量内仍可见的末尾样本。实时 audio gain 只使用当前
-可观察值，不伪造过去音频。向后 seek 仍须 reset 并从头 replay；常量 sample 与 authored timeline
-均有 30/60 FPS 等价覆盖。最终 RGB 再乘通用
-`effect.intensity`，全局 brightness 仍只属于 `OutputTransform`。
+该时间采 authored color timeline；只计算路径容量内仍可见的末尾样本。显式 `color_source` 在样本
+插入时取色，已保存的 RGB 不会被后来的色源变化或暂停颜色刷新重着色。
+
+实时视频颜色和音频 gain 分别按各自输入所有者给出的有效区间采样。新到达的输入不能写入更早的
+到期槽位，包括当前帧跨越的最后一个槽位；此前已知且仍合法 held 的输入可以贡献该区间的样本。
+视频 held/fade 使用 VideoPresentation 的有效区间，按每个槽位的到期时间计算混合权重。音频
+held 的过期时间使用当前单调时钟投影，媒体暂停不会延长其真实有效期。没有足够时间证据的区间
+保存为 `None`，与真实观测的黑色 RGB 区分；两者输出均为黑色。中间音频观测若缺少可证明的可用
+投影，不据其时间戳重建历史，也不额外建立观测队列。
+
+暂停及通用 speed 为零时不重复写入历史；恢复时继续推进。媒体代次变化由运行时 reset，向后
+seek 仍须 reset 并从头 replay；常量 sample 与 authored timeline 均有 30/60 FPS 等价覆盖。
+最终 RGB 再乘通用 `effect.intensity`，全局 brightness 仍只属于 `OutputTransform`。
 
 ## 22. `coherent_noise_field`：连续噪声亮度场
 

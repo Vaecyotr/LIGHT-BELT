@@ -15,7 +15,7 @@ import numpy as np
 from light_engine.config import Config
 from light_engine.effects import create_effect, list_effects
 from light_engine.mapping import Layout, PhysicalMapping
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures
+from light_engine.models import AudioFeatures, AudioInputFrame, EffectContext, VideoFeatures
 from light_engine.outputs.ddp_output import encode_ddp_packets
 from light_engine.outputs.transform import OutputTransform
 from light_engine.show.compositor import ShowRuntime, black_base_frame
@@ -122,7 +122,7 @@ def replay_show(profile, layout, show_path, managed):
                    "video_generation": 1, "seek_generation": 0,
                    "show": {"show_yaml": str(show_path), "media_path": "offline.flac"}}
         content = Content(profile, command, layout, definition=Content.prepare(profile, command, layout))
-        audio = SimpleNamespace(poll=lambda at: (audio_at(at), None))
+        audio = SimpleNamespace(poll=lambda at, **_options: AudioInputFrame(features=audio_at(at)))
 
         def render(at, _dt, _index):
             content.media_observer = SimpleNamespace(snapshot=lambda: MediaObservation(

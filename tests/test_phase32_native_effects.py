@@ -246,7 +246,7 @@ def test_onset_ripple_generic_audio_dimensions_change_final_frame():
     assert all(frame.strips[0].pixels != baseline.strips[0].pixels for frame in variants)
 
 
-def test_onset_ripple_only_births_on_upward_edges_and_evicts_oldest_at_sixteen():
+def test_onset_ripple_births_on_upward_edges_and_retires_waves_outside_the_path():
     effect = create_effect("onset_ripple")
     high = audio(onset=.8)
     low = audio(onset=.0)
@@ -256,9 +256,8 @@ def test_onset_ripple_only_births_on_upward_edges_and_evicts_oldest_at_sixteen()
     for index in range(20):
         effect.process(context(audio=low, time=1 + index * .02))
         effect.process(context(audio=high, time=1.01 + index * .02))
-    assert len(effect._waves) == 16
     births = [wave.born for wave in effect._waves]
-    assert births == sorted(births) and births[0] > 1.0
+    assert births == pytest.approx([1.01 + index * .02 for index in range(20)])
 
 
 def test_onset_ripple_origin_is_owned_by_compositor():

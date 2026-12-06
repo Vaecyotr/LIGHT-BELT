@@ -70,8 +70,10 @@ def test_guide_discovery_reaches_the_frozen_live_inventory() -> None:
         "GLOBAL",
         "POSITIONAL",
         "EVENT",
+        "HISTORY",
         "NOT_APPLICABLE",
     }
+    assert {effect["id"] for effect in effects if effect["color_source_support"] == "HISTORY"} == {"history_stream"}
     for source in (
         "timeline",
         "spatial_palette",
