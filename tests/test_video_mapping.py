@@ -262,7 +262,7 @@ class TestVideoAudioFusionMapping:
                            zone_colors={"left": (1.0, 0.0, 0.0), "center": (0.0, 1.0, 0.0)})
         effect = create_effect("video_audio_fusion")
         ctx = EffectContext(
-            timestamp=0.0, delta_time=0.033, video_features=vf, audio_features=None,
+            timestamp=0.0, delta_time=0.033, video_features=vf,
             mode_parameters={
                 "strip_defs": [
                     {"id": "s1", "pixel_count": 3, "video_zone": "left", "direction": "forward"},
@@ -280,7 +280,7 @@ class TestVideoAudioFusionMapping:
         Config.reset()
         effect = create_effect("video_audio_fusion")
         ctx = EffectContext(
-            timestamp=0.0, delta_time=0.033, video_features=None, audio_features=None,
+            timestamp=0.0, delta_time=0.033, video_features=None,
             mode_parameters={
                 "strip_defs": [
                     {"id": "s1", "pixel_count": 3, "video_zone": "center", "direction": "forward"},

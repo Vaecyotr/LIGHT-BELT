@@ -279,6 +279,18 @@ class ManualEffects:
         self.controls = None
         self.jobs = {}
 
+    @staticmethod
+    def _same_path(previous, current):
+        defaults = {
+            "chase": {"direction": "forward"},
+            "comet": {"count": 1, "trajectory": "wrap", "phase_spacing": None},
+            "flowing_bands": {"direction": "forward"},
+            "history_stream": {"direction": "forward"},
+            "single_dot": {"direction": "forward"},
+        }.get(current.id, {})
+        return all(previous.params.get(key, default) == current.params.get(key, default)
+                   for key, default in defaults.items())
+
     def render(self, ctx, base, targets):
         if targets != self.controls:
             jobs = {}
@@ -290,7 +302,8 @@ class ManualEffects:
                 key = target_id, occurrence
                 spec, color = validate_manual_effect(entry)
                 prior = self.jobs.get(key)
-                if prior is not None and prior[0].name == spec.id:
+                if (prior is not None and prior[0].name == spec.id
+                        and self._same_path(prior[4], spec)):
                     effect, resolved, started, clock, old_spec, _ = prior
                     clock.advance(ctx.timestamp - started, min(10.0, old_spec.speed))
                 else:
@@ -549,8 +562,6 @@ class Content:
             video_features=e._latest_video,
             video_color_weight=self.video.weight if self.video_path is not None else 1.0,
             video_input=self.video.color_input,
-            audio_features=features,
-            music_control_state=music,
             audio_input=audio_frame,
             realtime=True,
             mode_parameters={"strip_defs": e._strip_defs, "zone_defs": e._zone_defs},

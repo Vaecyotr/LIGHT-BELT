@@ -4,7 +4,7 @@ import numpy as np
 from light_engine.analysis.audio import AudioAnalyzer
 from light_engine.config import Config
 from light_engine.analysis.music_control import MusicControlAnalyzer
-from light_engine.models import AudioFeatures, EffectContext
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext
 from light_engine.show import AudioModulationChannelSpec, AudioModulationSpec
 from light_engine.show.audio_modulation import CueAudioModulator
 from tests.audio_ab_probe import run_continuous
@@ -72,7 +72,7 @@ def test_pcm_trend_tracks_level_change_at_multiple_gains(gain, direction):
         source="music.energy_trend", amount=0.5, min_multiplier=0.5, max_multiplier=1.5,
         smoothing_seconds=0.0)))
     brightness = modulator.multipliers(EffectContext(timestamp=state.timestamp, delta_time=0.025,
-                                                      music_control_state=state)).brightness
+                                                      audio_input=AudioInputFrame(music=state))).brightness
     if direction == 0:
         assert brightness == pytest.approx(1.0, abs=0.05)
     else:

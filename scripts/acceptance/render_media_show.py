@@ -105,7 +105,7 @@ def render(args):
         if writer is not None and args.preview[0] <= frame.timestamp + 1e-8 < args.preview[1]:
             if preview_start is None:
                 preview_start = frame.timestamp
-            panel_frame = preview_panel(frame, strip_zones, engine._latest_video, engine._latest_audio)
+            panel_frame = preview_panel(frame, strip_zones, engine._latest_video, engine._latest_audio_input.features)
             writer.write(screen_extension(frame, panel_frame, screen_width) if args.screen_edges else panel_frame)
         column = min(width - 1, int(frame.timestamp / duration * width))
         if column == previous_column:

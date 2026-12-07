@@ -280,6 +280,11 @@ class AudioObservation:
     event_id: Optional[str] = None
     event_strength: Optional[float] = None
 
+    @property
+    def observed_ns(self) -> int | None:
+        """Estimated PCM capture time, or the local observation time when unavailable."""
+        return self.captured_ns if self.captured_ns is not None else self.received_ns
+
     def __post_init__(self) -> None:
         if not isinstance(self.features, AudioFeatures):
             raise ValueError("features must be AudioFeatures")
@@ -382,8 +387,9 @@ class MusicControlState:
 class AudioInputFrame:
     """One audio consumer read, with source evidence and its render projection.
 
-    Events are the accepted observations in delivery order, shared by all
-    effects of the frame. Source snapshots are replaced, never changed in place.
+    Events contain accepted discrete identities. Event windows can also supply
+    threshold crossings to effects. History can use windows that are too old
+    to trigger an event, if their validity interval covers a still-unwritten slot.
     ``polled_ns`` belongs to the same monotonic clock as live receive times.
     """
 
@@ -394,8 +400,9 @@ class AudioInputFrame:
     polled_ns: int | None = None
     events_eligible: bool = True
     event_max_age_s: float = 0.25
-    valid_until_ns: int | None = None
     windows: tuple[AudioObservation, ...] = ()
+    media_hold_s: float = 0.05
+    event_windows: tuple[AudioObservation, ...] = ()
 
     def __post_init__(self) -> None:
         if self.features is not None:
@@ -405,10 +412,17 @@ class AudioInputFrame:
         """Project a real observation onto this frame's timeline within its generation."""
         if observation.clock_domain == "media":
             return observation.media_time_s
-        observed_ns = observation.captured_ns if observation.captured_ns is not None else observation.received_ns
+        observed_ns = observation.observed_ns
         if observed_ns is None or self.polled_ns is None:
             return None
         return timeline_now - (self.polled_ns - observed_ns) / 1e9
+
+    def timeline_interval(self, observation: AudioObservation, timeline_now: float) -> tuple[float, float] | None:
+        start = self.timeline_time(observation, timeline_now)
+        if start is None:
+            return None
+        hold = self.media_hold_s if observation.clock_domain == "media" else self.event_max_age_s
+        return start, start + hold
 
 
 @dataclass(frozen=True)
@@ -448,8 +462,6 @@ class EffectContext:
     delta_time: float
     sequence: int = 0
     video_features: Optional[VideoFeatures] = None
-    audio_features: Optional[AudioFeatures] = None
-    music_control_state: Optional[MusicControlState] = None
     speed: float = 1.0
     intensity: float = 1.0
     mode_parameters: dict[str, Any] = field(default_factory=dict)
@@ -458,6 +470,14 @@ class EffectContext:
     audio_input: AudioInputFrame | None = None
     video_input: VideoColorInput | None = None
     realtime: bool = False
+
+    @property
+    def audio_features(self) -> AudioFeatures | None:
+        return self.audio_input.features if self.audio_input is not None else None
+
+    @property
+    def music_control_state(self) -> MusicControlState | None:
+        return self.audio_input.music if self.audio_input is not None else None
 
     def __post_init__(self) -> None:
         if math.isnan(self.timestamp) or math.isinf(self.timestamp):

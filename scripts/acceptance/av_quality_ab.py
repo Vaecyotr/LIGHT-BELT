@@ -75,8 +75,8 @@ def capture(folder: Path, root: Path, label: str) -> None:
             return
         frames.append(frame)
         trace.append({"timestamp": frame.timestamp,
-                      "audio": asdict(engine._latest_audio) if engine._latest_audio else None,
-                      "music": asdict(engine._latest_music_control_state) if engine._latest_music_control_state else None,
+                      "audio": asdict(engine._latest_audio_input.features) if engine._latest_audio_input.features else None,
+                      "music": asdict(engine._latest_audio_input.music) if engine._latest_audio_input.music else None,
                       "video": asdict(engine._latest_video) if engine._latest_video else None})
     output.send_frame = record
     engine._outputs = {"recording": output}

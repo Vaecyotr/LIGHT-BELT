@@ -13,7 +13,7 @@ import math
 import socket
 import struct
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Callable, Optional, Protocol, Tuple
 
 from light_engine.models import AudioFeatures
@@ -24,6 +24,7 @@ WLED_AUDIO_SYNC_V2_PACKET_SIZE = 44
 WLED_AUDIO_SYNC_V2_FFT_MAX = 254
 WLED_AUDIO_SYNC_DEFAULT_PORT = 11988
 WLED_AUDIO_SYNC_MULTICAST_GROUP = "239.0.0.1"
+WLED_AUDIO_SYNC_DRAIN_BUDGET = 64
 _PACKET = struct.Struct("<6s2sffBB16sHff")
 
 
@@ -50,14 +51,6 @@ class WledAudioWindow:
     features: AudioFeatures
     sample_seq: int
     received_ns: int
-
-
-@dataclass(frozen=True)
-class WledAudioRead:
-    latest: WledAudioWindow | None = None
-    peaks: tuple[WledAudioWindow, ...] = ()
-    max_flux: float = 0.0
-    windows: tuple[WledAudioWindow, ...] = ()
 
 
 def decode_wled_audio_sync_v2(data: bytes) -> WledAudioSyncV2Packet:
@@ -111,11 +104,8 @@ class DatagramSocket(Protocol):
 class WledAudioSyncV2Source:
     """Nonblocking, drain-to-latest source for WLED Audio Sync V2 packets.
 
-    Continuous values come from the last legal packet in a drain. Peak is
-    OR-reduced and positive spectral flux is evaluated in receive order, with
-    the maximum transition retained for the returned frame. A fresh poll with
-    no packet retains continuous values but clears transients. Staleness clears
-    all values and flux history exactly once per stale transition.
+    Every legal packet carries its own local observation identity. Spectral
+    flux compares adjacent legal packets until freshness is lost.
     """
 
     def __init__(
@@ -128,7 +118,7 @@ class WledAudioSyncV2Source:
         stale_after: float = 1.0,
         silence_threshold: float = 1.0 / WLED_AUDIO_SYNC_V2_FFT_MAX,
         expected_sender: Optional[str] = None,
-        drain_budget: Optional[int] = None,
+        drain_budget: int = WLED_AUDIO_SYNC_DRAIN_BUDGET,
         udp_socket: Optional[DatagramSocket] = None,
         socket_factory: Optional[Callable[[], DatagramSocket]] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -148,18 +138,15 @@ class WledAudioSyncV2Source:
         self.stale_after = stale_after
         self.silence_threshold = silence_threshold
         self.expected_sender = expected_sender
-        if drain_budget is not None and drain_budget < 1:
+        if drain_budget < 1:
             raise ValueError("drain_budget must be positive")
         self._budget = drain_budget
-        self._discarding = False
-        self._discarded = 0
         self._last_poll = None
         self._socket = udp_socket
         self._socket_factory = socket_factory or self._new_socket
         self._clock = clock
         self._membership = socket.inet_aton(multicast_group) + socket.inet_aton(interface)
         self._open = False
-        self._latest: Optional[WledAudioSyncV2Packet] = None
         self._previous_spectrum: Optional[Tuple[float, ...]] = None
         self._last_packet_time: Optional[float] = None
         self._stale = True
@@ -197,42 +184,34 @@ class WledAudioSyncV2Source:
         self._last_poll = self._clock()
         return self
 
-    def poll(self, timestamp: float) -> AudioFeatures:
-        """Return the legacy feature projection for callers without event inputs."""
-        result = self.read()
-        if result.latest is not None:
-            return replace(result.latest.features, timestamp=timestamp, peak=bool(result.peaks),
-                           spectral_flux=result.max_flux, onset=result.max_flux)
-        if not self._stale and self._latest is not None:
-            return self._features(timestamp, self._latest, peak=False, flux=0.0)
-        return AudioFeatures(timestamp=timestamp)
-
-    def read(self) -> WledAudioRead:
+    def read(self) -> tuple[WledAudioWindow, ...]:
         """Drain to the latest packet and retain each decoded source window."""
         if not self._open or self._socket is None:
             raise RuntimeError("WledAudioSyncV2Source is not open")
         now = self._clock()
-        if self._budget and self._last_poll is not None and now - self._last_poll >= self.stale_after:
-            self._discarding = True
+        if self._last_poll is not None and now - self._last_poll >= self.stale_after:
+            # The V2 wire format carries no sample time. After a long pause
+            # the old socket's queue cannot establish which peaks are current.
+            if not self._stale:
+                self._stale_transitions += 1
+            self.close()
+            self.open()
+            return ()
         self._last_poll = now
-        dropping = self._discarding
+        if not self._stale and now - self._last_packet_time >= self.stale_after:
+            self._stale_transitions += 1
+            self._stale = True
+            self._previous_spectrum = self._last_packet_time = None
         drained = 0
-        latest: Optional[WledAudioSyncV2Packet] = None
         received_at = now
-        flux = 0.0
-        peaks: list[WledAudioWindow] = []
         windows: list[WledAudioWindow] = []
-        max_flux = 0.0
-        while self._budget is None or drained < self._budget:
+        while drained < self._budget:
             try:
                 data, sender = self._socket.recvfrom(65535)
             except BlockingIOError:
-                self._discarding = False
                 break
             drained += 1
             self._packets_received += 1
-            if dropping:
-                continue
             if self.expected_sender is not None and sender[0] != self.expected_sender:
                 self._packets_invalid += 1
                 self._last_error = "packet sender does not match selected source"
@@ -253,44 +232,14 @@ class WledAudioSyncV2Source:
                     max(current - previous, 0.0)
                     for current, previous in zip(packet.spectrum, self._previous_spectrum)
                 ) / 16.0
-                max_flux = max(max_flux, flux)
             self._previous_spectrum = packet.spectrum
-            latest = packet
             window = WledAudioWindow(self._features(received_at, packet, peak=packet.peak, flux=flux),
                                      self._packets_valid, round(received_at * 1e9))
             windows.append(window)
-            # v16.0.1 clears the sender's UDP peak flag after each transmission.
-            # Preserve asserted datagrams in receive order. The wire carries
-            # neither a sender event ID nor a sample/capture timestamp.
-            if packet.peak:
-                peaks.append(window)
-        else:
-            self._discarding = dropping = True
-
-        if dropping:
-            self._discarded += drained
-            if not self._stale:
-                self._stale_transitions += 1
-            self._stale = True
-            self._previous_spectrum = self._latest = self._last_packet_time = None
-            return WledAudioRead()
-
-        if latest is not None:
-            self._latest = latest
+        if windows:
             self._last_packet_time = received_at
             self._stale = False
-            return WledAudioRead(windows[-1], tuple(peaks), max_flux, tuple(windows))
-
-        if self._last_packet_time is None or now - self._last_packet_time >= self.stale_after:
-            if not self._stale:
-                self._stale_transitions += 1
-                self._previous_spectrum = None
-                self._latest = None
-            self._stale = True
-            return WledAudioRead()
-
-        assert self._latest is not None
-        return WledAudioRead()
+        return tuple(windows)
 
     def _features(
         self,
@@ -317,15 +266,6 @@ class WledAudioSyncV2Source:
             dominant_magnitude=packet.dominant_magnitude,
         )
 
-    def reset(self) -> None:
-        """Clear retained features and flux history without closing the socket."""
-
-        self._latest = None
-        self._previous_spectrum = None
-        self._last_packet_time = None
-        self._stale = True
-        self._reset_count += 1
-
     def close(self) -> None:
         """Leave multicast and close the socket; repeated calls are harmless."""
 
@@ -341,7 +281,10 @@ class WledAudioSyncV2Source:
         self._socket.close()
         self._socket = None
         self._open = False
-        self.reset()
+        self._previous_spectrum = None
+        self._last_packet_time = None
+        self._stale = True
+        self._reset_count += 1
 
     @property
     def packet_age(self) -> Optional[float]:
@@ -367,7 +310,6 @@ class WledAudioSyncV2Source:
             "packets_received": self._packets_received,
             "packets_valid": self._packets_valid,
             "packets_invalid": self._packets_invalid,
-            "discarded_backlog": self._discarded,
             "stale_transitions": self._stale_transitions,
             "reset_count": self._reset_count,
             "last_error": self._last_error,

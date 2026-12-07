@@ -25,10 +25,10 @@ def test_file_position_reuses_observation_even_during_a_long_pause(tmp_path):
     source = ManagedAudioInput(Config(), clock_ns=lambda: now[0])
     try:
         source.configure("auto", {"kind": "file", "path": str(path)})
-        source.poll(0.3)
+        source.read(0.3)
         original = source.status()
         now[0] += 900_000_000
-        held, _ = source.poll(0.3)
+        held = source.read(0.3).features
         status = source.status()
         assert held is not None
         assert status["quality"] == "held"
@@ -88,7 +88,7 @@ def test_provider_keeps_two_wled_peaks_before_one_render_and_does_not_replay():
 
     def backend(config):
         return ManagedAudioInput(
-            config, render_fade=False,
+            config,
             wled_factory=lambda **options: WledAudioSyncV2Source(udp_socket=udp, **options),
         )
 
@@ -118,7 +118,7 @@ def test_wled_retains_an_intermediate_unflagged_onset_and_its_actual_window():
     udp = _DatagramInput()
     udp.pending.extend([_packet(20, 0), _packet(200, 0), _packet(20, 0)])
     source = ManagedAudioInput(
-        Config(), render_fade=False,
+        Config(),
         wled_factory=lambda **options: WledAudioSyncV2Source(udp_socket=udp, **options),
     )
     try:
@@ -151,7 +151,7 @@ def test_provider_discards_pause_windows_but_delivers_a_genuinely_new_peak_after
     now = [1_000_000_000]
 
     def backend(config):
-        return ManagedAudioInput(config, render_fade=False, clock_ns=lambda: now[0],
+        return ManagedAudioInput(config, clock_ns=lambda: now[0],
                                  wled_factory=lambda **options: WledAudioSyncV2Source(udp_socket=udp, **options))
 
     provider = AudioProvider(Config(), factory=backend, clock_ns=lambda: now[0])
@@ -216,5 +216,55 @@ def test_cli_engine_discards_queued_wled_peak_on_short_pause(monkeypatch):
     monkeypatch.setattr("light_engine.engine.time.sleep", lambda _seconds: None)
     engine.run(max_frames=4)
     wave, = ripple._waves
-    assert wave.event_id.rsplit(":", 1)[-1] == "3"
-    assert wave.born > 2 / 30
+    assert ripple._input_sample == 3
+    assert wave["born"] > 2 / 30
+
+
+def test_cli_and_worker_file_entrances_analyze_the_same_wav_windows(tmp_path, monkeypatch):
+    import time
+    import numpy as np
+    import soundfile as sf
+    from light_engine.engine import Engine
+    from light_engine.outputs import NullOutput
+
+    sample_rate = 44100
+    t = np.arange(sample_rate) / sample_rate
+    signal = (np.sin(2 * np.pi * 440 * t) * .08 + np.sin(2 * np.pi * 2000 * t) * .03)
+    signal[:sample_rate // 10] = 0
+    path = tmp_path / "windows.wav"
+    sf.write(path, signal, sample_rate)
+    config = Config("config/profiles/rk3588-host-service.yaml")
+    engine = Engine(config)
+    engine.load_audio(str(path))
+    engine.set_effect("spectrum")
+    output = NullOutput()
+    engine._outputs = {"memory": output}
+    offline = []
+    output.send_frame = lambda frame: offline.append(engine._latest_audio_input) if not frame.metadata.get("SAFE_STATE") else None
+    sleep = time.sleep
+    with monkeypatch.context() as patch:
+        patch.setattr("light_engine.engine.time.sleep", lambda _seconds: None)
+        engine.run(max_frames=9)
+    assert len(offline) == 9
+
+    provider = AudioProvider(config)
+    try:
+        provider.configure("auto", {"kind": "file", "path": str(path)})
+        for expected in offline:
+            position = expected.observation.media_time_s
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                observed = provider.poll(position)
+                if observed.features is not None and observed.observation.media_time_s == position:
+                    break
+                sleep(.001)
+            assert observed.features == expected.features
+            assert observed.observation.features == expected.observation.features
+            assert observed.observation.sample_seq == expected.observation.sample_seq
+            assert observed.music == expected.music
+            assert [(e.sample_seq, e.event_strength) for e in observed.events] == [
+                (e.sample_seq, e.event_strength) for e in expected.events]
+            held = provider.poll(position)
+            assert held.observation.quality == "held" and held.events == ()
+    finally:
+        assert provider.close()

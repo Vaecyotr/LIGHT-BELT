@@ -7,7 +7,8 @@ import hashlib
 import math
 import random
 from collections.abc import Mapping, Sequence
-from typing import Any
+from functools import cache
+from typing import Any, NamedTuple
 
 from light_engine.config import Config
 from light_engine.effects.base import (
@@ -29,6 +30,12 @@ from light_engine.models import (
 
 
 _DEFAULT_EVENT_SEED = 0
+_BLACK = (0.0, 0.0, 0.0)
+
+
+class _Spark(NamedTuple):
+    rgb: tuple[float, float, float]
+    fade: tuple[float, float, float]
 
 
 def validate_twinkle_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -78,7 +85,7 @@ class TwinkleEffect(BaseEffect):
         self._color_source = config.get("effects.twinkle.color_source", "random")
         color = config.get("effects.twinkle.color", [1.0, 1.0, 1.0])
         self._color = (float(color[0]), float(color[1]), float(color[2]))
-        self._pixels: dict[str, list[tuple[float, float, float]]] = {}
+        self._pixels: dict[str, list[_Spark | None]] = {}
         self._spawn_remainders: dict[str, float] = {}
         self._color_event_indices: dict[str, int] = {}
         # The historical default deliberately continues to use the module RNG
@@ -89,6 +96,7 @@ class TwinkleEffect(BaseEffect):
         self._event_rng: random.Random | None = None
         self._event_rng_cue_id: str | None = None
         self._last_cue_time: float | None = None
+        self._previous_density = None
 
     @staticmethod
     def _random_color() -> tuple[float, float, float]:
@@ -156,13 +164,14 @@ class TwinkleEffect(BaseEffect):
 
     @staticmethod
     def _add_event_field(
-        pixels: list[tuple[float, float, float]],
+        pixels: list[_Spark | None],
         *,
         position: int,
         color: tuple[float, float, float],
         width: float,
         blur_radius: float,
         birth_gain: float,
+        fade_time: float,
     ) -> None:
         """Max-compose one finite-width, optionally softened event field.
 
@@ -183,10 +192,15 @@ class TwinkleEffect(BaseEffect):
             else:
                 continue
             incoming = tuple(channel * birth_gain * field_gain for channel in color)
-            pixels[index] = tuple(
-                max(previous, contribution)
-                for previous, contribution in zip(existing, incoming)
-            )
+            if existing is None:
+                pixels[index] = _Spark(incoming, (fade_time,) * 3)
+            else:
+                # Keep the lifetime of each retained channel in the existing
+                # max composition, even when the next spark uses another fade.
+                channels = [(contribution, fade_time) if contribution > previous else (previous, fade)
+                            for previous, fade, contribution in zip(existing.rgb, existing.fade, incoming)]
+                rgb, fades = zip(*channels)
+                pixels[index] = _Spark(rgb, fades)
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         cue_time = float(ctx.mode_parameters.get("cue_local_time", ctx.timestamp))
@@ -233,7 +247,12 @@ class TwinkleEffect(BaseEffect):
             else ScalarSource(birth_gain_source).sample(ctx)
         )
         event_rng = self._event_random(ctx) if event_field else None
-        decay = math.exp(-ctx.delta_time / fade_time)
+        interval_density = density if self._previous_density is None else self._previous_density
+        self._previous_density = density
+
+        @cache
+        def decay(period):
+            return math.exp(-ctx.delta_time / period)
 
         strips = []
         active_ids = set()
@@ -243,19 +262,15 @@ class TwinkleEffect(BaseEffect):
             active_ids.add(strip_id)
             current = self._pixels.get(strip_id)
             if current is None or len(current) != pixel_count:
-                current = [(0.0, 0.0, 0.0)] * pixel_count
+                current = [None] * pixel_count
                 self._spawn_remainders[strip_id] = 0.0
                 self._color_event_indices[strip_id] = 0
-            current = [
-                (
-                    (r * decay, g * decay, b * decay)
-                    if max(r, g, b) * decay >= 0.01
-                    else (0.0, 0.0, 0.0)
-                )
-                for r, g, b in current
-            ]
+            for index, spark in enumerate(current):
+                if spark is not None:
+                    rgb = tuple(value * decay(fade) for value, fade in zip(spark.rgb, spark.fade))
+                    current[index] = _Spark(rgb, spark.fade) if max(rgb) >= 0.01 else None
 
-            expected = density * pixel_count * ctx.delta_time * event_gate
+            expected = interval_density * pixel_count * ctx.delta_time * event_gate
             total = expected + self._spawn_remainders.get(strip_id, 0.0)
             spawn_count = int(total)
             self._spawn_remainders[strip_id] = total - spawn_count
@@ -280,19 +295,20 @@ class TwinkleEffect(BaseEffect):
                         width=event_width,
                         blur_radius=blur_radius,
                         birth_gain=birth_gain,
+                        fade_time=fade_time,
                     )
                 else:
                     # Keep the exact historical random placement/color and
                     # replacement semantics when all new options are absent.
                     position = random.randrange(pixel_count)
-                    current[position] = self._spark_color(ctx, color_source, solid)
+                    current[position] = _Spark(self._spark_color(ctx, color_source, solid), (fade_time,) * 3)
 
             self._pixels[strip_id] = current
             strips.append(
                 DigitalStrip(
                     strip_id=strip_id,
                     pixel_count=pixel_count,
-                    pixels=current,
+                    pixels=[spark.rgb if spark is not None else _BLACK for spark in current],
                 )
             )
 
@@ -318,6 +334,7 @@ class TwinkleEffect(BaseEffect):
         )
 
     def reset(self) -> None:
+        self._previous_density = None
         self._pixels.clear()
         self._spawn_remainders.clear()
         self._color_event_indices.clear()

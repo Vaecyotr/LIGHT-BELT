@@ -1,5 +1,7 @@
 """Independent PCM power references and production consumer regressions for E1-A."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy.signal import periodogram
@@ -9,7 +11,7 @@ from light_engine.analysis.music_control import MusicControlAnalyzer
 from light_engine.effects.scalar_source import ScalarSource
 from light_engine.mapping import ZoneDef
 from light_engine.mapping.physical import DigitalNodeFrame, PhysicalFrame
-from light_engine.models import AudioFeatures, EffectContext, MusicControlState
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, MusicControlState
 from light_engine.outputs.ddp_output import DdpOutput
 from light_engine.outputs.transform import OutputTransform
 from light_engine.show import (
@@ -52,7 +54,7 @@ def _reference(samples, sr):
 
 
 def _ctx(audio):
-    return EffectContext(timestamp=0, delta_time=1 / 30, audio_features=audio)
+    return EffectContext(timestamp=0, delta_time=1 / 30, audio_input=AudioInputFrame(features=audio))
 
 
 def _audio(valid, value=.6):
@@ -66,13 +68,13 @@ def test_managed_power_matches_independent_scipy_psd(kind):
     samples = (_tone(6837, sr, n) if kind == "off_bin" else
                _tone(237, sr, n) + _tone(6837, sr, n) if kind == "equal_mix" else
                np.random.default_rng(7).normal(0, .05, n))
-    features = AudioAnalyzer(managed_spectrum=True).analyze(samples, .05, sr)
+    features = AudioAnalyzer().analyze(samples, .05, sr)
     for actual, expected in zip(features.spectrum, _reference(samples, sr)):
         if expected is not None:
             assert actual == pytest.approx(expected, abs=1e-10)
     if kind == "equal_mix":
         for hz, band in ((237, 3), (6837, 14)):
-            isolated = AudioAnalyzer(managed_spectrum=True).analyze(_tone(hz, sr, n), .05, sr)
+            isolated = AudioAnalyzer().analyze(_tone(hz, sr, n), .05, sr)
             assert features.spectrum[band] == pytest.approx(isolated.spectrum[band], abs=.001)
 
 
@@ -80,7 +82,7 @@ def test_boundary_sweep_shares_energy_without_a_discontinuity():
     # The 430.66 Hz boundary intentionally belongs to two nominal bands.
     values = []
     for hz in np.arange(400, 461, 2):
-        features = AudioAnalyzer(managed_spectrum=True).analyze(_tone(hz), .05, 44100)
+        features = AudioAnalyzer().analyze(_tone(hz), .05, 44100)
         expected = _reference(_tone(hz), 44100)
         assert features.spectrum[4:6] == pytest.approx(expected[4:6], abs=1e-10)
         values.append(features.spectrum[4:6])
@@ -90,7 +92,7 @@ def test_boundary_sweep_shares_energy_without_a_discontinuity():
 
 def test_fixed_frequency_response_is_monotonic_in_input_amplitude():
     levels = [.002, .005, .01, .02, .05, .1, .2]
-    responses = [max(AudioAnalyzer(managed_spectrum=True).analyze(
+    responses = [max(AudioAnalyzer().analyze(
         _tone(6837, amplitude=value), .05, 44100).spectrum) for value in levels]
     assert np.all(np.diff(responses) > 0)
     assert responses == pytest.approx([(20 * np.log10(v) + 60) / 60 for v in levels], abs=.015)
@@ -98,23 +100,23 @@ def test_fixed_frequency_response_is_monotonic_in_input_amplitude():
 
 def test_nyquist_dominant_amplitude_has_no_double_sided_gain():
     samples = .05 * (-1.0) ** np.arange(400)
-    features = AudioAnalyzer(managed_spectrum=True).analyze(samples, .05, 8000)
+    features = AudioAnalyzer().analyze(samples, .05, 8000)
     assert features.dominant_frequency == 4000
     assert features.dominant_magnitude == pytest.approx(.05, abs=1e-8)
     assert not any(features.spectrum_valid[13:])
-    near = AudioAnalyzer(managed_spectrum=True).analyze(_tone(3987, 8000, 400), .05, 8000)
+    near = AudioAnalyzer().analyze(_tone(3987, 8000, 400), .05, 8000)
     assert near.dominant_frequency == pytest.approx(3987, abs=20)
     assert all(np.isfinite(near.spectrum))
 
 
 def test_cache_rebuild_silence_and_short_windows_report_actual_coverage():
-    analyzer = AudioAnalyzer(managed_spectrum=True)
+    analyzer = AudioAnalyzer()
     for sr, n in ((44100, 2205), (8000, 400), (44100, 2), (44100, 1),
                   (48000, 1200), (48000, 2400), (22050, 1102)):
         for samples in (np.zeros(n), _tone(min(8500, sr / 3), sr, n)):
             features = analyzer.analyze(samples, .05, sr)
             # A fresh instance is an independent check against a stale cached key.
-            reference = AudioAnalyzer(managed_spectrum=True).analyze(samples, .05, sr)
+            reference = AudioAnalyzer().analyze(samples, .05, sr)
             assert features.spectrum == reference.spectrum
             assert features.spectrum_valid == reference.spectrum_valid
             if n <= 2:
@@ -129,11 +131,11 @@ def test_cache_rebuild_silence_and_short_windows_report_actual_coverage():
 
 @pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf, 1j])
 def test_illegal_pcm_is_rejected_before_arithmetic_and_state_mutation(invalid):
-    analyzer = AudioAnalyzer(managed_spectrum=True)
+    analyzer = AudioAnalyzer()
     samples = np.full(400, invalid)
     with np.errstate(all="raise"), pytest.raises(ValueError, match="PCM|finite|real"):
         analyzer.analyze(samples, 0, 8000)
-    expected = AudioAnalyzer(managed_spectrum=True).analyze(_tone(1000, 8000, 400), .05, 8000)
+    expected = AudioAnalyzer().analyze(_tone(1000, 8000, 400), .05, 8000)
     assert analyzer.analyze(_tone(1000, 8000, 400), .05, 8000) == expected
 
 
@@ -172,8 +174,8 @@ def test_optional_group_bands_keep_missing_modulation_neutral_and_valid_silence_
     music_channel = AudioModulationChannelSpec(source="music.bass_ambient", amount=.5,
                                                min_multiplier=.5, max_multiplier=1.5, smoothing_seconds=0)
     music_modulator = CueAudioModulator(AudioModulationSpec(brightness=music_channel))
-    unavailable.music_control_state = MusicControlState(timestamp=0, bass_ambient=0)
-    valid_zero.music_control_state = MusicControlState(timestamp=0, bass_ambient=0)
+    for context in (unavailable, valid_zero):
+        context.audio_input = replace(context.audio_input, music=MusicControlState(timestamp=0, bass_ambient=0))
     assert music_modulator.multipliers(unavailable).brightness == 1
     assert music_modulator.multipliers(valid_zero).brightness == .5
     # Explicit old band-only input remains a legitimate source.

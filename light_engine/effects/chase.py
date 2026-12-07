@@ -13,6 +13,7 @@ from typing import Optional
 from light_engine.config import Config
 from light_engine.effects.base import (
     BaseEffect,
+    motion_delta_for_render,
     apply_common_intensity,
     runtime_bool,
     runtime_float,
@@ -48,6 +49,7 @@ class ChaseEffect(BaseEffect):
         self._position: float = 0.0
         self._bounce_phases: dict[str, float] = {}
         self._hue_offset: float = 0.0
+        self._local_speed = None
 
     def _chase_color(
         self,
@@ -74,17 +76,18 @@ class ChaseEffect(BaseEffect):
         color_source = runtime_str(ctx, "color_source", self._color_source)
         beat_boost = runtime_float(ctx, "beat_boost", self._beat_boost)
 
-        speed = speed_pps * ctx.speed
+        local_speed = speed_pps if self._local_speed is None else self._local_speed
+        motion_dt = motion_delta_for_render(ctx)
+        self._local_speed = speed_pps
+        distance = local_speed * motion_dt
         if runtime_bool(ctx, "beat_boost", False) and ctx.audio_features:
             if ctx.audio_features.beat:
-                speed *= beat_boost
+                distance *= beat_boost
 
         if direction == "reverse":
-            dir_sign = -1
-            self._position += dir_sign * speed * ctx.delta_time
+            self._position -= distance
         elif direction != "bounce":
-            dir_sign = 1
-            self._position += dir_sign * speed * ctx.delta_time
+            self._position += distance
         self._hue_offset = (self._hue_offset + ctx.delta_time * 30) % 360
 
         # Get video color if available
@@ -114,7 +117,7 @@ class ChaseEffect(BaseEffect):
                 active_bounce_ids.add(strip_id)
                 phase = (
                     self._bounce_phases.get(strip_id, 0.0)
-                    + speed * ctx.delta_time
+                    + distance
                 )
                 self._bounce_phases[strip_id] = phase
                 max_position = n - 1
@@ -133,7 +136,7 @@ class ChaseEffect(BaseEffect):
                 if direction == "bounce":
                     dist = (i - pos) % period
                 else:
-                    if dir_sign > 0:
+                    if direction != "reverse":
                         dist = (i - pos) % period
                     else:
                         reverse_index = n - 1 - i
@@ -168,6 +171,7 @@ class ChaseEffect(BaseEffect):
         )
 
     def reset(self) -> None:
+        self._local_speed = None
         self._position = 0.0
         self._bounce_phases.clear()
         self._hue_offset = 0.0

@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from light_engine.mapping import ZoneDef
-from light_engine.models import AudioFeatures, EffectContext
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext
 from light_engine.show import Cue, EffectSpec, TargetResolver, TargetSelector, TransitionSpec
 from light_engine.show.compositor import CueRenderJob
 
@@ -57,7 +57,7 @@ def _render(
             timestamp=timestamp,
             delta_time=delta_time,
             sequence=9,
-            audio_features=audio_features,
+            audio_input=AudioInputFrame(features=audio_features),
         )
     )
 

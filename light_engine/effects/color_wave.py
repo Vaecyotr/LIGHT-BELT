@@ -11,10 +11,12 @@ from light_engine.config import Config
 from light_engine.color import rgb_to_rgbcct
 from light_engine.effects.base import (
     BaseEffect,
+    motion_delta_for_render,
     apply_common_intensity,
     runtime_float,
     runtime_str,
 )
+from light_engine.motion import LocalPhase
 from light_engine.models import (
     DigitalStrip,
     EffectContext,
@@ -32,7 +34,9 @@ class ColorWaveEffect(BaseEffect):
         self._speed = config.get("effects.color_wave.speed", 1.0)
         self._width = config.get("effects.color_wave.width", 0.3)
         self._hue_rate = config.get("effects.color_wave.hue_cycle_rate", 0.1)
-        self._phase = 0.0
+        self._distance = LocalPhase()
+        self._hue_phase = LocalPhase()
+        self._elapsed = 0.0
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         speed = runtime_float(ctx, "speed", self._speed)
@@ -41,15 +45,16 @@ class ColorWaveEffect(BaseEffect):
         waveform = runtime_str(ctx, "waveform", "linear")
         hue_span = runtime_float(ctx, "hue_span_degrees", 120.0)
 
-        self._phase += ctx.delta_time * speed * ctx.speed
-        hue_base = (self._phase * hue_rate * 360) % 360
+        self._elapsed += motion_delta_for_render(ctx)
+        distance = self._distance.advance(self._elapsed, speed)
+        hue_base = self._hue_phase.advance(self._elapsed, speed * hue_rate) * 360 % 360
 
         strips = []
         for sd in ctx.mode_parameters.get("strip_defs", []):
             n = sd["pixel_count"]
             pixels = []
             for i in range(n):
-                pos = (i / max(1, n)) / width + self._phase
+                pos = (i / max(1, n)) / width + distance
                 hue = (hue_base + _wave_value(pos, waveform) * hue_span) % 360
                 r, g, b = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
                 pixels.append((r, g, b))
@@ -59,7 +64,7 @@ class ColorWaveEffect(BaseEffect):
 
         zones = []
         for zd in ctx.mode_parameters.get("zone_defs", []):
-            hue = (hue_base + self._phase * 60) % 360
+            hue = (hue_base + distance * 60) % 360
             r, g, b = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
             zones.append(ZoneOutput(
                 zone_id=zd["id"],
@@ -74,7 +79,9 @@ class ColorWaveEffect(BaseEffect):
         )
 
     def reset(self) -> None:
-        self._phase = 0.0
+        self._distance.reset()
+        self._hue_phase.reset()
+        self._elapsed = 0.0
 
 
 def _wave_value(position: float, waveform: str) -> float:

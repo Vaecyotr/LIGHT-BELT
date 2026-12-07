@@ -16,11 +16,11 @@ GREEN = (0.0, 1.0, 0.0)
 BLACK = (0.0, 0.0, 0.0)
 
 
-def context(at, color=None, *, metadata=None, audio=None, count=10, sampler=None, **params):
-    if sampler is None and color is not None:
+def context(at, video_color=None, *, metadata=None, audio=None, count=10, sampler=None, **params):
+    if sampler is None and video_color is not None:
         sampler = ColorSampler(ColorSourceSpec(type="video_average", fallback=BLACK))
-    ctx = EffectContext(at, .05, video_features=VideoFeatures(at, color, color) if color is not None else None,
-                        audio_features=audio.features if audio is not None else None, audio_input=audio,
+    ctx = EffectContext(at, .05, video_features=VideoFeatures(at, video_color, video_color) if video_color is not None else None,
+                        audio_input=audio,
                         mode_parameters={"cue_local_time": at, "strip_defs": ({"id": "line", "pixel_count": count},),
                                          "steps_per_second": 10, "color_sampler": sampler, **params})
     ctx.video_input = metadata
@@ -60,9 +60,10 @@ def test_old_video_fade_is_evaluated_at_due_time_and_unknown_is_not_black():
 def audio_frame(at, loudness, *, epoch=1, valid_until=.5):
     features = AudioFeatures(at, loudness=loudness)
     observation = AudioObservation(features, source_kind="program_pcm", source_epoch=epoch,
-                                   sample_seq=round(at * 100) + 1, media_time_s=at)
+                                   sample_seq=round(at * 100) + 1, clock_domain="monotonic",
+                                   received_ns=round(at * 1e9))
     return AudioInputFrame(observation, features, polled_ns=round(at * 1e9),
-                           valid_until_ns=round(valid_until * 1e9))
+                           event_max_age_s=valid_until - at)
 
 
 def test_authored_timeline_and_live_gain_use_independent_due_time_evidence():
@@ -118,7 +119,7 @@ def test_source_epoch_change_preserves_old_rgb_but_new_gain_starts_on_time():
     newer = audio_frame(.15, .8, epoch=2)
     effect.process(context(.15, audio=newer, sample_gain_source="audio.loudness"))
     effect.process(context(.2, audio=AudioInputFrame(newer.observation, newer.features,
-                           polled_ns=200_000_000, valid_until_ns=500_000_000),
+                           polled_ns=200_000_000),
                            sample_gain_source="audio.loudness"))
     assert effect._histories["line"][:3] == [(.8, .8, .8), (.2, .2, .2), (.2, .2, .2)]
 
@@ -135,9 +136,30 @@ def test_source_loss_or_unavailable_replacement_does_not_revive_old_hold():
 
 def test_future_dated_audio_cannot_contribute_before_its_source_time():
     future = audio_frame(.2, .8)
+    from dataclasses import replace
+    future = replace(future, polled_ns=100_000_000)
     effect = HistoryStreamEffect()
     effect.process(context(.1, audio=future, sample_gain_source="audio.loudness"))
     assert effect._histories["line"][:2] == [None, None]
+
+
+def test_delivered_audio_windows_fill_all_unwritten_due_slots():
+    from dataclasses import replace
+    effect = HistoryStreamEffect()
+    params = dict(color=RED, steps_per_second=40, sample_gain_source="audio.loudness")
+    effect.process(context(0, audio=audio_frame(0, .1), **params))
+    frames = [audio_frame(at, level) for at, level in
+              ((.025, .3), (.050, .6), (.075, .8), (.100, .9))]
+    batch = replace(frames[-1], windows=tuple(frame.observation for frame in frames))
+    result = effect.process(context(.1, audio=batch, **params))
+    assert [pixel[0] for pixel in result.strips[0].to_uint8()[:5]] == [230, 204, 153, 76, 26]
+
+
+def test_slots_before_color_application_use_previously_applied_color():
+    effect = HistoryStreamEffect()
+    effect.process(context(0, color=RED))
+    effect.process(context(.5, color=GREEN))
+    assert effect._histories["line"][:6] == [GREEN] + [RED] * 5
 
 
 @pytest.mark.parametrize("count", [10, 19, 35, 75])

@@ -9,6 +9,7 @@ import pytest
 from light_engine.effects import list_effect_registrations
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, DigitalStrip, EffectContext, PixelFrame, VideoFeatures
 from light_engine.show import (
     ColorSourceKeyframe,
@@ -117,7 +118,7 @@ def _ctx(
         timestamp=timestamp,
         delta_time=1.0,
         sequence=int(timestamp * 10),
-        audio_features=audio,
+        audio_input=sampled_audio(timestamp, audio),
         video_features=video,
         mode_parameters={"cue_local_time": timestamp},
     )

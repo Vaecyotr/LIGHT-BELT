@@ -19,6 +19,7 @@ def test_cli_ready_follows_all_resource_initialization(monkeypatch, capsys, fail
 
     class Source:
         stale = False
+        stale_after = .25
 
         def reset(self):
             pass
@@ -31,6 +32,9 @@ def test_cli_ready_follows_all_resource_initialization(monkeypatch, capsys, fail
 
         def close(self):
             events.append("audio-close")
+
+        def diagnostics(self):
+            return {}
 
     output = NullOutput()
     output.mode = OutputMode.PRODUCTION

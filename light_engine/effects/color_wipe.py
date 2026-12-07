@@ -17,6 +17,7 @@ from light_engine.effects.base import (
     runtime_rgb,
 )
 from light_engine.effects.scalar_source import ScalarSource, validate_scalar_source
+from light_engine.motion import LocalPhase
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, ZoneOutput
 
 
@@ -76,6 +77,7 @@ class ColorWipeEffect(BaseEffect):
         color = config.get("effects.color_wipe.color", [0.2, 0.6, 1.0])
         self._color = (float(color[0]), float(color[1]), float(color[2]))
         self._elapsed = 0.0
+        self._distance = LocalPhase()
         self._external_progress: float | None = None
         self._external_source_name: str | None = None
         self._last_time_marker: float | None = None
@@ -97,18 +99,18 @@ class ColorWipeEffect(BaseEffect):
         edge_softness = runtime_float(ctx, "edge_softness_px", 0.0)
         progress_curve = str(runtime_param(ctx, "progress_curve", "linear"))
 
+        travel = self._distance.advance(runtime_motion_time(ctx, cue_time), speed)
         strips = []
         for strip_def in ctx.mode_parameters.get("strip_defs", []):
             pixel_count = strip_def["pixel_count"]
             if external_progress is None:
                 # Preserve the legacy time-driven default exactly, including
                 # its first illuminated pixel at cue-local time zero.
-                elapsed = runtime_motion_time(ctx, cue_time)
                 lit_count = min(
                     pixel_count,
-                    max(0, int(elapsed * speed) + 1),
+                    max(0, int(travel) + 1),
                 )
-                front_px = min(pixel_count, max(0.0, elapsed * speed + 1.0))
+                front_px = min(pixel_count, max(0.0, travel + 1.0))
             else:
                 curved_progress = _apply_progress_curve(
                     external_progress,
@@ -167,6 +169,7 @@ class ColorWipeEffect(BaseEffect):
         )
 
     def reset(self) -> None:
+        self._distance.reset()
         self._elapsed = 0.0
         self._external_progress = None
         self._external_source_name = None

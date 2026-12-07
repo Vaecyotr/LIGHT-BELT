@@ -11,6 +11,7 @@ from light_engine.effects.heat_fire import HeatFireEffect
 from light_engine.effects.history_stream import HistoryStreamEffect
 from light_engine.effects.onset_ripple import OnsetRippleEffect
 from light_engine.mapping import ZoneDef
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, EffectContext
 from light_engine.show import Cue, CueRenderJob, EffectSpec, TargetResolver, TargetSelector
 
@@ -63,7 +64,7 @@ def _render_schedule(
                     delta_time=1 / 60 if timestamp == 0.0 else 1.0,
                     sequence=sequence,
                     speed=speed,
-                    audio_features=audio,
+                    audio_input=sampled_audio(timestamp, audio),
                 )
             )
         )
@@ -150,7 +151,8 @@ def test_same_piecewise_schedule_drives_complex_families_from_one_motion_phase()
         },
     )
     ripple_positions = tuple(
-        _brightest_index(frame)
+        max(range(len(frame.digital[0].pixels)),
+            key=lambda index: round(max(frame.digital[0].pixels[index]) * 255))
         for frame in _render_schedule(ripple_job, audio_event=True)
     )
     assert isinstance(ripple_job.effect, OnsetRippleEffect)
@@ -215,7 +217,7 @@ def test_existing_delta_time_integrated_effects_keep_their_phase_contract(effect
         if isinstance(effect, ChaseEffect):
             phases.append(effect._position)
         elif isinstance(effect, ColorWaveEffect):
-            phases.append(effect._phase)
+            phases.append(effect._distance.value)
         else:
             phases.append(effect._positions["strip"])
 

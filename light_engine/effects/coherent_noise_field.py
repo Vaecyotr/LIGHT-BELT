@@ -15,6 +15,7 @@ from light_engine.effects.base import (
     runtime_rgb,
 )
 from light_engine.effects.coherent_noise import coherent_noise_2d, derive_coherent_seed
+from light_engine.motion import LocalPhase
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, ZoneOutput
 
 
@@ -71,6 +72,7 @@ class CoherentNoiseFieldEffect(BaseEffect):
 
     def __init__(self, name: str = "coherent_noise_field", *, seed: int = 0):
         super().__init__(name)
+        self._drift = LocalPhase()
         if type(seed) is not int:
             raise TypeError("seed must be an integer")
         self._seed = seed
@@ -80,6 +82,9 @@ class CoherentNoiseFieldEffect(BaseEffect):
         centered = 0.5 + (noise - 0.5) * contrast
         shaped = min(1.0, max(0.0, centered))
         return floor + (ceiling - floor) * shaped
+
+    def reset(self) -> None:
+        self._drift.reset()
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         feature_size = runtime_float(ctx, "feature_size_px", 8.0)
@@ -100,7 +105,7 @@ class CoherentNoiseFieldEffect(BaseEffect):
         )
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", ctx.timestamp)))
         motion_time = runtime_motion_time(ctx, cue_time)
-        temporal_coordinate = motion_time * drift_rate
+        temporal_coordinate = self._drift.advance(motion_time, drift_rate)
         if not math.isfinite(temporal_coordinate):
             raise ValueError("coherent noise temporal coordinate must be finite")
         seed = derive_coherent_seed(self._seed, str(ctx.mode_parameters.get("cue_id", "")))

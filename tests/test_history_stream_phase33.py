@@ -12,7 +12,7 @@ from light_engine.effects.history_stream import (
 )
 from light_engine.mapping import ZoneDef
 from light_engine.mapping.virtual import build_virtual_paths
-from light_engine.models import AudioFeatures, EffectContext
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext
 from light_engine.show import Cue, EffectSpec, TargetResolver, TargetSelector
 from light_engine.show.compositor import CueRenderJob
 
@@ -32,7 +32,7 @@ def _ctx(
         timestamp=time,
         delta_time=delta_time,
         sequence=4,
-        audio_features=audio,
+        audio_input=AudioInputFrame(features=audio),
         speed=speed,
         mode_parameters={
             "cue_local_time": time,
@@ -70,7 +70,7 @@ def test_history_capacity_follows_every_nonempty_logical_path_length(pixel_count
     assert frame.all_pixels_valid()
 
 
-def test_partial_and_skipped_steps_keep_unknown_slots_in_their_positions() -> None:
+def test_partial_and_skipped_steps_keep_known_colors_at_the_application_boundary() -> None:
     effect = HistoryStreamEffect()
     first = effect.process(_ctx(0.0, (0.2, 0.0, 0.0), steps_per_second=4.0))
     partial = effect.process(_ctx(0.24, (0.4, 0.0, 0.0), steps_per_second=4.0))
@@ -80,8 +80,8 @@ def test_partial_and_skipped_steps_keep_unknown_slots_in_their_positions() -> No
     assert _pixels(first)[:2] == ((0.2, 0.0, 0.0), (0.0, 0.0, 0.0))
     assert _pixels(partial) == _pixels(first)
     assert _pixels(boundary)[:3] == ((0.6, 0.0, 0.0), (0.2, 0.0, 0.0), (0.0, 0.0, 0.0))
-    # The new sample occupies step 3. Step 2 has no known color observation.
-    assert _pixels(skipped)[:4] == ((0.8, 0.0, 0.0), (0.0, 0.0, 0.0), (0.6, 0.0, 0.0), (0.2, 0.0, 0.0))
+    # Step 2 at 0.5 takes the color still applied between 0.25 and 0.75.
+    assert _pixels(skipped)[:4] == ((0.8, 0.0, 0.0), (0.6, 0.0, 0.0), (0.6, 0.0, 0.0), (0.2, 0.0, 0.0))
 
 
 def test_30_and_60_fps_arrive_at_the_same_fixed_step_history() -> None:

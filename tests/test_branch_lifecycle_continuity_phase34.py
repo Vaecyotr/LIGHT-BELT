@@ -9,6 +9,7 @@ import pytest
 
 from light_engine.effects import BaseEffect, create_effect
 from light_engine.mapping import ZoneDef
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, EffectContext, PixelFrame
 from light_engine.show import (
     Cue,
@@ -215,7 +216,7 @@ def _contexts() -> tuple[EffectContext, ...]:
             delta_time=delta_time,
             sequence=index,
             speed=1.0,
-            audio_features=_audio(timestamp, rms, peak=peak, onset=onset),
+            audio_input=sampled_audio(timestamp, _audio(timestamp, rms, peak=peak, onset=onset)),
         )
         for index, (timestamp, delta_time, rms, peak, onset) in enumerate(
             _SCHEDULE, start=1

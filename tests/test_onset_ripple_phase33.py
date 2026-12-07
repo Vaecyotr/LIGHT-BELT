@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from light_engine.effects.onset_ripple import (
@@ -10,6 +11,7 @@ from light_engine.effects.onset_ripple import (
 )
 from light_engine.mapping import ZoneDef
 from light_engine.mapping.virtual import build_virtual_paths
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, EffectContext
 from light_engine.show import Cue, EffectSpec, TargetResolver, TargetSelector
 from light_engine.show.compositor import CueRenderJob
@@ -36,7 +38,7 @@ def _ctx(
         timestamp=time,
         sequence=1,
         delta_time=0.1,
-        audio_features=audio,
+        audio_input=sampled_audio(time, audio),
         mode_parameters=params,
     )
 
@@ -68,8 +70,8 @@ def test_legacy_defaults_are_identical_to_explicit_options() -> None:
         )
     )
     assert implicit_frame.strips[0].pixels == explicit_frame.strips[0].pixels
-    assert implicit._waves == explicit._waves
-    assert implicit._waves[0].origin == 0.0
+    np.testing.assert_array_equal(implicit._waves, explicit._waves)
+    assert implicit._waves[0]["origin"] == 0.0
 
 
 def test_random_origin_is_cue_seeded_and_replays_after_reset() -> None:
@@ -78,8 +80,8 @@ def test_random_origin_is_cue_seeded_and_replays_after_reset() -> None:
     replay = OnsetRippleEffect(seed=1234)
     first_frame = first.process(_ctx(0.0, audio=_event(), seed_params=params))
     replay_frame = replay.process(_ctx(0.0, audio=_event(), seed_params=params))
-    assert first._waves[0].origin > 0.0
-    assert first._waves[0].origin == replay._waves[0].origin
+    assert first._waves[0]["origin"] > 0.0
+    assert first._waves[0]["origin"] == replay._waves[0]["origin"]
     assert first_frame.strips[0].pixels == replay_frame.strips[0].pixels
     first.reset()
     reset_frame = first.process(_ctx(0.0, audio=_event(), seed_params=params))
@@ -104,7 +106,7 @@ def test_random_origin_maps_to_every_independent_path_and_replays() -> None:
 
     # A wave stores one relative event location, not an absolute pixel index
     # calculated from the longest selected strip.
-    normalized_origin = effect._waves[0].origin
+    normalized_origin = effect._waves[0]["origin"]
     assert 0.0 <= normalized_origin < 1.0
     assert all(0.0 <= normalized_origin * path["pixel_count"] < path["pixel_count"] for path in paths)
     assert all(any(max(pixel) > 0.0 for pixel in strip.pixels) for strip in frame.strips)
@@ -266,7 +268,7 @@ def _joined_event_context(time: float, *, event: bool) -> EffectContext:
         timestamp=time,
         delta_time=1 / 60,
         sequence=9,
-        audio_features=_event() if event else None,
+        audio_input=sampled_audio(time, _event() if event else None),
     )
 
 

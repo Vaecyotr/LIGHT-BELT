@@ -13,6 +13,7 @@ import numpy as np
 from scipy import signal
 from scipy.fft import rfft, rfftfreq
 
+from light_engine.analysis.audio_delivery import pcm_timing
 from light_engine.config import Config
 from light_engine.models import AudioFeatures
 from light_engine.util import (
@@ -39,11 +40,10 @@ class AudioAnalyzer:
     Avoids future data leakage by using only causal analysis.
     """
 
-    def __init__(self, config: Optional[Config] = None, *, managed_spectrum=False):
+    def __init__(self, config: Optional[Config] = None):
         if config is None:
             config = Config.get_instance()
         self._config = config
-        self._managed_spectrum = managed_spectrum
         self._band_weights = None
         self._band_valid = (False,) * 16
         self._window_enbw = 1.0
@@ -54,8 +54,7 @@ class AudioAnalyzer:
         self._treble_range = config.get("system.audio.freq_bands.treble", [2000, 12000])
 
         # Window and hop
-        self._window_size = config.get("system.audio.window_size", 0.05)
-        self._hop_size = config.get("system.audio.hop_size", 0.025)
+        _, self._hop_size = pcm_timing(config)
         self._target_sr = config.get("system.audio.sample_rate", 44100)
 
         # History for dynamic normalization
@@ -94,29 +93,28 @@ class AudioAnalyzer:
         if self._window_cache is None or self._cached_sr != sr or self._cached_n != n:
             window = np.hanning(n)
             freqs = rfftfreq(n, 1.0 / sr)
-            if self._managed_spectrum:
-                half = sr / (2 * n)
-                unit = 22050 / 512
-                weights = []
-                for low, high in zip(_WLED_EDGES, _WLED_EDGES[1:]):
-                    left = np.maximum(freqs - half, (low - 0.5) * unit)
-                    right = np.minimum(freqs + half, (high + 0.5) * unit)
-                    overlap = np.maximum(right - left, 0.0)
-                    if high * unit > sr / 2 or (high - low + 1) * unit < 2 * half:
-                        overlap.fill(0)
-                    # DC is not a measured positive-frequency contribution.
-                    overlap[0] = 0.0
-                    # Integrate bin power rather than averaging amplitudes over
-                    # the band: a wider band must not attenuate an isolated tone.
-                    weights.append(overlap / (2 * half))
-                self._band_weights = np.asarray(weights)
-                window_sum = float(window.sum())
-                if window_sum > 0:
-                    self._window_enbw = n * float(np.dot(window, window)) / window_sum ** 2
-                else:
-                    self._window_enbw = 1.0
-                    self._band_weights.fill(0.0)
-                self._band_valid = tuple(bool(np.any(row > 0)) for row in self._band_weights)
+            half = sr / (2 * n)
+            unit = 22050 / 512
+            weights = []
+            for low, high in zip(_WLED_EDGES, _WLED_EDGES[1:]):
+                left = np.maximum(freqs - half, (low - 0.5) * unit)
+                right = np.minimum(freqs + half, (high + 0.5) * unit)
+                overlap = np.maximum(right - left, 0.0)
+                if high * unit > sr / 2 or (high - low + 1) * unit < 2 * half:
+                    overlap.fill(0)
+                # DC is not a measured positive-frequency contribution.
+                overlap[0] = 0.0
+                # Integrate bin power rather than averaging amplitudes over
+                # the band: a wider band must not attenuate an isolated tone.
+                weights.append(overlap / (2 * half))
+            self._band_weights = np.asarray(weights)
+            window_sum = float(window.sum())
+            if window_sum > 0:
+                self._window_enbw = n * float(np.dot(window, window)) / window_sum ** 2
+            else:
+                self._window_enbw = 1.0
+                self._band_weights.fill(0.0)
+            self._band_valid = tuple(bool(np.any(row > 0)) for row in self._band_weights)
             # Precompute band masks (truncate bands to Nyquist)
             nyquist = sr / 2
             bass_mask = (freqs >= self._bass_range[0]) & (freqs <= min(self._bass_range[1], nyquist - 1))
@@ -152,7 +150,7 @@ class AudioAnalyzer:
                     or not np.issubdtype(samples.dtype, np.number)
                     or not np.all(np.isfinite(samples))):
                 raise ValueError("PCM samples must be a finite real one-dimensional array")
-            if self._managed_spectrum and len(samples):
+            if len(samples):
                 self._get_window_and_freqs(sr, len(samples))
                 features.spectrum_valid = self._band_valid
 
@@ -191,7 +189,7 @@ class AudioAnalyzer:
         window, freqs = self._get_window_and_freqs(sr, n)
         spectrum = np.abs(rfft(samples * window))
         power = spectrum ** 2
-        if self._managed_spectrum and len(freqs) > 1 and np.any(power[1:] > 0):
+        if len(freqs) > 1 and np.any(power[1:] > 0):
             amplitude = spectrum * (2.0 / max(float(window.sum()), 1e-12))
             peak_bin = int(np.argmax(power[1:])) + 1
             features.dominant_frequency = float(freqs[peak_bin])

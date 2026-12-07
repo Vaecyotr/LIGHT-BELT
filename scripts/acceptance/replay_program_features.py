@@ -5,16 +5,28 @@ import gzip
 import json
 from pathlib import Path
 
+from light_engine.analysis.audio_delivery import eligible_event_windows
 from light_engine.models import AudioFeatures, AudioInputFrame, AudioObservation, MusicControlState, VideoFeatures
+
+
+AUDIO_ANALYSIS = "ManagedAudioInput program_pcm; configured causal PCM windows; shared stereo DSP and audio delivery"
+_ARCHIVED_PCM_ANALYSIS = "ManagedAudioInput program_pcm; causal50ms window/25ms hop; actual stereo managed-spectrum DSP"
 
 
 class StoredProgramFeatures:
     def __init__(self, source, expected, end, clock):
         source = Path(source)
         manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+        self.audio_analysis = manifest.get("audio_analysis")
         for key, value in expected.items():
-            if manifest.get(key) != json.loads(json.dumps(value)):
-                raise ValueError(f"Stored analysis requires identical {key}")
+            actual = manifest.get(key)
+            if actual == json.loads(json.dumps(value)):
+                continue
+            # The documented pre-migration captures use the same recorded
+            # PCM observations. Keep their provenance and check all source hashes.
+            if key == "audio_analysis" and value == AUDIO_ANALYSIS and actual == _ARCHIVED_PCM_ANALYSIS:
+                continue
+            raise ValueError(f"Stored analysis requires identical {key}")
         if manifest["start"] != 0 or manifest["end_exclusive"] < end:
             raise ValueError("Stored analysis must cover the complete replay prefix from zero")
         self.stream = gzip.open(source / "features.jsonl.gz", "rt", encoding="utf-8")
@@ -51,7 +63,7 @@ class StoredProgramFeatures:
         return AudioObservation(**dict(data, features=AudioFeatures(**data["features"]),
                                        capabilities=tuple(data.get("capabilities", ())))) if data else None
 
-    def read_frame(self):
+    def read_frame(self, *, acquire=True, accept_events=True):
         record = self._current()
         self.music = MusicControlState(**record["music_control"]) if record["music_control"] else None
         features = AudioFeatures(**record["audio"]) if record["audio"] else None
@@ -67,9 +79,27 @@ class StoredProgramFeatures:
         observation = self._observation(evidence.get("observation"))
         events = tuple(self._observation(item) for item in evidence.get("events", ()))
         windows = tuple(self._observation(item) for item in evidence.get("windows", ()))
-        return AudioInputFrame(observation, features, self.music, events, evidence.get("polled_ns"),
-                               evidence.get("events_eligible", True), evidence.get("event_max_age_s", 0.25),
-                               evidence.get("valid_until_ns"), windows)
+        polled_ns = evidence.get("polled_ns")
+        eligible = evidence.get("events_eligible", True)
+        max_age = evidence.get("event_max_age_s", .25)
+        media_hold = evidence.get("media_hold_s", .05)
+        if "event_windows" in evidence:
+            event_windows = tuple(self._observation(item) for item in evidence["event_windows"])
+        elif eligible and polled_ns is not None:
+            # Older records stored observed windows for both consumers. Keep
+            # all of them for history and apply the shared transient lifetime.
+            candidates = windows
+            if observation is not None and observation.quality == "fresh" and not any(
+                (window.source_epoch, window.sample_seq) == (observation.source_epoch, observation.sample_seq)
+                for window in windows
+            ):
+                candidates += (observation,)
+            event_windows = eligible_event_windows(
+                candidates, polled_ns, record["timestamp"], round(max_age * 1e9), media_hold)
+        else:
+            event_windows = ()
+        return AudioInputFrame(observation, features, self.music, events, polled_ns, eligible, max_age,
+                               windows=windows, media_hold_s=media_hold, event_windows=event_windows)
 
     def status(self):
         return self._current()["audio_source"]

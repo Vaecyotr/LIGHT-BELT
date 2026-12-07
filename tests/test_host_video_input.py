@@ -151,11 +151,11 @@ def test_short_video_eof_clears_video_features_but_audio_continues(
     output.open()
     engine._outputs = {"recording": output}
 
+    assert engine._audio.duration is not None
+    assert engine._video_reader.duration < engine._audio.duration
     engine.run()
 
     assert engine._video_reader is not None
-    assert engine._audio_reader is not None
-    assert engine._video_reader.duration < engine._audio_reader.duration
     assert engine.frame_count >= 12
     assert engine._latest_video is None
 

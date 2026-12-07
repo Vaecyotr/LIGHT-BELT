@@ -12,7 +12,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from light_engine.mapping import ZoneDef  # noqa: E402
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures  # noqa: E402
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, VideoFeatures  # noqa: E402
 from light_engine.show import (  # noqa: E402
     AudioModulationChannelSpec,
     AudioModulationSpec,
@@ -132,7 +132,7 @@ def main() -> int:
             delta_time=1 / 60,
             sequence=index + 1,
             video_features=video,
-            audio_features=audio,
+            audio_input=AudioInputFrame(features=audio),
         )
         base = black_base_frame(
             timestamp=timestamp,

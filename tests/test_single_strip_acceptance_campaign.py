@@ -67,7 +67,7 @@ def test_acc_01_generator_is_deterministic_and_checked_in_outputs_match(
     assert evidence == (second_base / "software-baseline.json").read_bytes()
     assert_campaign_evidence(
         first_base / "software-baseline.json", BASELINE_DIR / "software-baseline.json",
-        revised_video_colors=True, vectorized_ripple=True,
+        revised_video_colors=True, revised_motion=True,
     )
 
 

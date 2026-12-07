@@ -17,7 +17,7 @@ def _make_sine(freq: float, duration: float, sr: int = 44100) -> np.ndarray:
 
 class TestAudioAnalyzer:
     def test_stereo_analysis_uses_stronger_channel_when_channels_cancel(self):
-        analyzer = AudioAnalyzer(managed_spectrum=True)
+        analyzer = AudioAnalyzer()
         sample_rate = 48000
         t = np.arange(int(sample_rate * 0.05), dtype=np.float32) / sample_rate
         left = 0.05 * np.sin(2 * np.pi * 110 * t)
@@ -34,17 +34,16 @@ class TestAudioAnalyzer:
         assert np.argmax(features.spectrum) in (0, 1)
         assert max(features.spectrum) > 0.7
 
-    def test_managed_wled_band_frequency_gain_and_legacy_isolation(self):
+    def test_pcm_band_frequency_gain_and_validity(self):
         samples = 0.1 * _make_sine(1000, 0.05, 48000)
-        analyzer = AudioAnalyzer(managed_spectrum=True)
+        analyzer = AudioAnalyzer()
         loud = analyzer.analyze(samples, 0.05, 48000)
         quiet = analyzer.analyze(samples / 10, 0.1, 48000)
         assert np.argmax(loud.spectrum) == 7
         assert loud.spectrum[7] - quiet.spectrum[7] == pytest.approx(1/3, abs=0.01)
-        legacy = AudioAnalyzer().analyze(samples, 0.05, 48000)
-        assert legacy.spectrum == (0.0,) * 16 and legacy.dominant_frequency == 0
-        assert loud.mid == pytest.approx(legacy.mid)
-        assert all(loud.spectrum_valid) and not any(legacy.spectrum_valid)
+        assert loud.dominant_frequency == pytest.approx(1000)
+        assert loud.mid == pytest.approx(1, abs=0.01)
+        assert all(loud.spectrum_valid)
         silence = analyzer.analyze(np.zeros(400), 0.15, 8000)
         assert silence.silence and silence.spectrum_valid[0] and not silence.spectrum_valid[-1]
 
@@ -55,7 +54,7 @@ class TestAudioAnalyzer:
 
     @pytest.mark.parametrize("rate", [44100, 48000])
     def test_reference_band_overlap_and_separated_two_tone(self, rate):
-        analyzer = AudioAnalyzer(managed_spectrum=True)
+        analyzer = AudioAnalyzer()
         t = np.arange(round(rate * 0.05)) / rate
         edge = analyzer.analyze(0.15 * np.sin(2*np.pi*1120*t), 0, rate)
         assert set(np.argsort(edge.spectrum)[-2:]) == {7, 8}

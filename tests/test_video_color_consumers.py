@@ -11,7 +11,7 @@ from light_engine.config import Config
 from light_engine.mapping import Layout
 from light_engine.media.video_presentation import VideoPresentation
 from light_engine.media.video_worker import VideoSample
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, VideoFeatures
 from light_engine.show import ShowRuntime, TargetCatalog, load_show
 from light_engine.show.compositor import black_base_frame
 
@@ -37,7 +37,7 @@ def features(rgb=(0.0, 0.0, 1.0), *, edges=True):
 def context(video, weight=1.0, *, timestamp=0.0, delta=1 / 30, mid=0.0, params=None):
     return EffectContext(
         timestamp, delta, video_features=video, video_color_weight=weight,
-        audio_features=AudioFeatures(timestamp, rms=0.4, mid=mid, silence=False),
+        audio_input=AudioInputFrame(features=AudioFeatures(timestamp, rms=0.4, mid=mid, silence=False)),
         mode_parameters={**PARAMETERS, **(params or {})},
     )
 
@@ -173,8 +173,8 @@ def test_fusion_audio_and_silence_keep_their_independent_response_without_video(
             ctx = context(None, 0.0, timestamp=index / 30,
                           params={"audio_weight": 0.35, "video_weight": 0.65,
                                   "bass_boost": 1.5, "treble_limit": 0.4})
-            ctx.audio_features = AudioFeatures(ctx.timestamp, rms=rms, bass=bass,
-                                               treble=treble, silence=silent)
+            ctx.audio_input = AudioInputFrame(features=AudioFeatures(ctx.timestamp, rms=rms, bass=bass,
+                                               treble=treble, silence=silent))
             frame = effect.process(ctx)
         outputs.append(np.asarray(frame.strips[0].pixels))
     silent, loud, bass, treble = outputs

@@ -125,6 +125,36 @@ class CueMotionClock:
             raise ValueError("motion clock state is incomplete")
 
 
+class LocalPhase:
+    """Integrate one effect parameter with its rate effective from each render.
+
+    A segment anchor keeps constant-rate sampling independent of cadence.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.value = 0.0
+        self._time = 0.0
+        self._anchor = 0.0
+        self._phase = 0.0
+        self._rate = None
+
+    def advance(self, clock: float, rate: float) -> float:
+        if clock < self._time:
+            self.reset()
+        if self._rate is None:
+            self._rate = rate
+        self.value = self._phase + (clock - self._anchor) * self._rate
+        if rate != self._rate:
+            self._rate = rate
+            self._anchor = clock
+            self._phase = self.value
+        self._time = clock
+        return self.value
+
+
 def constant_speed_motion_interval(cue_time: float, speed: float) -> MotionInterval:
     """Build the cue-start interval used by constant-speed direct callers.
 

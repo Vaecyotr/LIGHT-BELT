@@ -12,7 +12,7 @@ import light_engine.show.compositor as compositor
 from light_engine.config import Config
 from light_engine.effects import create_effect
 from light_engine.mapping import Layout
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, VideoFeatures
 from light_engine.outputs.transform import OutputTransform
 from light_engine.show import ShowRuntime, TargetCatalog, black_base_frame, load_show
 
@@ -132,10 +132,12 @@ class _TraceEffect:
         frame = self.inner.process(ctx)
         cue_id = str(ctx.mode_parameters.get("cue_id", ""))
         state = {}
-        for key in ("_position", "_phase", "_positions", "_bounce_phases", "_pixels", "_spawn_remainders", "_color_event_indices", "_last_steps", "_strip_ticks"):
+        for key in ("_position", "_positions", "_bounce_phases", "_spawn_remainders", "_color_event_indices", "_last_steps", "_strip_ticks"):
             if hasattr(self.inner, key):
                 value = getattr(self.inner, key)
                 state[key] = __import__("copy").deepcopy(value)
+        if self.inner.name == "color_wave":
+            state["wave_distance"] = self.inner._distance.value
         state["demo_current"] = frame.metadata.get("demo_current")
         self.trace.setdefault(cue_id, []).append((ctx, frame, state))
         return frame
@@ -174,7 +176,7 @@ def _render(loaded, *, with_media=False, trace=False):
             base = black_base_frame(timestamp=t, sequence=index, analog_zones=layout.zones, digital_strips=layout.strips)
             audio = AudioFeatures(timestamp=t, rms=(index % 5) / 4, loudness=(index % 7) / 6, onset=float(index % 13 == 0)) if with_media else None
             video = VideoFeatures(timestamp=t, average_rgb=((index % 3) / 2, 0.3, 0.7), dominant_rgb=(0.9, 0.1, 0.4), brightness=0.7, saturation=0.8) if with_media else None
-            result = transform.apply_to_frame(runtime.render(EffectContext(timestamp=t, delta_time=1 / FPS, sequence=index, audio_features=audio, video_features=video), base))
+            result = transform.apply_to_frame(runtime.render(EffectContext(timestamp=t, delta_time=1 / FPS, sequence=index, audio_input=AudioInputFrame(features=audio), video_features=video), base))
             for strip in result.strips:
                 pixels = strip.to_uint8()
                 if strip.strip_id == TARGET:
@@ -347,13 +349,12 @@ def test_motion_wipe_comet_twinkle_and_spatial_effect_evidence(loaded, replay):
         samples = trace[cue_id]
         assert len(samples) == round((cue.end - cue.start) * FPS)
         assert samples[-1][2]["_color_event_indices"].get(TARGET, 0) == pytest.approx(rate * (cue.end - cue.start), abs=1)
-        assert any(sample[2]["_pixels"].get(TARGET) for sample in samples)
         # Verify a retained, unrefreshed event decays over successive 30 FPS frames.
         decay = math.exp(-1 / FPS / cue.effect.params["fade_time"])
         found_decay = False
         for earlier, later in zip(samples, samples[1:]):
-            before = earlier[2]["_pixels"][TARGET]
-            after = later[2]["_pixels"][TARGET]
+            before = earlier[1].strips[0].pixels
+            after = later[1].strips[0].pixels
             if any(0 < before[index][0] < 1 and after[index] == pytest.approx(tuple(channel * decay for channel in before[index])) for index in range(10)):
                 found_decay = True
                 break
@@ -410,7 +411,7 @@ def test_live_effect_periods_steps_and_physical_path_evidence(loaded, replay):
         assert len(set(expected_positions)) >= 5
 
     for cue_id, speed in (("WAVE_sine_fast", 1.6), ("WAVE_triangle_fast", 2.2), ("WAVE_saw_reverse_fast", -2.6)):
-        phases = [state["_phase"] for _, _, state in trace[cue_id]]
+        phases = [state["wave_distance"] for _, _, state in trace[cue_id]]
         assert phases[1] - phases[0] == pytest.approx(speed / FPS, abs=1e-9)
         assert phases[-1] - phases[0] == pytest.approx(speed * (len(phases) - 1) / FPS, abs=1e-7)
 

@@ -14,6 +14,7 @@ from light_engine.effects.base import (
     runtime_rgb,
     runtime_str,
 )
+from light_engine.motion import LocalPhase
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
 
 
@@ -69,6 +70,13 @@ def _validate_color(values: Mapping[str, Any]) -> None:
 class FlowingBandsEffect(BaseEffect):
     """Keep the A/B pattern fixed and advance which A band is highlighted."""
 
+    def __init__(self, name="flowing_bands"):
+        super().__init__(name)
+        self._phase = LocalPhase()
+
+    def reset(self) -> None:
+        self._phase.reset()
+
     def process(self, ctx: EffectContext) -> PixelFrame:
         band_width = runtime_int(ctx, "band_width_px", 1)
         gap_width = runtime_int(ctx, "gap_width_px", 1)
@@ -79,8 +87,8 @@ class FlowingBandsEffect(BaseEffect):
         phase_offset = runtime_int(ctx, "phase_offset_steps", 0)
         color = runtime_rgb(ctx, "color", (1.0, 1.0, 1.0))
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", 0.0)))
-        motion_time = runtime_motion_time(ctx, cue_time)
-        step = math.floor(motion_time * steps_per_second) + phase_offset
+        position = self._phase.advance(runtime_motion_time(ctx, cue_time), steps_per_second)
+        step = math.floor(position) + phase_offset
         period = band_width + gap_width
 
         strips = []

@@ -409,6 +409,14 @@ def runtime_motion_time(ctx: EffectContext, legacy_cue_time: float) -> float:
     return runtime_motion_interval(ctx, legacy_cue_time).motion_time
 
 
+def motion_delta_for_render(ctx: EffectContext) -> float:
+    """Scale the renderer's observed interval by the applied common rate."""
+    motion = ctx.motion
+    if motion is not None and motion.cue_delta > 0:
+        return ctx.delta_time * (motion.motion_delta / motion.cue_delta)
+    return ctx.delta_time * ctx.speed
+
+
 def runtime_rgb(
     ctx: EffectContext,
     key: str,

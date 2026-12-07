@@ -18,7 +18,7 @@ from light_engine.effects import create_effect
 from light_engine.engine import Engine
 from light_engine.media import AudioReader, VideoReader
 from light_engine.media.mpv_adapter import MpvState
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, VideoFeatures
 from light_engine.outputs import NullOutput
 from scripts.authoring.prepare_show_audio import prepare_show_audio
 
@@ -39,7 +39,7 @@ def test_treble_replay_preserves_video_hue_and_pixel_sequence():
                                   dominant_rgb=(0.0, 0.0, 0.8), brightness=0.3)
             audio = AudioFeatures(timestamp=t, rms=0.5, treble=1.0, silence=False)
             ctx = EffectContext(timestamp=t, delta_time=1/30, video_features=color,
-                                audio_features=audio, mode_parameters=_strips())
+                                audio_input=AudioInputFrame(features=audio), mode_parameters=_strips())
             frames.append(effect.process(ctx).strips[0].to_uint8())
         return np.array(frames)
     first, replay = render(), render()
@@ -178,12 +178,12 @@ def test_mpv_late_poll_preserves_history_and_forward_seek_resets_it(monkeypatch)
     engine.set_effect("video_audio_fusion")
     engine._outputs = {"memory": NullOutput()}
     resets = []
-    reset = engine._music_control_analyzer.reset
+    reset = engine._audio._music.reset
 
     def record_reset():
         resets.append(clock.now())
         reset()
 
-    monkeypatch.setattr(engine._music_control_analyzer, "reset", record_reset)
+    monkeypatch.setattr(engine._audio._music, "reset", record_reset)
     engine.run(max_frames=4)
     assert resets == [0.0, 5.0]

@@ -10,7 +10,7 @@ from light_engine.effects import create_effect, get_effect_registration
 from light_engine.effects.scalar_source import ScalarSource
 from light_engine.mapping import ZoneDef
 from light_engine.mapping.virtual import build_virtual_paths
-from light_engine.models import AudioFeatures, EffectContext
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext
 from light_engine.show import (
     Cue,
     EffectSpec,
@@ -35,7 +35,7 @@ def _context(
         timestamp=timestamp,
         delta_time=delta_time,
         sequence=1,
-        audio_features=audio,
+        audio_input=AudioInputFrame(features=audio),
         mode_parameters={
             "strip_defs": [{"id": "strip", "pixel_count": 10}],
             "zone_defs": [],

@@ -7,6 +7,7 @@ import pytest
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
 from light_engine.models import (
+    AudioInputFrame,
     AudioFeatures,
     DigitalStrip,
     EffectContext,
@@ -83,8 +84,7 @@ def _ctx(
         delta_time=delta_time,
         sequence=sequence,
         speed=speed,
-        audio_features=audio,
-        music_control_state=music_state,
+        audio_input=AudioInputFrame(features=audio, music=music_state),
     )
 
 

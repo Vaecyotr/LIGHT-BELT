@@ -8,6 +8,7 @@ from light_engine.effects import create_effect, list_effects, BaseEffect
 from light_engine.effects.base import _EFFECT_REGISTRY
 from light_engine.mapping import ZoneDef
 from light_engine.models import (
+    AudioInputFrame,
     AudioFeatures,
     EffectContext,
     MusicControlState,
@@ -646,7 +647,7 @@ def test_video_audio_fusion_runtime_weights_change_rendered_pixels():
             timestamp=0.0,
             delta_time=0.1,
             video_features=video,
-            audio_features=audio,
+            audio_input=AudioInputFrame(features=audio),
             mode_parameters={**base_params, "video_weight": 1.0},
         )
     )
@@ -655,7 +656,7 @@ def test_video_audio_fusion_runtime_weights_change_rendered_pixels():
             timestamp=0.0,
             delta_time=0.1,
             video_features=video,
-            audio_features=audio,
+            audio_input=AudioInputFrame(features=audio),
             mode_parameters={**base_params, "video_weight": 0.0},
         )
     )
@@ -689,11 +690,11 @@ def test_video_audio_fusion_mid_gently_increases_saturation_on_all_outputs():
                 timestamp=0.0,
                 delta_time=0.1,
                 video_features=video,
-                audio_features=AudioFeatures(
+                audio_input=AudioInputFrame(features=AudioFeatures(
                     timestamp=0.0,
                     mid=mid,
                     silence=False,
-                ),
+                )),
                 mode_parameters=params,
             )
         )
@@ -727,7 +728,7 @@ def test_adaptive_render_path_preserves_runtime_parameters_for_selected_effect()
         EffectContext(
             timestamp=1.0,
             delta_time=0.1,
-            music_control_state=MusicControlState(timestamp=1.0, energy=0.0),
+            audio_input=AudioInputFrame(music=MusicControlState(timestamp=1.0, energy=0.0)),
             mode_parameters={"color": [0.0, 1.0, 0.0]},
         )
     )
@@ -777,7 +778,7 @@ def test_audio_pulse_runtime_attack_release_and_color_change_channels(effect_nam
     attack_ctx = EffectContext(
         timestamp=0.0,
         delta_time=0.1,
-        audio_features=AudioFeatures(timestamp=0.0, silence=False, **feature_kwargs),
+        audio_input=AudioInputFrame(features=AudioFeatures(timestamp=0.0, silence=False, **feature_kwargs)),
         mode_parameters={
             "strip_defs": [{"id": "strip", "pixel_count": 1}],
             "attack": 1.0,
@@ -788,7 +789,7 @@ def test_audio_pulse_runtime_attack_release_and_color_change_channels(effect_nam
     slow_ctx = EffectContext(
         timestamp=0.0,
         delta_time=0.1,
-        audio_features=attack_ctx.audio_features,
+        audio_input=AudioInputFrame(features=attack_ctx.audio_features),
         mode_parameters={**attack_ctx.mode_parameters, "attack": 0.1},
     )
 
@@ -806,7 +807,7 @@ def test_audio_pulse_runtime_attack_release_and_color_change_channels(effect_nam
         EffectContext(
             timestamp=0.1,
             delta_time=0.1,
-            audio_features=silent,
+            audio_input=AudioInputFrame(features=silent),
             mode_parameters={**attack_ctx.mode_parameters, "release": 1.0},
         )
     )
@@ -814,7 +815,7 @@ def test_audio_pulse_runtime_attack_release_and_color_change_channels(effect_nam
         EffectContext(
             timestamp=0.1,
             delta_time=0.1,
-            audio_features=silent,
+            audio_input=AudioInputFrame(features=silent),
             mode_parameters={**attack_ctx.mode_parameters, "release": 0.01},
         )
     )
@@ -833,7 +834,7 @@ def test_spectrum_runtime_zone_lists_route_bands_to_outputs():
         EffectContext(
             timestamp=0.0,
             delta_time=0.1,
-            audio_features=audio,
+            audio_input=AudioInputFrame(features=audio),
             mode_parameters={
                 "strip_defs": [
                     {"id": "bass_strip", "pixel_count": 1},
@@ -1039,3 +1040,18 @@ def test_twinkle_reset_discards_existing_sparks(monkeypatch):
         )
     )
     assert dark.strips[0].pixels == [(0.0, 0.0, 0.0)] * 2
+
+
+@pytest.mark.parametrize("event_width", [1.0, 2.0])
+def test_twinkle_fade_update_only_changes_future_sparks(monkeypatch, event_width):
+    monkeypatch.setattr("light_engine.effects.twinkle.random.randrange", lambda _stop: 0)
+    effect = create_effect("twinkle")
+    params = {"strip_defs": [{"id": "line", "pixel_count": 1}], "density": 1.0,
+              "fade_time": 2.0, "color_source": "solid", "color": [1., 0., 0.],
+              "event_width_px": event_width}
+    first = effect.process(EffectContext(0, 1, mode_parameters=params))
+    assert first.strips[0].pixels == [(1., 0., 0.)]
+    changed = dict(params, density=0., fade_time=.1)
+    effect.process(EffectContext(0, 0, mode_parameters=changed))
+    after = effect.process(EffectContext(.5, .5, mode_parameters=changed))
+    assert after.strips[0].pixels[0][0] == pytest.approx(.7788007831)

@@ -11,7 +11,6 @@ from light_engine.cli import _configure_engine_show
 from light_engine.clock import OfflineRenderClock
 from light_engine.config import Config
 from light_engine.engine import Engine
-from light_engine.models import AudioFeatures
 from light_engine.outputs import NullOutput
 
 
@@ -30,15 +29,20 @@ def capture(args, muted):
             return
         colors = [rgb for node in frame.digital_frames for strip in node.outputs for rgb in strip.pixels]
         stamps.append(frame.timestamp)
-        levels.append(engine._latest_audio.rms)
+        levels.append(engine._latest_audio_input.features.rms)
         codes.append(np.rint(np.asarray(colors) * 255))
 
     output = NullOutput()
     output.send_frame = record
     engine._outputs = {"capture": output}
     if muted:
-        engine._get_audio_features = lambda: AudioFeatures(
-            timestamp=engine.timestamp, pcm_rms=0.0, silence=True)
+        read_samples = engine._audio._reader.get_window_at
+
+        def silent_samples(*args):
+            samples = read_samples(*args)
+            return None if samples is None else np.zeros_like(samples)
+
+        engine._audio._reader.get_window_at = silent_samples
     with patch("light_engine.engine.time.sleep", new=lambda _: None):
         engine.run(duration=args.end)
     return np.asarray(stamps), np.asarray(codes), np.asarray(levels)

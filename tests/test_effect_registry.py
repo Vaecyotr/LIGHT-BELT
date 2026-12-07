@@ -12,7 +12,7 @@ from light_engine.effects import (
     register_effect,
 )
 from light_engine.effects.base import get_effect_parameter_keys
-from light_engine.models import AudioFeatures, EffectContext, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, VideoFeatures
 
 
 def _visible_context(*, speed: float, intensity: float) -> EffectContext:
@@ -22,12 +22,12 @@ def _visible_context(*, speed: float, intensity: float) -> EffectContext:
         sequence=1,
         speed=speed,
         intensity=intensity,
-        audio_features=AudioFeatures(
+        audio_input=AudioInputFrame(features=AudioFeatures(
             timestamp=1.0,
             loudness=0.8,
             spectrum=(0.8,) * 16,
             peak=True,
-        ),
+        )),
         video_features=VideoFeatures(
             timestamp=1.0,
             average_rgb=(0.8, 0.4, 0.2),

@@ -11,7 +11,7 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from light_engine.mapping import ZoneDef
-from light_engine.models import AudioFeatures, EffectContext
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext
 from light_engine.show import (
     AudioModulationChannelSpec,
     AudioModulationSpec,
@@ -87,7 +87,7 @@ def main() -> None:
             timestamp=timestamp,
             delta_time=1.0 / FPS,
             sequence=index,
-            audio_features=audio,
+            audio_input=AudioInputFrame(features=audio),
         )
         base = black_base_frame(
             timestamp=timestamp,

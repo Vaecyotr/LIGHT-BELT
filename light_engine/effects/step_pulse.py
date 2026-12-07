@@ -11,13 +11,22 @@ from light_engine.effects.base import (
     BaseEffect,
     apply_common_intensity,
     runtime_float,
+    runtime_motion_time,
     runtime_rgb,
 )
+from light_engine.motion import LocalPhase
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, ZoneOutput
 
 
 class StepPulseEffect(BaseEffect):
     """Alternate between two exact colors without interpolation."""
+
+    def __init__(self, name="step_pulse"):
+        super().__init__(name)
+        self._phase = LocalPhase()
+
+    def reset(self) -> None:
+        self._phase.reset()
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         period = max(0.001, runtime_float(ctx, "period", 4.0))
@@ -27,7 +36,8 @@ class StepPulseEffect(BaseEffect):
         cue_time = float(ctx.mode_parameters.get("cue_local_time", 0.0))
         # Keep the historical low-first phase while using conventional duty
         # semantics: duty_cycle is the fraction of each period spent HIGH.
-        color = low if cue_time % period < period * (1.0 - duty_cycle) else high
+        phase = self._phase.advance(runtime_motion_time(ctx, cue_time), 1.0 / period)
+        color = low if phase % 1.0 < 1.0 - duty_cycle else high
 
         strips = [
             DigitalStrip(

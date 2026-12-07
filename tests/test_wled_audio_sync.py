@@ -104,7 +104,7 @@ def test_receiver_can_reject_other_multicast_senders():
         clock=Clock(),
     ).open()
 
-    features = source.poll(0.25)
+    features = source.read()[0].features
 
     assert features.raw_level == 20.0
     assert source.diagnostics()["packets_invalid"] == 1
@@ -177,19 +177,21 @@ def test_source_drains_in_receive_order_and_preserves_transients():
         ]
     )
 
-    features = source.poll(timestamp=2.0)
+    first, peak, latest = source.read()
+    features = latest.features
+    assert first.sample_seq == 1
 
     assert features.raw_level == 30.0
     assert features.loudness == pytest.approx(30.0 / 255.0)
     assert features.spectrum == pytest.approx((128.0 / 254.0,) * 16)
     assert features.dominant_frequency == 880.0
-    assert features.peak is features.beat is True
-    assert features.spectral_flux == pytest.approx(1.0)
-    assert features.onset == pytest.approx(1.0)
+    assert peak.features.peak is peak.features.beat is True
+    assert peak.features.spectral_flux == pytest.approx(1.0)
+    assert peak.features.onset == pytest.approx(1.0)
     assert source.diagnostics()["last_sender"] == ("three", 3)
 
 
-def test_no_new_fresh_packet_retains_continuous_and_clears_transient():
+def test_no_new_datagram_does_not_duplicate_an_observation():
     udp_socket = FakeSocket()
     clock = Clock(1.0)
     source = WledAudioSyncV2Source(
@@ -206,17 +208,11 @@ def test_no_new_fresh_packet_retains_continuous_and_clears_transient():
             ("sender", 1),
         )
     )
-    first = source.poll(timestamp=4.0)
-
+    first, = source.read()
+    assert first.features.raw_level == 91.25
     clock.now = 1.5
-    retained = source.poll(timestamp=4.5)
-
-    assert retained.raw_level == first.raw_level == 91.25
-    assert retained.loudness == first.loudness
-    assert retained.spectrum == first.spectrum
-    assert retained.dominant_frequency == first.dominant_frequency
-    assert retained.peak is retained.beat is False
-    assert retained.spectral_flux == retained.onset == 0.0
+    assert not source.read()
+    assert not source.stale
     assert source.packet_age == pytest.approx(0.5)
     assert source.diagnostics()["packet_age_seconds"] == pytest.approx(0.5)
 
@@ -228,24 +224,19 @@ def test_stale_zeros_once_and_first_recovery_has_no_pre_stale_flux():
         udp_socket=udp_socket, clock=clock, stale_after=1.0
     ).open()
     udp_socket.datagrams.append((packet(bands=bytes([254] * 16)), ("sender", 1)))
-    source.poll(timestamp=1.0)
+    source.read()
 
+    clock.now = 1.75
+    source.read()
     clock.now = 2.0
-    stale = source.poll(timestamp=2.0)
-    stale_again = source.poll(timestamp=2.1)
-
-    assert stale.raw_level == 0.0
-    assert stale.loudness == stale.rms == 0.0
-    assert stale.spectrum == (0.0,) * 16
-    assert stale.dominant_frequency == stale.dominant_magnitude == 0.0
-    assert stale.peak is stale.beat is False
-    assert stale_again.spectral_flux == 0.0
+    assert not source.read()
+    assert not source.read()
     assert source.stale is True
     assert source.diagnostics()["stale_transitions"] == 1
 
     clock.now = 2.2
     udp_socket.datagrams.append((packet(bands=bytes([128] * 16)), ("sender", 1)))
-    recovered = source.poll(timestamp=2.2)
+    recovered = source.read()[0].features
     assert recovered.spectral_flux == recovered.onset == 0.0
 
 
@@ -260,7 +251,7 @@ def test_invalid_packets_are_counted_and_do_not_hide_a_later_legal_packet():
         ]
     )
 
-    features = source.poll(timestamp=0.0)
+    features = source.read()[0].features
     diagnostics = source.diagnostics()
 
     assert features.loudness == 0.5
@@ -270,23 +261,9 @@ def test_invalid_packets_are_counted_and_do_not_hide_a_later_legal_packet():
     assert diagnostics["last_error"] is None
 
 
-def test_reset_clears_retained_state_and_flux_history_without_closing():
-    udp_socket = FakeSocket()
-    source = WledAudioSyncV2Source(udp_socket=udp_socket, clock=Clock()).open()
-    udp_socket.datagrams.append((packet(bands=bytes([254] * 16)), ("sender", 1)))
-    source.poll(timestamp=0.0)
-
-    source.reset()
-    empty = source.poll(timestamp=1.0)
-
-    assert empty.spectrum == (0.0,) * 16
-    assert source.diagnostics()["open"] is True
-    assert source.diagnostics()["reset_count"] == 1
-
-
 def test_source_requires_open_and_valid_configuration():
     with pytest.raises(RuntimeError):
-        WledAudioSyncV2Source(udp_socket=FakeSocket()).poll(timestamp=0.0)
+        WledAudioSyncV2Source(udp_socket=FakeSocket()).read()
     with pytest.raises(ValueError):
         WledAudioSyncV2Source(stale_after=0.0)
     with pytest.raises(ValueError):
@@ -300,17 +277,47 @@ def test_source_requires_open_and_valid_configuration():
 
 
 def test_managed_receiver_discards_backlog_after_scheduler_stall():
-    clock, sock = Clock(), FakeSocket()
-    source = WledAudioSyncV2Source(udp_socket=sock, clock=clock, stale_after=.25,
-                                    drain_budget=3).open()
+    clock, sock, reopened = Clock(), FakeSocket(), FakeSocket()
+    sockets = iter((sock, reopened))
+    source = WledAudioSyncV2Source(socket_factory=lambda: next(sockets), clock=clock,
+                                    stale_after=.25, drain_budget=3).open()
     datum = (packet(peak=1), ("192.0.2.4", 11988))
     sock.datagrams.append(datum)
-    assert source.poll(0).beat
+    assert source.read()[0].features.beat
     sock.datagrams.extend([datum] * 7)
     clock.now = 1
-    for left in (4,1,0):
-        assert source.poll(1).silence
-        assert source.stale and len(sock.datagrams) == left
-    assert source.diagnostics()["discarded_backlog"] == 7
-    sock.datagrams.append((packet(peak=0),datum[1]))
-    assert not source.poll(1.01).beat and not source.stale
+    assert not source.read()
+    assert source.stale and sock.closed
+    reopened.datagrams.append(datum)
+    clock.now = 1.01
+    result = source.read()
+    assert not source.stale
+    assert [window.sample_seq for window in result if window.features.peak] == [2]
+
+
+@pytest.mark.parametrize("size", [63, 64, 65])
+def test_bounded_read_delivers_legal_windows_even_when_budget_is_used(size):
+    clock, udp = Clock(), FakeSocket()
+    sender = ("192.0.2.4", 11988)
+    source = WledAudioSyncV2Source(
+        udp_socket=udp, clock=clock, stale_after=.25,
+        drain_budget=64, expected_sender=sender[0],
+    ).open()
+    for batch in range(3):
+        udp.datagrams.extend(
+            (packet(peak=1, bands=bytes([20 + batch] * 16)), sender)
+            for _ in range(size)
+        )
+        clock.now += .01
+        result = source.read()
+        assert len(result) == min(size, 64)
+        assert [window.sample_seq for window in result if window.features.peak] == list(
+            range(1 + batch * min(size, 64), 1 + (batch + 1) * min(size, 64))
+        )
+        assert not source.stale
+    while udp.datagrams:
+        source.read()
+    udp.datagrams.extend((packet(), ("192.0.2.5", 11988)) for _ in range(63))
+    udp.datagrams.append((packet(peak=1), sender))
+    clock.now += .01
+    assert sum(window.features.peak for window in source.read()) == 1

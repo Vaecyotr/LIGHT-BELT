@@ -10,11 +10,13 @@ from typing import Any
 from light_engine.config import Config
 from light_engine.effects.base import (
     BaseEffect,
+    motion_delta_for_render,
     apply_common_intensity,
     runtime_float,
     runtime_motion_time,
     runtime_rgb,
 )
+from light_engine.motion import LocalPhase
 from light_engine.models import (
     DigitalStrip,
     EffectContext,
@@ -79,6 +81,8 @@ class CometEffect(BaseEffect):
         self._speed = config.get("effects.comet.speed", 1.5)
         self._tail_len = config.get("effects.comet.tail_length", 0.4)
         self._decay = config.get("effects.comet.decay", 0.85)
+        self._emitter_distance = LocalPhase()
+        self._single_speed = None
         self._positions: dict[str, float] = {}
         self._hues: dict[str, float] = {}
         self._tails: dict[str, list[tuple[float, float, float, float]]] = {}
@@ -133,6 +137,13 @@ class CometEffect(BaseEffect):
         decay: float,
         authored_color: tuple[float, float, float] | None,
     ) -> PixelFrame:
+        if self._single_speed is None:
+            interval_speed = speed
+            motion_delta = ctx.delta_time * ctx.speed
+        else:
+            interval_speed = self._single_speed
+            motion_delta = motion_delta_for_render(ctx)
+        self._single_speed = speed
         strips = []
 
         for sd in ctx.mode_parameters.get("strip_defs", []):
@@ -148,7 +159,7 @@ class CometEffect(BaseEffect):
                 )
                 self._tails[sid] = []
 
-            self._positions[sid] += speed * ctx.speed * ctx.delta_time
+            self._positions[sid] += interval_speed * motion_delta
             pos = self._positions[sid]
 
             # Wrap around
@@ -167,11 +178,13 @@ class CometEffect(BaseEffect):
                 )
             else:
                 head_r, head_g, head_b = authored_color
-            self._tails[sid].append((pos, head_r, head_g, head_b))
+            if ctx.delta_time > 0 or not self._tails[sid]:
+                self._tails[sid].append((pos, head_r, head_g, head_b))
 
             # Decay and remove old tails
+            decay_gain = decay if ctx.delta_time > 0 else 1.0
             self._tails[sid] = [
-                (t[0], t[1] * decay, t[2] * decay, t[3] * decay)
+                (t[0], t[1] * decay_gain, t[2] * decay_gain, t[3] * decay_gain)
                 for t in self._tails[sid]
             ]
 
@@ -227,15 +240,10 @@ class CometEffect(BaseEffect):
         trajectory: str,
         authored_color: tuple[float, float, float] | None,
     ) -> PixelFrame:
-        """Render stateless generic emitters from cue-local time.
-
-        Unlike the preserved legacy branch, this form derives every head and
-        tail solely from cue-local progress.  Seeking and FPS changes therefore
-        cannot leave behind stale frame-history particles.
-        """
+        """Render each head and tail from the integrated emitter distance."""
 
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", ctx.timestamp)))
-        motion_time = runtime_motion_time(ctx, cue_time)
+        distance = self._emitter_distance.advance(runtime_motion_time(ctx, cue_time), speed)
         strips = []
         for strip_def in ctx.mode_parameters.get("strip_defs", []):
             strip_id = strip_def["id"]
@@ -244,7 +252,6 @@ class CometEffect(BaseEffect):
                 continue
             head_color = self._head_color(ctx, strip_id, authored_color)
             pixels = [(0.0, 0.0, 0.0)] * pixel_count
-            distance = motion_time * speed
             tail_pixels = int(pixel_count * tail_length)
             for emitter_index in range(count):
                 position, direction = self._trajectory_position(
@@ -350,6 +357,8 @@ class CometEffect(BaseEffect):
             pixels[index] = tuple(max(old, new) for old, new in zip(current, incoming))
 
     def reset(self) -> None:
+        self._emitter_distance.reset()
+        self._single_speed = None
         self._positions.clear()
         self._hues.clear()
         self._tails.clear()

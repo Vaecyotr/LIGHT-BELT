@@ -3,8 +3,9 @@
 from threading import Event, get_ident
 import time
 
+from light_engine.analysis.audio_delivery import AudioBatch
 from light_engine.analysis.audio_provider import AudioProvider
-from light_engine.models import AudioFeatures, AudioInputFrame, AudioObservation
+from light_engine.models import AudioFeatures, AudioObservation
 
 
 class Config:
@@ -29,7 +30,7 @@ def test_blocked_file_cannot_gate_live_source_or_publish_late_events():
                 opening.set()
                 assert unblock.wait(4)
 
-        def read(self, at):
+        def sample(self, at):
             self.seq += 1
             features = AudioFeatures(timestamp=at, rms=0.8 if self.kind == "file" else 0.2,
                                      beat=self.seq == 1, silence=False)
@@ -38,7 +39,7 @@ def test_blocked_file_cannot_gate_live_source_or_publish_late_events():
                 received_ns=time.monotonic_ns(), beat_event=self.seq == 1,
                 event_id=str(self.seq) if self.seq == 1 else None,
             )
-            return AudioInputFrame(observation, features, events=(observation,) if self.seq == 1 else ())
+            return AudioBatch(observation, windows=(observation,))
 
         def status(self):
             return {"effective": self.kind, "phase": "applied", "quality": "fresh",

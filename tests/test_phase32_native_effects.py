@@ -11,6 +11,7 @@ from light_engine.effects import (
 from light_engine.effects.heat_fire import HeatFireEffect
 from light_engine.mapping import ZoneDef
 from light_engine.mapping.virtual import build_virtual_paths
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, EffectContext
 from light_engine.show import Cue, EffectSpec, TargetResolver, TargetSelector
 from light_engine.show.compositor import CueRenderJob, _apply_origin
@@ -21,7 +22,7 @@ def context(effect_params=None, *, time=0.0, delta=1 / 60, audio=None, speed=1.0
         timestamp=time,
         delta_time=delta,
         sequence=7,
-        audio_features=audio,
+        audio_input=sampled_audio(time, audio),
         speed=speed,
         intensity=intensity,
         mode_parameters={
@@ -231,7 +232,9 @@ def audio(*, loudness=.5, bass=.4, high=.3, onset=.8, peak=False, silence=False)
 
 def ripple_frame(features):
     params = {"wave_speed_pps": 0.0, "wave_width_px": 3.0, "color": [1.0, 1.0, 1.0]}
-    return create_effect("onset_ripple").process(context(params, audio=features))
+    effect = create_effect("onset_ripple")
+    effect.process(context(params, time=0, audio=AudioFeatures(timestamp=0)))
+    return effect.process(context(params, time=.01, audio=features))
 
 
 def test_onset_ripple_generic_audio_dimensions_change_final_frame():
@@ -250,13 +253,14 @@ def test_onset_ripple_births_on_upward_edges_and_retires_waves_outside_the_path(
     effect = create_effect("onset_ripple")
     high = audio(onset=.8)
     low = audio(onset=.0)
-    effect.process(context(audio=high, time=0.0))
+    effect.process(context(audio=low, time=0.0))
     effect.process(context(audio=high, time=.01))
+    effect.process(context(audio=high, time=.02))
     assert len(effect._waves) == 1
     for index in range(20):
         effect.process(context(audio=low, time=1 + index * .02))
         effect.process(context(audio=high, time=1.01 + index * .02))
-    births = [wave.born for wave in effect._waves]
+    births = [wave["born"] for wave in effect._waves]
     assert births == pytest.approx([1.01 + index * .02 for index in range(20)])
 
 

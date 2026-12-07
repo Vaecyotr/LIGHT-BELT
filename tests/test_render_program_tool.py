@@ -14,7 +14,11 @@ from light_engine.config import Config
 from scripts.acceptance.replay_program_features import StoredProgramFeatures
 
 
-def test_audio_only_replay_preserves_new_video_analysis(tmp_path):
+ARCHIVED_PCM_ANALYSIS = "ManagedAudioInput program_pcm; causal50ms window/25ms hop; actual stereo managed-spectrum DSP"
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_audio_only_replay_preserves_new_video_analysis(tmp_path, archived):
     """Stored audio must not replace independently recomputed video facts."""
     import argparse
     from dataclasses import asdict
@@ -50,7 +54,8 @@ def test_audio_only_replay_preserves_new_video_analysis(tmp_path):
     (archive / "manifest.json").write_text(json.dumps({
         "video_sha256": digest(video), "audio_sha256": digest(normalized),
         "effective_config": config.to_dict(), "fps": 30.0, "sampling": SAMPLING,
-        "audio_analysis": AUDIO_ANALYSIS, "pcm_capture_model": PCM_MODEL,
+        "audio_analysis": ARCHIVED_PCM_ANALYSIS if archived else AUDIO_ANALYSIS,
+        "pcm_capture_model": PCM_MODEL,
         "start": 0, "end_exclusive": .1,
     }))
     with gzip.open(archive / "features.jsonl.gz", "wt") as stream:
@@ -70,6 +75,9 @@ def test_audio_only_replay_preserves_new_video_analysis(tmp_path):
     assert all(row["audio"] is not None and row["audio"]["rms"] == .7 for row in trace)
     assert trace[-1]["video"]["average_rgb"][2] > .8
     assert trace[-1]["video"]["average_rgb"][0] == 0
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["audio_analysis"] == (ARCHIVED_PCM_ANALYSIS if archived else AUDIO_ANALYSIS)
+    assert all(row["audio_input"]["observation"] is None for row in trace)
 
 
 def test_offline_sample_grid_starts_at_zero_and_has_exact_305_seconds():
@@ -158,3 +166,58 @@ def test_feature_replay_rejects_a_missing_media_tick(tmp_path):
             replay.read()
     finally:
         replay.close()
+
+
+def test_replay_archived_windows_keeps_history_and_restores_onset_eligibility(tmp_path):
+    from dataclasses import asdict
+    from light_engine.models import AudioFeatures, AudioObservation
+    from scripts.acceptance.render_program import AUDIO_ANALYSIS
+
+    expired = AudioObservation(AudioFeatures(.5, rms=.3), source_kind="program_pcm",
+                               sample_seq=1, clock_domain="monotonic", captured_ns=500_000_000)
+    admitted = AudioObservation(AudioFeatures(.8, rms=.4, peak=True), source_kind="program_pcm",
+                                sample_seq=2, clock_domain="monotonic", captured_ns=800_000_000,
+                                beat_event=True, event_id="0:2")
+    onset = AudioObservation(AudioFeatures(.95, rms=.5, onset=.8), source_kind="program_pcm",
+                             sample_seq=3, clock_domain="monotonic", captured_ns=950_000_000)
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "start": 0, "end_exclusive": .1, "audio_analysis": ARCHIVED_PCM_ANALYSIS,
+    }))
+    with gzip.open(tmp_path / "features.jsonl.gz", "wt") as trace:
+        for seq, usable in ((1, True), (2, False)):
+            trace.write(json.dumps({
+                "timestamp": (seq - 1) / 30, "sequence": seq, "audio": asdict(onset.features),
+                "music_control": None, "audio_input": {
+                    "observation": asdict(onset), "events": [asdict(admitted)] if usable else [],
+                    "windows": [asdict(x) for x in (expired, admitted, onset)],
+                    "polled_ns": 1_000_000_000, "events_eligible": usable, "event_max_age_s": .25,
+                    "valid_until_ns": 1_200_000_000,
+                },
+            }) + "\n")
+    now = [0.]
+    replay = StoredProgramFeatures(tmp_path, {"audio_analysis": AUDIO_ANALYSIS}, .1, lambda: now[0])
+    try:
+        frame = replay.read_frame()
+        assert frame.features == onset.features
+        assert frame.observation == onset
+        assert frame.windows == (expired, admitted, onset)
+        assert frame.events == (admitted,)
+        assert frame.event_windows == (admitted, onset)
+        now[0] = 1 / 30
+        held = replay.read_frame()
+        assert held.windows == frame.windows and held.events == held.event_windows == ()
+    finally:
+        replay.close()
+
+
+@pytest.mark.parametrize("mismatch", ["audio_analysis", "audio_sha256"])
+def test_feature_replay_rejects_unknown_analysis_and_mismatched_content(tmp_path, mismatch):
+    from scripts.acceptance.render_program import AUDIO_ANALYSIS
+
+    manifest = {"start": 0, "end_exclusive": .1, "audio_analysis": ARCHIVED_PCM_ANALYSIS,
+                "audio_sha256": "expected-source"}
+    manifest[mismatch] = "different"
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=mismatch):
+        StoredProgramFeatures(tmp_path, {"audio_analysis": AUDIO_ANALYSIS, "audio_sha256": "expected-source"},
+                              .1, lambda: 0.)

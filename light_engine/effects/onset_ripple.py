@@ -7,13 +7,14 @@ import hashlib
 import random
 from collections.abc import Mapping
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
 from light_engine.effects.base import BaseEffect, runtime_float, runtime_motion_interval, runtime_rgb
-from light_engine.models import AudioFeatures, DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
+from light_engine.motion import LocalPhase
+from light_engine.models import AudioFeatures, AudioInputFrame, DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
 
 
 def _bounded(values: Mapping[str, Any], key: str, lower: float, upper: float) -> None:
@@ -63,17 +64,85 @@ def _validate_color(values: Mapping[str, Any]) -> None:
         raise ValueError("color channels must be finite numbers in [0, 1]")
 
 
-@dataclass(frozen=True)
-class _Wave:
-    born: float
-    born_motion: float
-    strength: float
-    origin: float
-    bass: float
-    high: float
-    loudness: float
-    color: tuple[float, float, float]
-    event_id: str | None = None
+_WAVE_DTYPE = np.dtype([
+    ("born", "f8"), ("born_distance", "f8"), ("origin", "f8"),
+    ("width", "f8"), ("decay", "f8"), ("amplitude", "f8", (3,)),
+])
+
+
+def _triangle_field(count, centers, travel, widths, amplitudes, wrap, bidirectional):
+    """Sum triangles by their linear segments over pixel centers.
+
+    Each front only owns its nearest-front interval. On a ring the interval
+    also ends halfway to the neighboring periodic images.
+    """
+    if len(centers) == 0:
+        return np.zeros((count, 3))
+    positive = centers + travel
+    if wrap:
+        positive -= count * np.floor(positive / count)
+    if bidirectional:
+        negative = centers - travel
+        if wrap:
+            negative -= count * np.floor(negative / count)
+        first = np.minimum(negative, positive)
+        second = np.maximum(negative, positive)
+        middle = (first + second) / 2
+        first_left = middle - count / 2 if wrap else np.full_like(first, -np.inf)
+        second_right = middle + count / 2 if wrap else np.full_like(second, np.inf)
+        cells = ((first, first_left, middle), (second, middle, second_right))
+    else:
+        left = positive - count / 2 if wrap else np.full_like(positive, -np.inf)
+        right = positive + count / 2 if wrap else np.full_like(positive, np.inf)
+        cells = ((positive, left, right),)
+
+    ranges = []
+    for front, cell_left, cell_right in cells:
+        left = np.maximum(cell_left, front - widths)
+        right = np.minimum(cell_right, front + widths)
+        ranges.append((front, left, right, widths, amplitudes))
+        if wrap:
+            for shift, crosses in ((count, left <= -.5), (-count, right > count + .5)):
+                if np.any(crosses):
+                    ranges.append((front[crosses] + shift, left[crosses] + shift, right[crosses] + shift,
+                                   widths[crosses], amplitudes[crosses]))
+    if len(ranges) == 1:
+        front, left, right, support, levels = ranges[0]
+    else:
+        front, left, right, support, levels = (np.concatenate(items) for items in zip(*ranges))
+
+    start = np.ceil(np.clip(left - .5, 0, count)).astype(np.intp)
+    pivot = np.ceil(np.clip(front - .5, 0, count)).astype(np.intp)
+    end = np.ceil(np.clip(right - .5, 0, count)).astype(np.intp)
+    active = start < end
+    # A clipped triangle changes its slope at the start, front and end.
+    # The clip preserves their order, including coincident breakpoints.
+    begin, center, finish = start[active], pivot[active], end[active]
+    indices = np.concatenate((begin, center, finish))
+    inverse_width = 1 / support[active]
+    front = front[active]
+    levels = levels[active]
+    pixels = np.arange(count) + .5
+    values = np.empty((count, 3))
+    # Consume the slope and constant changes before reusing the same buffer.
+    changes = np.empty((3, len(front)))
+    for channel, weights in enumerate(levels.T):
+        slope_weight = weights * inverse_width
+        changes[0] = changes[2] = slope_weight
+        changes[1] = -2 * slope_weight
+        slope = np.bincount(indices, weights=changes.ravel(), minlength=count + 1)
+        offset = front * slope_weight
+        changes[0] = weights - offset
+        changes[1] = 2 * offset
+        changes[2] = -weights - offset
+        constant = np.bincount(indices, weights=changes.ravel(), minlength=count + 1)
+        values[:, channel] = slope[:-1].cumsum() * pixels + constant[:-1].cumsum()
+
+    # Finite support gives exact black outside the sum even if a floating-point
+    # cancellation leaves a residual at a breakpoint.
+    coverage = np.bincount(begin, minlength=count + 1) - np.bincount(finish, minlength=count + 1)
+    values[coverage[:-1].cumsum() == 0] = 0
+    return np.maximum(0.0, values)
 
 
 class OnsetRippleEffect(BaseEffect):
@@ -90,15 +159,16 @@ class OnsetRippleEffect(BaseEffect):
         # private seed sampled here therefore becomes cue-local and stable,
         # while direct callers can opt into an explicit seed for replay tests.
         self._seed = random.getrandbits(64) if seed is None else int(seed)
-        self._waves: list[_Wave] = []
-        self._previous_peak = False
-        self._previous_onset = 0.0
+        self._waves = np.empty(0, dtype=_WAVE_DTYPE)
         self._last_time: float | None = None
         self._event_index = 0
         self._input_epoch = None
         self._input_sample = -1
         self._observed_onset: float | None = None
         self._motion_history = deque()
+        self._distance_phase = LocalPhase()
+        self._birth_config = None
+        self._propagation = None
 
     @staticmethod
     def _bands(audio: AudioFeatures) -> tuple[float, float]:
@@ -109,17 +179,8 @@ class OnsetRippleEffect(BaseEffect):
     def _births(self, ctx, threshold, cue_time):
         frame = ctx.audio_input
         if frame is None:
-            audio = ctx.audio_features
-            peak = bool(audio and audio.peak)
-            onset = audio.onset if audio is not None else 0.0
-            trigger = audio is not None and not audio.silence and (
-                (peak and not self._previous_peak) or (onset >= threshold > self._previous_onset)
-            )
-            self._previous_peak, self._previous_onset = peak, onset
-            if trigger:
-                yield audio, max(onset, float(peak)), cue_time, None
+            self._observed_onset = None
             return
-
         observed = frame.observation
         if observed is None or observed.quality in {"stale", "warming", "unavailable"}:
             self._observed_onset = None
@@ -133,10 +194,8 @@ class OnsetRippleEffect(BaseEffect):
             self._observed_onset = None
         cue_start = ctx.timestamp - cue_time
         earliest = 0.0 if self._last_time is not None else max(0.0, cue_time - ctx.delta_time)
-        windows = {window.sample_seq: window for window in frame.windows
+        windows = {window.sample_seq: window for window in frame.event_windows
                    if window.source_epoch == self._input_epoch}
-        if observed.quality == "fresh":
-            windows.setdefault(observed.sample_seq, observed)
         accepted = {event.sample_seq: event for event in frame.events
                     if event.source_epoch == self._input_epoch}
         windows.update(accepted)
@@ -183,18 +242,9 @@ class OnsetRippleEffect(BaseEffect):
         ).digest()
         return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
-    @staticmethod
-    def _distance(positions, fronts, length, wrap):
-        distance = np.abs(positions - fronts[:, None])
-        if wrap:
-            distance %= length
-            np.minimum(distance, length - distance, out=distance)
-        return distance
-
     def process(self, ctx: EffectContext) -> PixelFrame:
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", 0.0)))
         motion = runtime_motion_interval(ctx, cue_time)
-        motion_time = motion.motion_time
         if self._last_time is not None and cue_time < self._last_time:
             self.reset()
         threshold = runtime_float(ctx, "onset_threshold", 0.35)
@@ -214,68 +264,70 @@ class OnsetRippleEffect(BaseEffect):
         color = runtime_rgb(ctx, "color", (1.0, 0.35, 0.08))
         sampler = ctx.mode_parameters.get("color_sampler")
         floor_color = color if sampler is None else sampler.sample_current(ctx)
+        structure = propagation, wrap
+        if self._propagation != structure:
+            self._waves = np.empty(0, dtype=_WAVE_DTYPE)
+            self._propagation = structure
+        initial_distance = self._distance_phase.value
+        distance = self._distance_phase.advance(motion.motion_time, speed)
+        birth_config = (replace(ctx, audio_input=None), width, decay, color)
         if self._last_time is None or cue_time > self._last_time:
-            if motion.cue_delta > 0.0 or not self._motion_history:
-                self._motion_history.append(motion)
+            interval_start = self._last_time if self._last_time is not None else motion.previous_cue_time
+            self._motion_history.append((interval_start, cue_time, initial_distance, distance,
+                                         self._birth_config or birth_config))
             max_age = ctx.audio_input.event_max_age_s if ctx.audio_input is not None else 0.0
-            while len(self._motion_history) > 1 and self._motion_history[0].cue_time < cue_time - max_age:
+            while len(self._motion_history) > 1 and self._motion_history[0][1] < cue_time - max_age:
                 self._motion_history.popleft()
+            born_waves = []
             for audio, event_strength, born, identity in self._births(ctx, threshold, cue_time):
-                birth_motion = next((interval for interval in reversed(self._motion_history)
-                                     if interval.previous_cue_time - 1e-9 <= born <= interval.cue_time + 1e-9), None)
-                if birth_motion is None:
+                interval = next((item for item in reversed(self._motion_history)
+                                 if item[0] - 1e-9 <= born <= item[1] + 1e-9), None)
+                if interval is None:
                     continue
+                start, end, previous_distance, end_distance, prior_config = interval
+                sample_ctx, birth_width, birth_decay, event_color = (
+                    birth_config if born >= cue_time - 1e-9 else prior_config)
                 bass, high = self._bands(audio)
                 loudness = audio.loudness or 0.0
                 strength = min(1.0, event_strength * (0.35 + 0.35 * loudness + 0.2 * bass + 0.1 * high))
                 self._event_index += 1
-                event_color = color
-                if sampler is not None:
-                    event_ctx = replace(ctx, audio_features=audio,
-                                        mode_parameters=dict(ctx.mode_parameters, cue_local_time=born))
-                    event_color = sampler.sample_event(event_ctx, ("onset_ripple", identity or self._event_index))
-                progress = ((born - birth_motion.previous_cue_time) / birth_motion.cue_delta
-                            if birth_motion.cue_delta > 0.0 else 1.0)
-                born_motion = (birth_motion.previous_motion_time
-                               + max(0.0, min(1.0, progress)) * birth_motion.motion_delta)
-                self._waves.append(_Wave(born, born_motion, strength,
-                                         self._event_origin(ctx, self._event_index), bass, high,
-                                         loudness, event_color, identity))
+                event_sampler = sample_ctx.mode_parameters.get("color_sampler")
+                if event_sampler is not None:
+                    event_ctx = replace(sample_ctx, audio_input=AudioInputFrame(features=audio),
+                                        mode_parameters=dict(sample_ctx.mode_parameters, cue_local_time=born))
+                    event_color = event_sampler.sample_event(event_ctx, ("onset_ripple", identity or self._event_index))
+                fraction = min(1.0, max(0.0, (born - start) / (end - start))) if end > start else 1.0
+                born_distance = previous_distance + fraction * (end_distance - previous_distance)
+                tint = (.5 + .5 * bass, .5 + .5 * loudness, .5 + .5 * high)
+                amplitude = tuple(channel * strength * weight for channel, weight in zip(event_color, tint))
+                born_waves.append((born, born_distance, self._event_origin(sample_ctx, self._event_index),
+                                   birth_width, birth_decay, amplitude))
+            if born_waves:
+                self._waves = np.concatenate((self._waves, np.array(born_waves, dtype=_WAVE_DTYPE)))
+        self._birth_config = birth_config
         self._last_time = cue_time
         targets = ctx.mode_parameters.get("strip_defs", ())
         max_length = max((target["pixel_count"] for target in targets), default=0)
-        self._waves = [wave for wave in self._waves if
-                       cue_time - wave.born <= decay * 8.0 and (
-                           wrap or (motion_time - wave.born_motion) * speed < width + max_length * (
-                               max(wave.origin, 1.0 - wave.origin) if propagation == "bidirectional"
-                               else 1.0 - wave.origin
-                           )
-                       )]
-        origins = np.array([wave.origin for wave in self._waves])
-        travel = np.array([(motion_time - wave.born_motion) * speed for wave in self._waves])
-        amplitudes = np.empty((len(origins), 3))
-        for index, wave in enumerate(self._waves):
-            decay_gain = wave.strength * math.exp(-max(0.0, cue_time - wave.born) / decay)
-            amplitudes[index] = (wave.color[0] * decay_gain * (0.5 + 0.5 * wave.bass),
-                                 wave.color[1] * decay_gain * (0.5 + 0.5 * wave.loudness),
-                                 wave.color[2] * decay_gain * (0.5 + 0.5 * wave.high))
+        travel = distance - self._waves["born_distance"]
+        age = cue_time - self._waves["born"]
+        active = age <= self._waves["decay"] * 8.0
+        if not wrap:
+            origin = self._waves["origin"]
+            furthest = np.maximum(origin, 1.0 - origin) if propagation == "bidirectional" else 1.0 - origin
+            active &= travel < self._waves["width"] + max_length * furthest
+        if not np.all(active):
+            self._waves = self._waves[active]
+            travel, age = travel[active], age[active]
+        ages = np.maximum(age, 0.0)
+        amplitudes = self._waves["amplitude"] * np.exp(-ages / self._waves["decay"])[:, None]
         strips = []
         rendered = {}
         for strip_def in targets:
             count = strip_def["pixel_count"]
             if count not in rendered:
-                value = np.broadcast_to(np.asarray(floor_color) * floor, (count, 3)).copy()
-                positions = np.arange(count) + 0.5
-                # Bound temporary geometry arrays without truncating active waves.
-                for first in range(0, len(origins), 256):
-                    part = slice(first, first + 256)
-                    centers = origins[part] * count
-                    distance = self._distance(positions, centers + travel[part], count, wrap)
-                    if propagation == "bidirectional":
-                        minus = self._distance(positions, centers - travel[part], count, wrap)
-                        np.minimum(distance, minus, out=distance)
-                    shape = np.maximum(0, 1 - distance / width)
-                    value += np.einsum("wp,wc->pc", shape, amplitudes[part])
+                value = _triangle_field(count, self._waves["origin"] * count, travel, self._waves["width"], amplitudes,
+                                        wrap, propagation == "bidirectional")
+                value += np.asarray(floor_color) * floor
                 np.minimum(1, value * ctx.intensity, out=value)
                 rendered[count] = [tuple(rgb) for rgb in value.tolist()]
             strips.append(DigitalStrip(strip_def["id"], count, list(rendered[count])))
@@ -283,12 +335,13 @@ class OnsetRippleEffect(BaseEffect):
         return PixelFrame(ctx.timestamp, ctx.sequence, strips, zones)
 
     def reset(self) -> None:
-        self._waves.clear()
-        self._previous_peak = False
-        self._previous_onset = 0.0
+        self._waves = np.empty(0, dtype=_WAVE_DTYPE)
         self._last_time = None
         self._event_index = 0
         self._input_epoch = None
         self._input_sample = -1
         self._observed_onset = None
         self._motion_history.clear()
+        self._distance_phase.reset()
+        self._birth_config = None
+        self._propagation = None

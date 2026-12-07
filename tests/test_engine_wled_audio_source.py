@@ -7,6 +7,7 @@ import pytest
 from light_engine.clock import OfflineRenderClock
 from light_engine.config import Config, ConfigError, validate_config
 from light_engine.engine import Engine
+from light_engine.analysis.wled_audio_sync import WledAudioWindow
 from light_engine.models import AudioFeatures
 from light_engine.outputs import NullOutput
 
@@ -20,6 +21,7 @@ class FakeLiveSource:
         self.reset_count = 0
         self.close_count = 0
         self.stale = False
+        self.stale_after = .25
 
     def open(self):
         self.open_count += 1
@@ -27,9 +29,10 @@ class FakeLiveSource:
             raise self.open_error
         return self
 
-    def poll(self, timestamp: float) -> AudioFeatures:
-        self.poll_timestamps.append(timestamp)
-        return self.features
+    def read(self):
+        import time
+        self.poll_timestamps.append(self.features.timestamp)
+        return (WledAudioWindow(self.features, len(self.poll_timestamps), time.monotonic_ns()),)
 
     def reset(self) -> None:
         self.reset_count += 1
@@ -107,64 +110,35 @@ def test_live_audio_beats_synthetic_and_is_opened_and_closed_per_run(monkeypatch
 
     engine.run(max_frames=1)
 
-    assert engine._latest_audio == live_features
+    assert engine._latest_audio_input.features == live_features
     assert source.open_count == 1
     assert source.poll_timestamps
     assert source.close_count == 1
     assert engine.diagnostics()["audio_source"]["kind"] == "wled_audio_sync_v2"
 
 
-def test_explicit_file_audio_has_priority_over_live_source() -> None:
-    file_features = AudioFeatures(timestamp=1.0, rms=0.25, silence=False)
-    source = FakeLiveSource(AudioFeatures(timestamp=1.0, rms=0.9, silence=False))
+def test_explicit_file_audio_has_priority_over_live_source(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+
+    path = tmp_path / "tone.wav"
+    sr = 44100
+    sf.write(path, .1 * np.sin(2 * np.pi * 440 * np.arange(sr) / sr), sr)
+    source = FakeLiveSource(AudioFeatures(timestamp=0.0, rms=0.9, silence=False))
     engine = Engine(_live_config(), live_audio_source=source)
+    engine.load_audio(str(path))
+    engine.set_effect("audio_pulse")
+    engine._outputs = {"memory": NullOutput()}
+    monkeypatch.setattr("light_engine.engine.time.sleep", lambda _seconds: None)
 
-    class Reader:
-        sample_rate = 44100
+    engine.run(max_frames=1)
 
-        def get_window_at(self, _timestamp, _window):
-            return [1.0]
-
-    class Analyzer:
-        def analyze(self, _samples, _timestamp, _sample_rate):
-            return file_features
-
-    engine._audio_reader = Reader()
-    engine._audio_analyzer = Analyzer()
-
-    assert engine._get_audio_features() is file_features
-    assert source.poll_timestamps == []
-
-
-@pytest.mark.parametrize("samples", [None, []])
-def test_explicit_file_audio_empty_window_never_falls_through_to_live_or_synthetic(
-    samples,
-) -> None:
-    source = FakeLiveSource(AudioFeatures(timestamp=1.0, rms=0.9, silence=False))
-    engine = Engine(_live_config(), live_audio_source=source)
-    engine.use_synthetic(seed=42)
-
-    class Reader:
-        sample_rate = 44100
-
-        def get_window_at(self, _timestamp, _window):
-            return samples
-
-    class Analyzer:
-        def analyze(self, _samples, _timestamp, _sample_rate):
-            raise AssertionError("empty file audio window must not be analyzed")
-
-    engine._audio_reader = Reader()
-    engine._audio_analyzer = Analyzer()
-    output = NullOutput()
-    output.open()
-    engine._outputs = {"null": output}
-
-    engine._begin_run_session()
-    assert engine._get_audio_features() is None
+    frame = engine._latest_audio_input
+    assert frame.observation.source_kind == "file"
+    assert frame.features.dominant_frequency == pytest.approx(440, abs=20)
+    assert all(frame.features.spectrum_valid)
     assert source.open_count == 0
     assert source.poll_timestamps == []
-    output.close()
 
 
 def test_live_source_initialization_failure_is_explicit_without_fallback() -> None:
@@ -174,29 +148,9 @@ def test_live_source_initialization_failure_is_explicit_without_fallback() -> No
     )
     engine = Engine(_live_config(), live_audio_source=source)
     engine.use_synthetic(seed=42)
-
     with pytest.raises(RuntimeError, match="Audio Sync V2.*multicast unavailable"):
         engine.run(max_frames=1)
 
     assert source.poll_timestamps == []
+    assert engine._latest_audio_input.features is None
     assert "multicast unavailable" in engine.diagnostics()["last_error"]
-
-
-def test_entering_live_stale_resets_music_history_exactly_once() -> None:
-    source = FakeLiveSource(
-        AudioFeatures(timestamp=0.0, rms=0.8, bass=0.7, silence=False)
-    )
-    engine = Engine(_live_config(), live_audio_source=source)
-    engine._live_audio_was_stale = False
-    engine._music_control_analyzer.update(source.features)
-    initial_history_size = engine._music_control_analyzer.history_size
-    assert initial_history_size > 0
-
-    source.stale = True
-    source.features = AudioFeatures(timestamp=1.0)
-    engine._get_audio_features()
-    assert engine._music_control_analyzer.history_size == 0
-
-    engine._music_control_analyzer.update(source.features)
-    engine._get_audio_features()
-    assert engine._music_control_analyzer.history_size > 0

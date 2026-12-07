@@ -1,6 +1,6 @@
 import pytest
 
-from light_engine.models import AudioFeatures, EffectContext, MusicControlState
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, MusicControlState
 from light_engine.show import AudioModulationChannelSpec, AudioModulationSpec
 from light_engine.show.audio_modulation import CueAudioModulator
 
@@ -16,7 +16,7 @@ def _channel(source: str, *, smoothing_seconds: float = 0.0) -> AudioModulationC
 
 
 def _ctx(*, music: MusicControlState | None = None, audio: AudioFeatures | None = None, dt: float = 0.1) -> EffectContext:
-    return EffectContext(timestamp=1.0, delta_time=dt, music_control_state=music, audio_features=audio)
+    return EffectContext(timestamp=1.0, delta_time=dt, audio_input=AudioInputFrame(music=music, features=audio))
 
 
 def test_formula_uses_signed_source_range_and_channel_bounds() -> None:

@@ -8,7 +8,7 @@ from light_engine.cli import _configure_engine_show
 from light_engine.config import Config
 from light_engine.engine import Engine
 from light_engine.effects import create_effect
-from light_engine.models import AudioFeatures, EffectContext, MusicControlState, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, EffectContext, MusicControlState, VideoFeatures
 from light_engine.show.compositor import black_base_frame
 
 
@@ -19,8 +19,7 @@ def _mapped(image, rms):
     video = VideoAnalyzer(config).analyze(image, 1)
     ctx = EffectContext(
         timestamp=1, delta_time=1, sequence=1, video_features=video,
-        audio_features=AudioFeatures(timestamp=1, rms=rms, silence=rms == 0),
-        music_control_state=MusicControlState(timestamp=1),
+        audio_input=AudioInputFrame(features=AudioFeatures(timestamp=1, rms=rms, silence=rms == 0), music=MusicControlState(timestamp=1)),
         mode_parameters={"strip_defs": engine._strip_defs, "zone_defs": engine._zone_defs},
     )
     base = black_base_frame(timestamp=1, sequence=1, analog_zones=engine._layout.zones,

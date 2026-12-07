@@ -12,9 +12,11 @@ from light_engine.effects.base import (
     BaseEffect,
     apply_common_intensity,
     runtime_float,
+    runtime_motion_time,
     runtime_rgb,
     runtime_str,
 )
+from light_engine.motion import LocalPhase
 from light_engine.models import (
     DigitalStrip,
     EffectContext,
@@ -38,7 +40,8 @@ class BreathEffect(BaseEffect):
             "effects.breath.min_brightness",
             config.get("system.smoothing.min_brightness", 0.01),
         )
-        self._phase = 0.0
+        self._elapsed = 0.0
+        self._phase = LocalPhase()
 
     def process(self, ctx: EffectContext) -> PixelFrame:
         period = max(0.001, runtime_float(ctx, "period", self._period))
@@ -46,12 +49,13 @@ class BreathEffect(BaseEffect):
         waveform = runtime_str(ctx, "waveform", "sine")
         r, g, b = runtime_rgb(ctx, "color", self._color)
 
-        self._phase += ctx.delta_time
-        phase = float(ctx.mode_parameters.get("cue_local_time", self._phase))
-        cycle = (phase / period) % 1.0
+        self._elapsed += ctx.delta_time
+        cue_time = float(ctx.mode_parameters.get("cue_local_time", self._elapsed))
+        phase = self._phase.advance(runtime_motion_time(ctx, cue_time), 1.0 / period)
+        cycle = phase % 1.0
         if waveform == "sine":
             # Keep the historical phase and arithmetic exactly for the default.
-            t = (math.sin(2 * math.pi * phase / period) + 1) / 2
+            t = (math.sin(2 * math.pi * phase) + 1) / 2
         else:
             triangle = 1.0 - abs(2.0 * ((cycle + 0.25) % 1.0) - 1.0)
             t = triangle if waveform == "triangle" else triangle * triangle * (3.0 - 2.0 * triangle)
@@ -81,7 +85,8 @@ class BreathEffect(BaseEffect):
         )
 
     def reset(self) -> None:
-        self._phase = 0.0
+        self._elapsed = 0.0
+        self._phase.reset()
 
 
 def validate_breath_params(values: Mapping[str, Any]) -> Mapping[str, Any]:

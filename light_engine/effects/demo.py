@@ -11,12 +11,14 @@ class DemoEffect(BaseEffect):
     def __init__(self, name: str = "demo"):
         super().__init__(name)
         config = Config.get_instance()
-        self._cycle_interval = config.get("effects.demo.cycle_interval", 10.0)
+        self._default_interval = config.get("effects.demo.cycle_interval", 10.0)
+        self._cycle_interval = None
         effect_names = config.get(
             "effects.demo.effects",
             ["static", "breath", "color_wave", "chase", "audio_pulse", "spectrum"],
         )
         self._effect_names: list[str] = list(effect_names)
+        self._default_effects = tuple(effect_names)
         self._current_index = 0
         self._elapsed = 0.0
         self._effects: list[BaseEffect] = []
@@ -33,31 +35,27 @@ class DemoEffect(BaseEffect):
         if not self._effects:
             self._effects = [create_effect("static")]
 
-    def _apply_runtime_parameters(self, ctx: EffectContext) -> None:
-        self._cycle_interval = max(
-            0.001, runtime_float(ctx, "cycle_interval", self._cycle_interval)
-        )
-        effect_names = list(runtime_param(ctx, "effects", self._effect_names))
+    def process(self, ctx: EffectContext) -> PixelFrame:
+        interval = max(0.001, runtime_float(ctx, "cycle_interval", self._default_interval))
+        effect_names = list(runtime_param(ctx, "effects", self._default_effects))
+        first_render = self._cycle_interval is None
+        if first_render:
+            self._cycle_interval = interval
         if effect_names != self._effect_names:
             self._effect_names = effect_names
             self._current_index = 0
-            self._elapsed = 0.0
+            self._elapsed = ctx.delta_time if first_render else 0.0
             self._init_effects()
-
-    @property
-    def current_effect_name(self) -> str:
-        if self._effects:
-            return self._effects[self._current_index].name
-        return "unknown"
-
-    def process(self, ctx: EffectContext) -> PixelFrame:
-        self._apply_runtime_parameters(ctx)
-        self._elapsed += ctx.delta_time
+            self._cycle_interval = interval
+        else:
+            self._elapsed += ctx.delta_time
         if self._elapsed >= self._cycle_interval:
             self._elapsed = 0.0
             self._current_index = (self._current_index + 1) % len(self._effects)
             self._effects[self._current_index].reset()
-
+        if interval != self._cycle_interval:
+            self._elapsed *= interval / self._cycle_interval
+            self._cycle_interval = interval
         if not self._effects:
             return PixelFrame(timestamp=ctx.timestamp, sequence=ctx.sequence)
 
@@ -66,8 +64,15 @@ class DemoEffect(BaseEffect):
         frame.metadata["demo_progress"] = round(self._elapsed / self._cycle_interval, 2)
         return frame
 
+    @property
+    def current_effect_name(self) -> str:
+        if self._effects:
+            return self._effects[self._current_index].name
+        return "unknown"
+
     def reset(self) -> None:
         self._current_index = 0
         self._elapsed = 0.0
+        self._cycle_interval = None
         for eff in self._effects:
             eff.reset()

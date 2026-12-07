@@ -8,6 +8,7 @@ from light_engine.effects.comet import CometEffect
 from light_engine.effects.heat_fire import HeatFireEffect
 from light_engine.effects.history_stream import HistoryStreamEffect
 from light_engine.effects.onset_ripple import OnsetRippleEffect
+from tests.audio_frames import sampled_audio
 from light_engine.models import AudioFeatures, EffectContext
 from light_engine.motion import MotionInterval
 
@@ -29,7 +30,7 @@ def _context(
         delta_time=delta_time,
         sequence=1,
         speed=speed,
-        audio_features=audio,
+        audio_input=sampled_audio(cue_time, audio),
         motion=MotionInterval(
             previous_motion_time=previous_motion_time,
             motion_time=motion_time,
@@ -66,7 +67,7 @@ def _direct_context(
         delta_time=max(cue_time, 0.1),
         sequence=1,
         speed=speed,
-        audio_features=audio,
+        audio_input=sampled_audio(cue_time, audio),
         mode_parameters={
             "cue_local_time": cue_time,
             "strip_defs": ({"id": "path", "pixel_count": pixel_count},),
@@ -201,7 +202,7 @@ def test_history_dynamic_down_up_pause_and_resume_advance_motion_steps_only() ->
     assert effect._last_steps["path"] == 5
     assert paused.strips[0].pixels == fast.strips[0].pixels
     assert resumed.strips[0].pixels[0] == (1.0, 0.0, 0.0)
-    assert resumed.strips[0].pixels[1:6] == [(0.4, 0.0, 0.0)] + [(0.0, 0.0, 0.0)] * 3 + [(0.2, 0.0, 0.0)]
+    assert resumed.strips[0].pixels[1:6] == [(0.4, 0.0, 0.0)] + [(0.2, 0.0, 0.0)] * 4
 
 
 def test_history_timeline_samples_real_wall_crossings_and_is_vfr_equivalent() -> None:
@@ -358,8 +359,8 @@ def test_ripple_propagates_on_motion_age_but_decays_on_real_age() -> None:
         )
     )
 
-    assert effect._waves[0].born == 0.0
-    assert effect._waves[0].born_motion == 0.0
+    assert effect._waves[0]["born"] == 0.0
+    assert effect._waves[0]["born_distance"] == 0.0
     assert _lit_indices(paused) == _lit_indices(born)
     assert max(paused.strips[0].pixels[0]) < max(born.strips[0].pixels[0])
     assert resumed.strips[0].pixels[2][0] > born.strips[0].pixels[2][0]
@@ -406,7 +407,7 @@ def test_ripple_random_bidirectional_wrap_replays_with_motion_clock() -> None:
     left = OnsetRippleEffect(seed=88)
     right = OnsetRippleEffect(seed=88)
     assert render(left) == render(right)
-    assert left._waves[0].origin == right._waves[0].origin
+    assert left._waves[0]["origin"] == right._waves[0]["origin"]
     assert len(left._waves) == len(right._waves) == 1
 
 

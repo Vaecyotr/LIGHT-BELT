@@ -69,6 +69,7 @@ class HeatFireEffect(BaseEffect):
         self._heat: dict[str, list[float]] = {}
         self._strip_ticks: dict[str, int] = {}
         self._last_target_tick = 0
+        self._simulation_parameters = None
 
     def _rng(self, strip_id: str, tick: int) -> random.Random:
         digest = hashlib.sha256(f"{self._seed}:{strip_id}:{tick}".encode()).digest()
@@ -106,6 +107,9 @@ class HeatFireEffect(BaseEffect):
         spark_strength = runtime_float(ctx, "spark_strength", 0.9)
         diffusion = runtime_float(ctx, "diffusion", 0.35)
         spark_zone = runtime_int(ctx, "spark_zone_px", 3)
+        parameters = cooling, spark_rate, spark_strength, diffusion, spark_zone
+        interval_parameters = self._simulation_parameters or parameters
+        self._simulation_parameters = parameters
         color = runtime_rgb(ctx, "color", (1.0, 0.32, 0.04))
         observed_fraction = min(1.0, ctx.delta_time / motion.cue_delta) if motion.cue_delta > 0.0 else 0.0
         recent_ticks = math.ceil(observed_fraction * motion.motion_delta * self.STEP_HZ - 1e-9)
@@ -122,7 +126,7 @@ class HeatFireEffect(BaseEffect):
                 self._strip_ticks[strip_id] = live_start_tick
             heat = self._heat[strip_id]
             for tick in range(self._strip_ticks[strip_id], target_tick):
-                self._step(heat, self._rng(strip_id, tick), cooling, spark_rate, spark_strength, diffusion, spark_zone)
+                self._step(heat, self._rng(strip_id, tick), *interval_parameters)
             self._strip_ticks[strip_id] = target_tick
             pixels = []
             for value in heat:
@@ -136,6 +140,7 @@ class HeatFireEffect(BaseEffect):
         return PixelFrame(ctx.timestamp, ctx.sequence, strips, zones)
 
     def reset(self) -> None:
+        self._simulation_parameters = None
         self._heat.clear()
         self._strip_ticks.clear()
         self._last_target_tick = 0

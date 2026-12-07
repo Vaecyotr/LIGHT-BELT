@@ -189,7 +189,7 @@ def test_engine_show_runtime_derives_deterministic_music_control_sequence(monkey
     assert [state_values(state) for state in actual] == [
         state_values(state) for state in expected
     ]
-    assert engine._music_control_analyzer.history_size <= engine._music_control_analyzer.history_bound
+    assert engine._audio._music.history_size <= engine._audio._music.history_bound
 
 
 def test_fixed_cue_observes_engine_music_control_state_without_adaptive_selection(monkeypatch):
@@ -255,7 +255,7 @@ def test_no_audio_show_runtime_keeps_music_control_state_none(monkeypatch):
 
     assert captured[0].audio_features is None
     assert captured[0].music_control_state is None
-    assert engine._latest_music_control_state is None
+    assert engine._latest_audio_input.music is None
 
 
 def test_repeated_timestamp_does_not_advance_music_control_state(monkeypatch):
@@ -265,7 +265,6 @@ def test_repeated_timestamp_does_not_advance_music_control_state(monkeypatch):
 
     engine.run(max_frames=2)
 
-    expected = MusicControlAnalyzer()
-    expected.update(audio_features_at(0.05))
     assert len(captured) == 1
-    assert engine._music_control_analyzer.history_size == expected.history_size
+    assert engine._latest_audio_input.observation.sample_seq == 1
+    assert engine._latest_audio_input.events == ()

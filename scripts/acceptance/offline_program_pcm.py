@@ -55,7 +55,7 @@ class OfflineProgramPCM:
         self.music = None
         self.frame = None
         self.owner = ManagedAudioInput(
-            config, clock_ns=lambda: round(clock() * 1e9), render_fade=False,
+            config, clock_ns=lambda: round(clock() * 1e9),
             capture_factory=lambda **kwargs: OfflineCapture(samples=samples, clock=clock, **kwargs))
         self.owner.configure("auto", {"kind": "program_pcm", "device": "offline-original-media",
                                       "monitor_stream": 0, "sample_rate": rate,
@@ -64,8 +64,8 @@ class OfflineProgramPCM:
     def read(self):
         return self.read_frame().features
 
-    def read_frame(self):
-        self.frame = self.owner.read(self.clock())
+    def read_frame(self, *, acquire=True, accept_events=True):
+        self.frame = self.owner.read(self.clock(), acquire=acquire, accept_events=accept_events)
         self.music = self.frame.music
         status = self.owner.status()
         if status["quality"] == "fault":

@@ -4,6 +4,7 @@ import json
 import math
 import re
 import subprocess
+from statistics import fmean
 
 import pytest
 
@@ -26,11 +27,15 @@ _REVISED_VIDEO_METRICS = {
     },
 }
 
-_VECTORIZED_RIPPLE_CUES = (
+_REVISED_MOTION_ROUNDING_CUES = (
     "AUD_onset_floor_modulation",
     "FX_onset_ripple_CONTRAST_wave_speed_high",
     "FX_onset_ripple_CONTRAST_wave_speed_low",
     "FX_onset_ripple_IDENTITY",
+    "FX_color_wave_CONTRAST_hue_span_high",
+    "FX_color_wave_CONTRAST_hue_span_low",
+    "FX_color_wave_IDENTITY",
+    "MOD_breath_min_brightness",
 )
 
 
@@ -50,6 +55,38 @@ def _assert_rounding_equivalent(actual, expected, path):
         assert actual == expected, path
 
 
+def _modulated_breath_reference():
+    """Independent result for the 12 s uniform breath cue at 10 Hz."""
+    frames = []
+    phase = 0.0
+    for index in range(120):
+        # A beat every 500 ms selects strength .9; other windows carry .2.
+        # With one smoothing interval per sample, the common speed and
+        # intensity are .58 and 1.56. Constant energy .65 gives gain 1.21.
+        rate = 1.56 if index % 5 == 0 else .58
+        if index:
+            phase += .1 * rate
+        brightness = .1 + .9 * (1 + math.sin(math.tau * phase / 3)) / 2
+        frames.append(tuple(min(1., min(1., c * brightness * rate) * 1.21)
+                            for c in (.02, .65, 1.0)))
+    luma = [sum(c * weight for c, weight in zip(frame, (.2126, .7152, .0722)))
+            for frame in frames]
+    phase_indices = {
+        str(p): [i for i in range(len(frames)) if i // 20 % 4 == p] for p in range(4)
+    }
+    temporal = [fmean(abs(a - b) for a, b in zip(earlier, later))
+                for earlier, later in zip(frames, frames[1:])]
+    return {
+        "brightness_max": max(luma), "brightness_min": min(luma),
+        "mean_brightness_max": max(luma), "mean_brightness_min": min(luma),
+        "phase_mean_brightness": {p: fmean(luma[i] for i in ids) for p, ids in phase_indices.items()},
+        "phase_mean_rgb": {p: [fmean(frames[i][c] for i in ids) for c in range(3)]
+                           for p, ids in phase_indices.items()},
+        "temporal_distance_max": max(temporal), "temporal_distance_mean": fmean(temporal),
+        "unique_frame_count": len({tuple(round(c * 255) for c in frame) for frame in frames}),
+    }
+
+
 @pytest.fixture(scope="session")
 def single_strip_regeneration(tmp_path_factory):
     from scripts.acceptance.generate_single_strip_acceptance_campaign import generate
@@ -66,7 +103,7 @@ def assert_campaign_evidence():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
     def compare(generated_path, recorded_path, *, revised_video_colors=False,
-                revised_history_capture=False, vectorized_ripple=False):
+                revised_history_capture=False, revised_motion=False):
         actual = json.loads(generated_path.read_text(encoding="utf-8"))
         expected = json.loads(recorded_path.read_text(encoding="utf-8"))
         assert actual.pop("generated_from_head") == head
@@ -96,15 +133,26 @@ def assert_campaign_evidence():
                         assert measure["all_black_fraction"] < 1
                     else:
                         assert math.isfinite(measure) and measure > 0
-        if vectorized_ripple:
-            # Vector accumulation preserves the envelope but changes float64
-            # rounding. The campaign still checks repeat generation byte for byte.
-            for cue in _VECTORIZED_RIPPLE_CUES:
+        if revised_motion:
+            for cue in _REVISED_MOTION_ROUNDING_CUES:
                 measure = actual["cue_metrics"].pop(cue)
                 archived = expected["cue_metrics"].pop(cue)
                 for row in (measure, archived):
                     assert re.fullmatch(r"[0-9a-f]{64}", row.pop("digest_sha256")), cue
                 _assert_rounding_equivalent(measure, archived, ("cue_metrics", cue))
+            for key in ("color_wave:hue_span", "onset_ripple:wave_speed"):
+                _assert_rounding_equivalent(actual["ab_sequence_distances"].pop(key),
+                                            expected["ab_sequence_distances"].pop(key),
+                                            ("ab_sequence_distances", key))
+            cue = "AUD_common_modulation"
+            measure = actual["cue_metrics"].pop(cue)
+            archived = expected["cue_metrics"].pop(cue)
+            for row in (measure, archived):
+                assert re.fullmatch(r"[0-9a-f]{64}", row.pop("digest_sha256")), cue
+            for name, value in _modulated_breath_reference().items():
+                _assert_rounding_equivalent(measure.pop(name), value, (cue, name))
+                archived.pop(name)
+            assert measure == archived
         assert actual == expected
 
     return compare

@@ -27,7 +27,7 @@ from light_engine.config import Config, load_yaml
 from light_engine.effects import list_effect_registrations
 from light_engine.effects import scalar_source as scalar_module
 from light_engine.mapping import Layout
-from light_engine.models import AudioFeatures, EffectContext, MusicControlState, VideoFeatures
+from light_engine.models import AudioInputFrame, AudioFeatures, AudioObservation, EffectContext, MusicControlState, VideoFeatures
 from light_engine.show import (
     CueRenderJob,
     ShowRuntime,
@@ -598,9 +598,9 @@ def _scalar_source_machine_evidence() -> list[dict[str, Any]]:
             missing_sample = source.sample(missing_ctx)
         else:
             audio = spectrum_audio if source_name.startswith("audio.spectrum[") else base_audio
-            available_ctx = EffectContext(timestamp=0.0, delta_time=0.1, sequence=1, audio_features=audio)
+            available_ctx = EffectContext(timestamp=0.0, delta_time=0.1, sequence=1, audio_input=AudioInputFrame(features=audio))
             injected = source.sample_optional(available_ctx)
-            missing_ctx = EffectContext(timestamp=0.0, delta_time=0.1, sequence=2, audio_features=None)
+            missing_ctx = EffectContext(timestamp=0.0, delta_time=0.1, sequence=2)
             missing_optional = source.sample_optional(missing_ctx)
             missing_sample = source.sample(missing_ctx)
         observed = source.sample_optional(available_ctx)
@@ -1042,9 +1042,8 @@ def _fusion_factorial_probe(cue: Any, declaration_index: int, resolver: TargetRe
                 timestamp=cue.start + local_time,
                 delta_time=0.1,
                 sequence=sample,
-                audio_features=audio_features,
+                audio_input=AudioInputFrame(features=audio_features, music=_music_state(local_time)),
                 video_features=video_features,
-                music_control_state=_music_state(local_time),
             ))
             strip = next(item for item in contribution.digital if item.strip_id == TARGET_ID)
             pixels = [[float(channel) for channel in pixel] for pixel in strip.pixels]
@@ -1109,7 +1108,17 @@ def _metrics_for_rows(show_path: Path, rows: list[dict[str, Any]], *, fps: int =
                     dominant_magnitude=1000.0,
                 )
             video_features = None if row["cue_id"] == "VID_COLOR_fallback" else _video_features(local_time)
-            ctx = EffectContext(timestamp=timestamp, delta_time=1.0 / fps, sequence=sample, audio_features=audio_features, video_features=video_features, music_control_state=_music_state(local_time))
+            music = _music_state(local_time)
+            audio_input = AudioInputFrame(features=audio_features, music=music)
+            if audio_features is not None:
+                peak = bool(audio_features.peak and not audio_features.silence)
+                window = AudioObservation(audio_features, source_kind="synthetic", sample_seq=sample,
+                                          media_time_s=timestamp, beat_event=peak,
+                                          event_id=f"0:{sample}" if peak else None)
+                audio_input = AudioInputFrame(window, audio_features, music, (window,) if peak else (),
+                                              windows=(window,), event_windows=(window,))
+            ctx = EffectContext(timestamp=timestamp, delta_time=1.0 / fps, sequence=sample,
+                                audio_input=audio_input, video_features=video_features)
             contribution = job.render(ctx)
             strip = next(item for item in contribution.digital if item.strip_id == TARGET_ID)
             pixels = [[float(channel) for channel in pixel] for pixel in strip.pixels]

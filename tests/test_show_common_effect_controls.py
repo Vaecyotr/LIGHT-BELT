@@ -6,7 +6,7 @@ import pytest
 
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
-from light_engine.models import AudioFeatures, DigitalStrip, EffectContext, PixelFrame
+from light_engine.models import AudioInputFrame, AudioFeatures, DigitalStrip, EffectContext, PixelFrame
 from light_engine.show import (
     AudioModulationChannelSpec,
     AudioModulationSpec,
@@ -185,7 +185,7 @@ def _render_context(effect_spec: EffectSpec, *, base_speed: float = 2.0) -> Effe
             timestamp=1.0,
             delta_time=0.1,
             sequence=1,
-            audio_features=AudioFeatures(timestamp=1.0, rms=1.0, silence=False),
+            audio_input=AudioInputFrame(features=AudioFeatures(timestamp=1.0, rms=1.0, silence=False)),
             speed=base_speed,
             intensity=4.0,
         )

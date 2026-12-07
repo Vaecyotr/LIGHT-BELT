@@ -9,7 +9,7 @@ import pytest
 from light_engine.effects import validate_effect_params
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
-from light_engine.models import AudioFeatures, DigitalStrip, EffectContext, PixelFrame
+from light_engine.models import AudioInputFrame, AudioFeatures, DigitalStrip, EffectContext, PixelFrame
 from light_engine.show import (
     AudioModulationChannelSpec,
     AudioModulationSpec,
@@ -82,7 +82,7 @@ def _ctx(
         timestamp=timestamp,
         delta_time=delta,
         sequence=round(timestamp / delta) if timestamp else 0,
-        audio_features=None if value is None else _audio(value, **(raw or {})),
+        audio_input=AudioInputFrame(features=None if value is None else _audio(value, **(raw or {}))),
         mode_parameters={"cue_progress": progress},
     )
 

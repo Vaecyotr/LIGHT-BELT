@@ -30,7 +30,7 @@ from light_engine.outputs import NullOutput
 from light_engine.outputs.ddp_output import DdpOutput
 from light_engine.show import compositor
 from scripts.acceptance.offline_program_pcm import OfflineProgramPCM
-from scripts.acceptance.replay_program_features import StoredProgramFeatures
+from scripts.acceptance.replay_program_features import AUDIO_ANALYSIS, StoredProgramFeatures
 
 
 STRIP_ORDER = ("strip_11", "strip_12", "strip_21", "strip_22", "strip_31",
@@ -38,7 +38,6 @@ STRIP_ORDER = ("strip_11", "strip_12", "strip_21", "strip_22", "strip_31",
 CELL_WIDTH = 12
 WIDTH, HEIGHT = 1280, 720
 SAMPLING = "t=n/30, replay from zero; Engine production analysis schedules and context dt"
-AUDIO_ANALYSIS = "ManagedAudioInput program_pcm; causal50ms window/25ms hop; actual stereo managed-spectrum DSP"
 PCM_MODEL = "48kHz stereo signed16; complete20ms blocks end<=media_time; unity gain/no drops/no PA latency"
 
 
@@ -231,10 +230,10 @@ def render(args):
             trace.write(json.dumps({
                 "timestamp": frame.timestamp, "sequence": frame.sequence,
                 "composition": current.get("composition", []),
-                "audio": asdict(engine._latest_audio) if engine._latest_audio else None,
+                "audio": asdict(engine._latest_audio_input.features) if engine._latest_audio_input.features else None,
                 "video": asdict(engine._latest_video) if engine._latest_video else None,
-                "music_control": asdict(engine._latest_music_control_state)
-                if engine._latest_music_control_state else None,
+                "music_control": asdict(engine._latest_audio_input.music)
+                if engine._latest_audio_input.music else None,
                 "audio_input": asdict(engine._latest_audio_input) if engine._latest_audio_input else None,
                 "audio_source": pcm.owner.status(),
                 "frame_metadata": current["logical"].metadata,
@@ -269,7 +268,7 @@ def render(args):
         "audio": str(audio.resolve()), "audio_sha256": audio_hash,
         "profile": str(args.profile.resolve()), "effective_config": config.to_dict(),
         "sampling": SAMPLING,
-        "audio_analysis": AUDIO_ANALYSIS,
+        "audio_analysis": pcm.audio_analysis if stored_source else AUDIO_ANALYSIS,
         "pcm_capture_model": PCM_MODEL,
         "features_from": str(args.features_from.resolve()) if args.features_from else None,
         "audio_features_from": str(args.audio_features_from.resolve()) if args.audio_features_from else None,

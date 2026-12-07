@@ -2,7 +2,7 @@ import pytest
 
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
-from light_engine.models import DigitalStrip, EffectContext, MusicControlState, PixelFrame, RGBCCTColor, ZoneOutput
+from light_engine.models import AudioInputFrame, DigitalStrip, EffectContext, MusicControlState, PixelFrame, RGBCCTColor, ZoneOutput
 from light_engine.show import (
     AudioModulationChannelSpec,
     AudioModulationSpec,
@@ -43,7 +43,7 @@ def _channel(source: str) -> AudioModulationChannelSpec:
 
 
 def _ctx(*, state: MusicControlState | None = None) -> EffectContext:
-    return EffectContext(timestamp=1.0, delta_time=0.1, sequence=7, speed=2.0, intensity=3.0, music_control_state=state)
+    return EffectContext(timestamp=1.0, delta_time=0.1, sequence=7, speed=2.0, intensity=3.0, audio_input=AudioInputFrame(music=state))
 
 
 def test_fixed_effect_stays_fixed_while_all_channels_modulate_cue_output() -> None:

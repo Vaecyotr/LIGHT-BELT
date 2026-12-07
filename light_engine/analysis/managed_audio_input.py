@@ -11,6 +11,9 @@ from typing import Callable
 import numpy as np
 
 from light_engine.analysis.audio import AudioAnalyzer
+from light_engine.analysis.audio_delivery import (
+    AudioBatch, AudioTransition, event_window, file_hold_seconds, observation_at, pcm_timing, project_audio, project_transients,
+)
 from light_engine.analysis.music_control import MusicControlAnalyzer
 from light_engine.analysis.pulse_capture import ParecCapture
 from light_engine.analysis.source_selector import AudioSourceSelector
@@ -25,21 +28,8 @@ _PCM_CAPABILITIES = ("loudness", "pcm_rms", "bass_mid_treble", "spectrum16",
 _WLED_CAPABILITIES = ("loudness", "raw_level", "spectrum16", "dominant_frequency", "beat_event")
 
 
-def project_audio_transition(features, music, gain):
-    """Ramp only render inputs, leaving source evidence and tempo untouched."""
-    features = replace(features, loudness=features.loudness * gain,
-                       bass=features.bass * gain, mid=features.mid * gain,
-                       treble=features.treble * gain,
-                       spectrum=tuple(band * gain for band in features.spectrum))
-    if music is not None:
-        music = replace(music, energy=music.energy * gain,
-                        bass_ambient=music.bass_ambient * gain,
-                        bass_pulse=music.bass_pulse * gain)
-    return features, music
-
-
 class ManagedAudioInput:
-    """Select and analyze one source while preserving legacy feature outputs.
+    """Own the selected input resource and analyze its observed windows.
 
     ``target`` accepts ``{"kind": "file", "path": ...}``, PulseAudio
     targets (``phone_pcm``, ``program_pcm``, or ``monitor``) with ``device``
@@ -54,15 +44,18 @@ class ManagedAudioInput:
         clock_ns: Callable[[], int] = time.monotonic_ns,
         capture_factory: Callable[..., ParecCapture] = ParecCapture,
         wled_factory: Callable[..., WledAudioSyncV2Source] = WledAudioSyncV2Source,
-        render_fade: bool = True,
+        standalone_receiver: WledAudioSyncV2Source | None = None,
     ) -> None:
         self._config = config or Config.get_instance()
         self._clock_ns = clock_ns
         self._capture_factory = capture_factory
         self._wled_factory = wled_factory
-        self._render_fade = render_fade
+        self._standalone_receiver = standalone_receiver
         stale_ms = self._config.get("system.audio.source.stale_after_ms", 250)
-        self._selector = AudioSourceSelector(stale_after_ms=stale_ms, clock_ns=clock_ns)
+        self._stale_ns = round(stale_ms * 1e6)
+        self._window_size, self._hop_size = pcm_timing(self._config)
+        self._media_hold_s = file_hold_seconds(self._config, self._window_size)
+        self._selector = AudioSourceSelector()
         self._music = MusicControlAnalyzer(timing_resolution=1 / max(
             1.0, self._config.get("system.output_fps", 30.0)))
         self._audio_analyzer: AudioAnalyzer | None = None
@@ -84,10 +77,9 @@ class ManagedAudioInput:
         self._fault: str | None = None
         self._retry_after_ns = 0
         self._retry_delay_ns = 250_000_000
-        self._pcm_buffer = np.zeros((0, 2), dtype=np.float32)
+        self._reset_pcm_windowing()
         self._last_observation: AudioObservation | None = None
-        self._fade_pending = False
-        self._fade_start_ns: int | None = None
+        self._sync_transition = None
         self._last_file_media_time: float | None = None
 
     def configure(self, mode: str, target: dict | None) -> int:
@@ -96,8 +88,8 @@ class ManagedAudioInput:
         mode = "auto" if mode == "device" else mode
         if self._configured_key == (mode, target):
             return self._epoch
-        self._fade_pending = self._render_fade and (self._last_quality in {"fresh", "held"} or self._fade_pending)
-        self._fade_start_ns = None
+        if self._sync_transition is not None:
+            self._sync_transition.source_changed(self._last_quality in {"fresh", "held"})
         self._close_source()
         self._music.reset()
         self._last_music_state = None
@@ -111,8 +103,7 @@ class ManagedAudioInput:
             self._source_id = self._target.get("path") if self._kind == "file" else self._target.get("device")
         self._seq = 0
         self._can_emit = False
-        self._pcm_timestamp = None
-        self._pcm_buffer = np.zeros((0, 2), dtype=np.float32)
+        self._reset_pcm_windowing()
         self._last_observation = None
         self._last_file_media_time = None
         self._fault = None
@@ -141,7 +132,7 @@ class ManagedAudioInput:
                     raise ValueError("file target requires path")
                 self._reader = AudioReader(str(path)).open()
                 self._audio_analyzer = AudioAnalyzer(
-                    self._config, managed_spectrum=True
+                    self._config
                 )
             elif self._kind in {"phone_pcm", "program_pcm", "monitor"}:
                 if self._capture_factory is ParecCapture:
@@ -188,8 +179,12 @@ class ManagedAudioInput:
                     ),
                 ).start()
                 self._audio_analyzer = AudioAnalyzer(
-                    self._config, managed_spectrum=True
+                    self._config
                 )
+            elif self._kind == "wled" and self._standalone_receiver is not None:
+                self._wled = self._standalone_receiver
+                self._wled.open()
+                self._stale_ns = round(self._wled.stale_after * 1e9)
             elif self._kind == "wled":
                 sender = self._target.get("source_id")
                 try:
@@ -205,10 +200,9 @@ class ManagedAudioInput:
                     interface=cfg.get("interface_ipv4", "0.0.0.0"),
                     stale_after=cfg.get("stale_after_ms", 250) / 1000.0,
                     expected_sender=sender,
-                    drain_budget=64,
                     clock=lambda: self._clock_ns() / 1e9,
                 ).open()
-            elif self._kind != "none":
+            elif self._kind not in {"none", "synthetic"}:
                 raise ValueError(f"unsupported audio target kind: {self._kind!r}")
             self._fault = None
             self._retry_delay_ns = 250_000_000
@@ -220,8 +214,7 @@ class ManagedAudioInput:
         self._music.reset()
         self._can_emit = False
         self._last_observation = None
-        self._pcm_timestamp = None
-        self._pcm_buffer = np.empty((0, 2), dtype=np.float32)
+        self._reset_pcm_windowing()
         try:
             self._epoch = self._selector.select(
                 "program_pcm" if self._kind == "monitor" else self._kind,
@@ -234,17 +227,45 @@ class ManagedAudioInput:
         self._retry_after_ns = self._clock_ns() + self._retry_delay_ns
         self._retry_delay_ns = min(self._retry_delay_ns * 2, 8_000_000_000)
 
-    def poll(self, media_time_s: float) -> tuple[AudioFeatures | None, MusicControlState | None]:
-        """Return the legacy features and music projection for standalone users."""
-        frame = self.read(media_time_s)
-        return frame.features, frame.music
+    @property
+    def duration(self) -> float | None:
+        return self._reader.duration if self._reader is not None else None
 
-    def read(self, media_time_s: float) -> AudioInputFrame:
-        """Acquire features, source evidence, and events in a single owner read."""
+    def reset_timeline(self) -> None:
+        """Begin a new content generation without reopening the decoder."""
+        self._epoch = self._selector.select(self._kind, self._source_id)
+        self._seq = 0
+        self._last_observation = None
+        self._last_quality = self._selector.observation.quality
+        self._last_file_media_time = None
+        self._last_music_state = None
+        self._can_emit = False
+        self._reset_pcm_windowing()
+        self._music.reset()
+        if self._audio_analyzer is not None:
+            self._audio_analyzer.reset()
+        if self._wled is not None:
+            self._wled.close()
+            self._wled.open()
+
+    def read(self, media_time_s, *, acquire=True, accept_events=True, synthetic=None) -> AudioInputFrame:
+        """Read synchronously for the CLI and offline renders."""
+        batch = (self.sample(media_time_s, synthetic=synthetic) if acquire else
+                 AudioBatch(self._last_observation, self._last_music_state))
+        if not accept_events:
+            batch = replace(batch, windows=())
+        now_ns = self._clock_ns()
+        if self._sync_transition is None:
+            self._sync_transition = AudioTransition()
+        return project_audio(batch, now_ns, media_time_s, self._stale_ns, self._media_hold_s,
+                             fresh=bool(batch.windows), eligible=accept_events, transition=self._sync_transition)
+
+    def sample(self, media_time_s, *, synthetic=None) -> AudioBatch:
+        """Acquire raw observations for the existing asynchronous publisher."""
         if (self._fault is None and self._kind in {"phone_pcm", "program_pcm", "monitor"}
                 and self._capture is None and self._capture_cleanup is not None):
             if not self._capture_cleanup.done():
-                return AudioInputFrame()
+                return AudioBatch()
             self._start_source()
         if self._fault is not None and self._clock_ns() >= self._retry_after_ns:
             self._fault = None
@@ -256,77 +277,59 @@ class ManagedAudioInput:
                 )
             except ValueError as exc:
                 self._record_fault(exc)
-                return AudioInputFrame()
+                return AudioBatch()
             self._start_source()
         if self._fault is not None:
-            return AudioInputFrame()
+            return AudioBatch()
 
-        observation = None
-        events = ()
         windows = ()
         try:
-            if self._kind == "file" and self._reader is not None:
-                observation, events = self._read_file(media_time_s)
-                windows = (observation,) if observation is not None else ()
+            if self._kind == "file" and self._reader is not None and media_time_s is not None:
+                window = self._read_file(media_time_s)
+                if window is not None:
+                    windows = (window,)
             elif self._capture is not None:
-                observation, events, windows = self._read_pcm()
+                windows = self._read_pcm()
             elif self._wled is not None:
-                observation, events, windows = self._read_wled()
+                windows = self._read_wled()
+            elif self._kind == "synthetic" and synthetic is not None:
+                self._seq += 1
+                windows = (self._accept_pcm_window(AudioObservation(
+                    synthetic, source_kind="synthetic", source_epoch=self._epoch,
+                    sample_seq=self._seq, analysis_time_s=media_time_s, media_time_s=media_time_s,
+                )),)
         except Exception as exc:
             self._close_source()
             self._record_fault(exc)
-            return AudioInputFrame()
+            return AudioBatch()
 
-        if observation is not None and not self._selector.publish(observation):
-            events = ()
-            windows = ()
-        now_ns = self._clock_ns()
-        selected = self._selector.poll(now_ns, media_time_s=media_time_s)
+        windows = tuple(window for window in windows if self._selector.publish(window))
+        selected = observation_at(self._selector.observation, self._clock_ns(), media_time_s,
+                                  self._stale_ns, self._media_hold_s)
+        if not windows and selected.quality == "fresh":
+            selected = replace(selected, quality="held")
         self._last_observation = selected
         previous_quality = self._last_quality
         self._last_quality = selected.quality
-        if selected.quality == "stale" and previous_quality != "stale":
+        if selected.quality == "stale" and previous_quality != "stale" and self._capture is None:
             self._can_emit = False
-            self._pcm_timestamp = None
-            self._pcm_buffer = np.empty((0, 2), dtype=np.float32)
             self._last_music_state = None
             self._last_file_media_time = None
             self._music.reset()
             if self._audio_analyzer is not None:
                 self._audio_analyzer.reset()
-        if selected.quality not in {"fresh", "held"}:
-            return AudioInputFrame(observation=selected, polled_ns=now_ns)
-        features = selected.features
-        if windows:
-            peak = any(window.features.peak and not window.features.silence for window in windows)
-            features = replace(features, peak=peak, beat=peak,
-                               onset=max(window.features.onset for window in windows),
-                               spectral_flux=max(window.features.spectral_flux for window in windows))
-        music = self._last_music_state
-        if self._fade_pending:
-            if self._fade_start_ns is None:
-                self._fade_start_ns = now_ns
-            gain = min(1.0, max(0.0, (now_ns - self._fade_start_ns) / 150_000_000))
-            if gain == 1.0:
-                self._fade_pending = False
-            else:
-                features, music = project_audio_transition(features, music, gain)
-        expiry = (selected.received_ns + self._selector.stale_after_ns
-                  if selected.received_ns is not None else None)
-        return AudioInputFrame(selected, features, music, events, now_ns,
-                               event_max_age_s=self._selector.stale_after_ns / 1e9,
-                               valid_until_ns=expiry, windows=windows)
+        return AudioBatch(selected, self._last_music_state, windows)
 
     def _read_file(self, position: float):
         if position == self._last_file_media_time:
-            return None, ()
-        window = self._config.get("system.audio.window_size", 0.05)
+            return None
+        window = self._window_size
         start = max(0.0, position - window / 2)
         samples = self._reader.get_window_at(start, window)
         if samples is None and start >= self._reader.duration:
             samples = np.zeros(round(window * self._reader.sample_rate), dtype=np.float32)
         if samples is None or not len(samples):
-            return None, ()
+            return None
         features = self._audio_analyzer.analyze(samples, position, self._reader.sample_rate)
         self._last_file_media_time = position
         self._seq += 1
@@ -338,6 +341,12 @@ class ManagedAudioInput:
         )
         return self._accept_pcm_window(observation)
 
+    def _reset_pcm_windowing(self):
+        self._pcm_timestamp = None
+        self._pcm_received_ns = None
+        self._pcm_pending_skip = 0
+        self._pcm_buffer = np.empty((0, 2), dtype=np.float32)
+
     def _read_pcm(self):
         chunk = self._capture.read_latest()
         capture_status = self._capture.status()
@@ -346,24 +355,29 @@ class ManagedAudioInput:
             if (phase in {"invalid", "fault"} or
                     (not capture_status["running"] and phase not in {"validating", "starting"})):
                 raise RuntimeError(capture_status.get("error") or "parec exited")
-            return None, (), ()
+            return ()
 
         source_kind = "program_pcm" if self._kind == "monitor" else self._kind
-        if chunk.discontinuity:
+        rate = self._capture.sample_rate
+        duration_ns = round(len(chunk.samples) * 1e9 / rate)
+        receipt_gap = (self._pcm_received_ns is not None
+                       and chunk.received_ns - duration_ns - self._pcm_received_ns >= self._stale_ns)
+        if chunk.discontinuity or receipt_gap:
             self._epoch = self._selector.select(source_kind, self._source_id)
             self._seq = 0
-            self._pcm_buffer = np.empty((0, 2), dtype=np.float32)
+            self._reset_pcm_windowing()
             self._audio_analyzer.reset()
             self._music.reset()
             self._last_music_state = None
             self._can_emit = False
-            self._pcm_timestamp = None
-        self._pcm_buffer = np.concatenate((self._pcm_buffer, chunk.samples), axis=0)
-        rate = self._capture.sample_rate
-        win = max(1, round(0.05 * rate))
-        hop = max(1, round(0.025 * rate))
-        latest = None
-        events = []
+        self._pcm_received_ns = chunk.received_ns
+        # With a sparse hop, the first window is ready before all skipped
+        # samples arrive. Consume the remaining skip across whichever chunks carry it.
+        skip = min(self._pcm_pending_skip, len(chunk.samples))
+        self._pcm_pending_skip -= skip
+        self._pcm_buffer = np.concatenate((self._pcm_buffer, chunk.samples[skip:]), axis=0)
+        win = max(1, round(self._window_size * rate))
+        hop = max(1, round(self._hop_size * rate))
         windows = []
         while len(self._pcm_buffer) >= win:
             # Estimate the center of the actual captured window from the chunk
@@ -378,14 +392,13 @@ class ManagedAudioInput:
                 features=features, source_kind=source_kind, source_id=self._source_id,
                 source_epoch=self._epoch, sample_seq=self._seq, clock_domain="monotonic",
                 analysis_time_s=timestamp, captured_ns=max(0, round(timestamp * 1e9)),
-                received_ns=chunk.received_ns, discontinuity=chunk.discontinuity,
+                received_ns=chunk.received_ns, discontinuity=chunk.discontinuity or receipt_gap,
                 capabilities=_PCM_CAPABILITIES,
             )
-            latest, window_events = self._accept_pcm_window(observation)
-            events.extend(window_events)
-            windows.append(latest)
+            windows.append(self._accept_pcm_window(observation))
+            self._pcm_pending_skip = max(0, hop - len(self._pcm_buffer))
             self._pcm_buffer = self._pcm_buffer[hop:]
-        return latest, tuple(events), tuple(windows)
+        return tuple(windows)
 
     def _accept_pcm_window(self, observation: AudioObservation):
         features = observation.features
@@ -395,11 +408,9 @@ class ManagedAudioInput:
         music_event = allowed and self._music.last_event_time != previous_event
         self._can_emit = True
         if features.silence or not (features.peak or music_event):
-            return observation, ()
+            return observation
         strength = max(features.onset, 1.0 if features.peak else self._last_music_state.beat_strength)
-        event = self._as_event(observation, strength)
-        # Keep diagnostic identity aligned with MusicControl's tempo events.
-        return (event if music_event else observation), (event,)
+        return event_window(observation, strength)
 
     def _wled_observation(self, window: WledAudioWindow) -> AudioObservation:
         return AudioObservation(
@@ -410,36 +421,20 @@ class ManagedAudioInput:
         )
 
     def _read_wled(self):
-        result = self._wled.read()
-        if result.latest is None:
-            return None, (), ()
-        windows = tuple(self._wled_observation(window) for window in (result.windows or (result.latest,)))
-        observation = windows[-1]
-        features = observation.features
-        allowed = self._can_emit and not features.silence
-        projected = replace(features, onset=result.max_flux, spectral_flux=result.max_flux,
-                            peak=bool(result.peaks) and not features.silence)
-        previous_event = self._music.last_event_time
-        self._last_music_state = self._music.update(projected, allow_beat=allowed)
-        music_event = allowed and self._music.last_event_time != previous_event
+        windows = tuple(self._wled_observation(window) for window in self._wled.read())
+        if not windows:
+            return ()
+        projected = project_transients(windows[-1].features, windows)
+        self._last_music_state = self._music.update(
+            projected, allow_beat=self._can_emit and not projected.silence)
         self._can_emit = True
-        events = tuple(
-            self._as_event(self._wled_observation(peak))
-            for peak in result.peaks if not peak.features.silence
-        )
-        # A WLED onset/tempo inference depends on available energy. Use the
-        # actual wire peaks as discrete events; effect thresholds still read
-        # genuine fresh windows when the sender does not signal a peak.
-        return (self._as_event(observation) if music_event else observation), events, windows
-
-    @staticmethod
-    def _as_event(observation: AudioObservation, strength: float = 1.0) -> AudioObservation:
-        return replace(observation, beat_event=True,
-                       event_id=f"{observation.source_epoch}:{observation.sample_seq}",
-                       event_strength=strength)
+        return tuple(event_window(window) if window.features.peak and not window.features.silence
+                     else window for window in windows)
 
     def status(self) -> dict[str, object]:
-        result = self._selector.status()
+        selected = self._selector.observation
+        result = {"source_kind": selected.source_kind, "source_id": selected.source_id,
+                  "source_epoch": selected.source_epoch}
         obs = self._last_observation
         music = self._last_music_state
         tempo_valid = bool(music and music.tempo_confidence >= 0.18 and music.tempo_bpm > 0
@@ -476,7 +471,7 @@ class ManagedAudioInput:
                 if self._last_observation
                 else None,
                 "event_id": self._last_observation.event_id
-                if self._last_observation
+                if self._last_observation and self._last_quality == "fresh"
                 else None,
                 "capabilities": list(self._last_observation.capabilities)
                 if self._last_observation

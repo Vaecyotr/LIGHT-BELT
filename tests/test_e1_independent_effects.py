@@ -86,6 +86,45 @@ def test_manual_speed_color_and_source_updates_keep_motion_instead_of_restarting
     at(1.5, 6, (0, 0, 1), faster)
 
 
+def test_manual_local_and_common_rate_take_effect_after_the_application_time(independent):
+    entry = {"target_id": "strip_12", "effect_type": "single_dot", "speed": 1,
+             "color": [1, 0, 0], "effect_params": {"speed": 5}}
+    command = {"role": "manual", "target": {"kind": "none"}, "targets": [entry]}
+    _, render = independent(command)
+    render(0)
+    render(.2)
+    faster = dict(command, targets=[dict(entry, speed=2, effect_params={"speed": 10})])
+    for at, expected in ((.4, 2), (.4, 2), (.5, 4), (.6, 6)):
+        pixels = _strip(render(at, faster))
+        assert [index for index, pixel in enumerate(pixels) if any(pixel)] == [expected]
+
+
+@pytest.mark.parametrize(("effect_id", "parameter", "old", "new", "settings"), [
+    ("theater_phase", "speed", 1, 2, {}),
+    ("flowing_bands", "steps_per_second", 1, 2, {}),
+    ("comet", "speed", 5, 10, {"count": 2, "trajectory": "wrap"}),
+    ("color_wave", "hue_cycle_rate", .1, .3, {}),
+    ("color_wipe", "speed", 5, 10, {}),
+    ("breath", "period", 4, 2, {}),
+    ("calm", "period", 12, 4, {}),
+    ("step_pulse", "period", 4, 2, {}),
+    ("coherent_noise_field", "drift_rate", .25, 2, {}),
+])
+def test_manual_rate_update_keeps_the_current_output_at_application(
+    independent, effect_id, parameter, old, new, settings,
+):
+    entry = {"target_id": "strip_12", "effect_type": effect_id, "color": [1, .4, .2],
+             "effect_params": dict(settings, **{parameter: old})}
+    command = {"role": "manual", "target": {"kind": "none"}, "targets": [entry]}
+    _, render = independent(command)
+    render(0)
+    before = _strip(render(1.0))
+    assert any(any(rgb) for rgb in before)
+    updated = dict(command, targets=[dict(entry, effect_params=dict(settings, **{parameter: new}))])
+    assert _strip(render(1.0, updated)) == before
+    assert _strip(render(1.0, updated)) == before
+
+
 def test_flowing_bands_relay_keeps_fixed_gaps_and_wraps_across_actual_strip_lengths(independent):
     lengths = {"strip_21": 10, "strip_32": 19, "strip_44": 35, "strip_12": 75}
     entries = [{"target_id": strip, "effect_type": "flowing_bands", "color": [1, 0, 0],

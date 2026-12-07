@@ -52,8 +52,7 @@ class VideoPresentation:
 
         self.weight = 0.0
         if self._visible is not None:
-            visible_age = max(0.0, position - self._visible.position)
-            self.weight = max(0.0, min(1.0, (end_age - visible_age) / self._fade_duration))
+            self.weight = self.color_input.weight_at(position)
             if self.weight <= 1e-9:
                 self._visible = None
                 self.color_input = None

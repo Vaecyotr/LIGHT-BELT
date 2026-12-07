@@ -6,6 +6,7 @@ import pytest
 from light_engine.effects.base import BaseEffect
 from light_engine.mapping import ZoneDef
 from light_engine.models import (
+    AudioInputFrame,
     DigitalStrip,
     EffectContext,
     MusicControlState,
@@ -251,7 +252,7 @@ def test_effect_absent_from_allowed_is_never_instantiated():
         EffectContext(
             timestamp=1.0,
             delta_time=0.1,
-            music_control_state=_state(timestamp=1.0, energy=0.5, transient=0.9),
+            audio_input=AudioInputFrame(music=_state(timestamp=1.0, energy=0.5, transient=0.9)),
         )
     )
 
@@ -279,7 +280,7 @@ def test_fixed_cues_ignore_adaptive_state_changes():
         EffectContext(
             timestamp=1.0,
             delta_time=0.1,
-            music_control_state=_state(timestamp=1.0, energy=0.8, transient=0.9),
+            audio_input=AudioInputFrame(music=_state(timestamp=1.0, energy=0.8, transient=0.9)),
         )
     )
 
