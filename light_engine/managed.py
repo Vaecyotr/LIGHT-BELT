@@ -535,14 +535,9 @@ class Content:
             audio_position = None
         audio_frame = audio.poll(audio_position, accept_events=not self.paused,
                                  render=not self.repeated, content_started_ns=self.audio_started_ns)
-        features, music = audio_frame.features, audio_frame.music
         if self.repeated:
             if not video_changed:
                 return self._frame_with_observation()
-        if features is not None:
-            features = replace(features, timestamp=t)
-        if music is not None:
-            music = replace(music, timestamp=t)
         e = self.renderer
         if self.show is not None:
             e.set_show_runtime(ShowRuntime.from_layout(self.show, e._layout))

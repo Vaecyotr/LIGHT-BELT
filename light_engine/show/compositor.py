@@ -340,11 +340,11 @@ def make_scoped_context(
         mode_parameters["priority"] = cue.priority
         mode_parameters["blend"] = cue.transition.blend
         mode_parameters["show_time"] = ctx.timestamp
-        mode_parameters["cue_local_time"] = ctx.timestamp - cue.start
-        mode_parameters["cue_progress"] = max(
-            0.0,
-            min(1.0, (ctx.timestamp - cue.start) / (cue.end - cue.start)),
-        )
+        cue_time = ctx.timestamp - cue.start
+        cue_duration = cue.end - cue.start
+        mode_parameters["cue_local_time"] = cue_time
+        mode_parameters["cue_duration"] = cue_duration
+        mode_parameters["cue_progress"] = max(0.0, min(1.0, cue_time / cue_duration))
         if cue.color.mode == "solid":
             mode_parameters["color"] = cue.color.color
         elif cue.color.mode == "palette":

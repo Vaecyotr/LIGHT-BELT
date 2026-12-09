@@ -8,12 +8,15 @@ import numpy as np
 import pytest
 
 from light_engine.config import Config
+from light_engine.effects.history_stream import HistoryStreamEffect
 from light_engine.effects.onset_ripple import OnsetRippleEffect, _triangle_field
 from light_engine.managed import Content
 from light_engine.mapping import Layout, PhysicalMapping
 from light_engine.media.mpv_adapter import MpvState
 from light_engine.media.video_worker import VideoSample
-from light_engine.models import AudioFeatures, AudioInputFrame, AudioObservation, EffectContext, VideoFeatures
+from light_engine.models import (
+    AudioFeatures, AudioInputFrame, AudioObservation, EffectContext, MusicControlState, VideoFeatures,
+)
 from light_engine.motion import CueMotionClock
 from light_engine.outputs.ddp_output import DdpOutput
 from light_engine.outputs.transform import OutputTransform
@@ -149,22 +152,23 @@ def test_show_effects_share_events_and_continuous_peak_projection():
             assert list(active["born"]) == pytest.approx([.05, .09])
 
 
-def _history_scene(color_source):
+def _history_scene(color_source=None, *, duration=8, speed=1, **params):
     config = Config(Path("config/profiles/rk3588-host-service.yaml").resolve())
     layout = Layout.from_config(config)
     show = validate_show_data({"schema_version": 2, "show": {
-        "id": "history", "duration": 8, "cues": [{
-            "id": "history", "start": 0, "end": 8,
+        "id": "history", "duration": duration, "cues": [{
+            "id": "history", "start": 0, "end": duration,
             "target": {"type": "digital_strip", "id": "strip_12"},
-            "effect": {"mode": "fixed", "id": "history_stream", "params": {"steps_per_second": 10}},
-            "color_source": color_source,
+            "effect": {"mode": "fixed", "id": "history_stream", "speed": speed,
+                       "params": {"steps_per_second": 10, **params}},
+            **({"color_source": color_source} if color_source is not None else {}),
         }],
     }}, TargetCatalog.from_layout(layout))
     runtime = ShowRuntime.from_layout(show, layout)
 
-    def render(at, color=None, refresh=False):
+    def render(at, color=None, refresh=False, *, delta_time=0.1):
         video = VideoFeatures(at, average_rgb=color, dominant_rgb=color) if color is not None else None
-        frame = runtime.render(EffectContext(at, 0.1, video_features=video),
+        frame = runtime.render(EffectContext(at, delta_time, video_features=video),
                                black_base_frame(timestamp=at, sequence=0, analog_zones=layout.zones,
                                                 digital_strips=layout.strips), refresh_video=refresh)
         return next(strip.pixels for strip in frame.strips if strip.strip_id == "strip_12")
@@ -177,6 +181,36 @@ _YELLOW = (1.0, 1.0, 0.0)
 _BLUE = (0.0, 0.0, 1.0)
 _GREEN = (0.0, 1.0, 0.0)
 _BLACK = (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("times,rate,speed", [
+    ([i / 30 for i in range(16)], 10, 1),
+    ([i / 60 for i in range(31)], 10, 1),
+    ([0, 0.25, 0.5], 10, 1),
+    ([0, 0.5], 10, 1),
+    ([0, 0.5], 40, 1),
+    ([0, 0.25, 0.5], 10, 2),
+], ids=["30fps", "60fps", "two-gaps", "one-gap", "40-steps-per-second", "double-speed"])
+def test_real_show_history_gain_uses_each_slot_due_cue_time(times, rate, speed):
+    render = _history_scene(duration=2, speed=speed, color=list(_RED),
+                            steps_per_second=rate, sample_gain_source="cue_progress")
+    previous = 0.0
+    for at in times:
+        pixels = render(at, delta_time=min(0.25, at - previous))
+        previous = at
+
+    slots = int(0.5 * rate * speed) + 1
+    expected = [((0.5 - i / (rate * speed)) / 2, 0.0, 0.0) for i in range(slots)]
+    np.testing.assert_allclose(pixels[:slots], expected, atol=1e-6, rtol=0)
+
+
+def test_history_outside_show_keeps_caller_supplied_progress():
+    effect = HistoryStreamEffect()
+    params = {"strip_defs": ({"id": "line", "pixel_count": 6},), "color": _RED,
+              "sample_gain_source": "cue_progress"}
+    effect.process(EffectContext(0.0, 0.1, mode_parameters=dict(params, cue_progress=0.3)))
+    frame = effect.process(EffectContext(0.25, 0.25, mode_parameters=dict(params, cue_progress=0.9)))
+    assert [rgb[0] for rgb in frame.strips[0].pixels[:3]] == pytest.approx([0.24, 0.12, 0.3])
 
 
 def test_real_show_preserves_previously_captured_rgb_during_playback_and_refresh():
@@ -205,7 +239,7 @@ def test_live_gap_is_unknown_but_the_author_timeline_is_evaluated_at_each_due_st
     assert output[20] == _RED
 
 
-def test_managed_paused_video_refresh_keeps_motion_waves_and_history_in_final_ddp():
+def test_managed_paused_video_refresh_keeps_motion_waves_and_history_in_final_ddp(monkeypatch):
     config = Config(Path("config/profiles/rk3588-host-service.yaml").resolve())
     layout = Layout.from_config(config)
     cue_data = [
@@ -250,12 +284,27 @@ def test_managed_paused_video_refresh_keeps_motion_waves_and_history_in_final_dd
     delivery = AudioInputFrame()
     source = SimpleNamespace(poll=lambda _at, **_options: delivery)
     content.render(source, command)
-    delivery = AudioInputFrame(source_event, features, events=(source_event,))
+    runtime = content.renderer._show_runtime
+    render_show = runtime.render
+    received_contexts = []
+
+    def capture_audio_context(ctx, *args, **kwargs):
+        received_contexts.append(ctx)
+        return render_show(ctx, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "render", capture_audio_context)
+    delivery = AudioInputFrame(source_event, features, MusicControlState(timestamp=0.08),
+                               events=(source_event,))
     for position, color in [(0.1, _RED), (0.2, _YELLOW), (0.3, _BLUE)]:
         complete(color)
         frame = content.render(source, command)
 
-    runtime = content.renderer._show_runtime
+    rendered = received_contexts[-1]
+    assert rendered.timestamp == 0.3
+    assert rendered.audio_input is delivery
+    assert rendered.audio_features.timestamp == 0.1
+    assert rendered.music_control_state.timestamp == 0.08
+
     wave_effect = next(job.effect for job in runtime.jobs if job.cue.id == "ripple")
     waves = wave_effect._waves.copy()
     assert len(waves) == 1 and waves[0]["born"] == pytest.approx(source_event.media_time_s)

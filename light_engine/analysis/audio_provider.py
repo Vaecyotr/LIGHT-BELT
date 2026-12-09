@@ -143,8 +143,8 @@ class AudioProvider:
         return event_window(published, window.event_strength) if window.beat_event else published
 
     def poll(self, media_time_s, *, accept_events=True, render=True, content_started_ns=None) -> AudioInputFrame:
-        now_ns = self._clock_ns()
         with self._lock:
+            now_ns = self._clock_ns()
             if accept_events != self._accept_events:
                 self._accept_events = accept_events
                 self._pending.clear()

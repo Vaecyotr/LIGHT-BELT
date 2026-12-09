@@ -91,6 +91,7 @@ class HistoryStreamEffect(BaseEffect):
             "color": runtime_rgb(ctx, "color", (1.0, 1.0, 1.0)),
         })
         cue_time = max(0.0, float(ctx.mode_parameters.get("cue_local_time", ctx.timestamp)))
+        cue_duration = ctx.mode_parameters.get("cue_duration")
         if self._last_cue_time is not None and cue_time < self._last_cue_time:
             self.reset()
         motion = runtime_motion_interval(ctx, cue_time)
@@ -138,11 +139,15 @@ class HistoryStreamEffect(BaseEffect):
                 rgb = evaluate_rgb_linear_timeline(timeline, due)
             else:
                 rgb = runtime_rgb(sample_ctx, "color", (1.0, 1.0, 1.0))
-            step_gain = 1.0 if gain_source is None else ScalarSource(gain_source).sample_optional(sample_ctx)
-            if step_gain is None:
-                return None
-            if gain_source == "cue_progress" and cue_time > 0.0:
-                step_gain *= due / cue_time
+            if gain_source == "cue_progress" and cue_duration is not None:
+                step_gain = max(0.0, min(1.0, due / cue_duration))
+            else:
+                step_gain = 1.0 if gain_source is None else ScalarSource(gain_source).sample_optional(sample_ctx)
+                if step_gain is None:
+                    return None
+                # Without a Show cue, use the progress supplied by the caller.
+                if gain_source == "cue_progress" and cue_time > 0.0:
+                    step_gain *= due / cue_time
             return tuple(channel * step_gain for channel in rgb)
 
         targets = ctx.mode_parameters.get("strip_defs", ())
