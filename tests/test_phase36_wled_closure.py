@@ -155,8 +155,8 @@ def test_phase36_validators_reject_invalid_authored_values(effect_id, params, me
         get_effect_registration(effect_id).validator(params)
 
 
-def test_phase36_registry_adds_parameters_without_effect_aliases() -> None:
-    assert len(list_effects()) == 22
+def test_phase36_parameters_remain_on_the_existing_effects() -> None:
+    assert {"step_pulse", "breath", "color_wipe", "color_wave"} <= set(list_effects())
     assert "duty_cycle" in get_effect_registration("step_pulse").parameter_keys
     assert "waveform" in get_effect_registration("breath").parameter_keys
     assert get_effect_registration("color_wipe").parameter_keys >= {

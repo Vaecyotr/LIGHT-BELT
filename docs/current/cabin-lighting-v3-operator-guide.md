@@ -8,7 +8,7 @@
 > `assets/energy-wakeup/energy-wakeup.yaml`, discovered by the production Host.
 > `config/shows/energy-wakeup.yaml` is only a test / explicit CLI validation /
 > compatibility fixture, not a replacement production entry.
-> Current topology authority is `CLAUDE.md`.
+> Check the [production template](../../config/profiles/rk3588-host-service.yaml) for current topology.
 
 ## Current production and maintenance boundary
 
@@ -20,11 +20,12 @@ an immutable topology or a protocol, firmware, or product capacity limit.
 
 `config/profiles/udp-v3-nine-strip-maintenance.yaml` is a separate custom
 firmware maintenance profile. It does not replace WLED/DDP production and its
-`192.0.2.x` endpoints are documentation-only TEST-NET addresses. Changing
-between DDP/WLED and UDP v3 requires stopping the Host, selecting the profile,
-and restarting it; there is no live application switch. The custom maintenance
-firmware, its deployment topology, and all physical behavior are **NOT HARDWARE
-VERIFIED**.
+`192.0.2.x` endpoints are documentation-only TEST-NET addresses. The [managed Host](../../host_services/managed_adapter.py)
+requires a production DDP output. Selecting this maintenance profile and
+restarting the Host will not enable UDP v3. Use an independent maintenance
+session only with matching custom firmware and exclusive output ownership.
+The custom maintenance firmware, deployment topology and physical behavior
+remain **NOT HARDWARE VERIFIED**.
 
 The remaining Phase 31 one-ESP-per-strip commands, 13-node/260-pixel table,
 scheduled-presentation values, wiring, and flash instructions are retained as

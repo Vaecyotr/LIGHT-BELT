@@ -15,25 +15,29 @@ outputs:
     per_zone_warm_bias: {}
     per_zone_cool_bias: {}
 
-  # Enabled output backends
+  # This list selects backends. Use ["null"] for a discard sink on a
+  # software layout. Nested settings do not independently enable outputs.
+  # Validation still checks the DDP port and UDP v3 presentation settings.
   enabled:
     - "simulator"
     - "json"
 
-  # Simulator output
+  # TerminalSimulator reads width and show_debug. The legacy type and
+  # show_fps fields remain part of the archived effective_config.
   simulator:
-    type: "terminal"          # terminal, html, png_sequence
-    width: 120                # Display width in characters
-    show_fps: true
+    type: "terminal"
+    width: 120                # Sampling width for digital rows
+    show_fps: true            # FPS appears with show_debug
     show_debug: true
 
   # JSON output (for debugging)
   json:
     path: "output/light_data.jsonl"
-    compress: false
+    compress: false           # Replay identity only. JsonOutput writes plain JSON Lines.
     pretty: false
 
-  # Null output (for benchmarking)
+  # YAML loads this historical key as None. It is serialized as "null" in
+  # archived effective_config. The factory only uses the enabled list.
   null:
     enabled: false
 

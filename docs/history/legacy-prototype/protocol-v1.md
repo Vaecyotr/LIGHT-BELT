@@ -1,11 +1,8 @@
 > [!WARNING]
 > LEGACY V1 DOCUMENT.
 >
-> This file documents the currently implemented legacy protocol.
-> It is not the target closed-loop architecture.
-> The v2 target is defined by docs/CLOSED_LOOP_SPEC.md.
-> During migration, preserve this document only for compatibility analysis
-> and legacy protocol tests.
+> Use this record for legacy comparisons only. See the
+> [firmware guides](../../../firmware/README.md) for maintained protocols.
 
 # Communication Protocols
 

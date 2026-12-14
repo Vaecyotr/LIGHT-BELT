@@ -62,6 +62,32 @@ def test_maintenance_profile_derives_custom_udp_v3_devices(monkeypatch) -> None:
     assert {device["device_type"] for device in devices} == {"custom_esp32_udp_v3"}
 
 
+def test_custom_profile_is_for_standalone_maintenance_only(monkeypatch):
+    from host_services.managed_adapter import ManagedAdapter
+    from light_engine.config import Config
+    from light_engine.outputs import create_outputs
+
+    profile = Path("config/profiles/udp-v3-nine-strip-maintenance.yaml")
+    monkeypatch.setattr(Config, "_instance", None)
+    monkeypatch.setattr(engine_adapter, "ENGINE_PROFILE_PATH", str(profile))
+    monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
+    config = Config(profile)
+    assert set(create_outputs(config)) == {"udp_v3"}
+    assert sum(strip["pixel_count"] for strip in config.get("layout.strips")) == 200
+    _, _, devices = engine_adapter._load_layout_vocab()
+    assert len(devices) == 9
+    monkeypatch.setattr(engine_adapter, "_devices", devices)
+
+    def reject_http(*args, **kwargs):
+        pytest.fail("Custom firmware must not receive WLED HTTP")
+
+    monkeypatch.setattr(engine_adapter.urllib.request, "urlopen", reject_http)
+    engine_adapter._probe_devices()
+    assert not engine_adapter._enabled_wled_devices()
+    with pytest.raises(ValueError, match="production DDP"):
+        ManagedAdapter(str(profile), "unused").validate_software()
+
+
 def test_real_mode_wled_resolver_nonzero_exit_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "ENGINE_PROFILE_PATH", str(host_config.WLED_RUNTIME_PROFILE))

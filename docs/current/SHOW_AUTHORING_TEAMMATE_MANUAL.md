@@ -1,10 +1,10 @@
 # LIGHT-BELT 节目编写完全手册 (Show Authoring Manual)
 
 > **手册定位与适用对象**：
-> 本手册是面向 LIGHT-BELT 舱体灯光节目编写者（Show Author）的**操作型中文指南**。它负责把当前冻结的软件合同翻译成可直接使用的节目编写方法，但**不是高于源码/合同的第二套权威**；若未来发现本手册与 `CLAUDE.md`、`CLOSED_LOOP_SPEC.md`、`IMPLEMENTATION_PLAN.md`、`show-v2-authoring.md`、live EffectRegistry/exporter 或当前实现冲突，应以这些上游 authority 为准并修订本手册。
+> 本手册提供节目编写示例。语法见 [Show v2 指南](show-v2-authoring.md)，参数及能力以[实时注册表导出](../../scripts/dev/export_authoring_contract.py)和[加载器](../../light_engine/show/loader.py)为准。灯带目标按[生产模板](../../config/profiles/rk3588-host-service.yaml)核对，APP 的公开能力另见 [V1 接口](../reference/host-api-v1.md)。
 > - **读者对象**：负责设计与编写 Show YAML 节目单的团队成员。无需关注 Python 引擎底层实现、ESP32 固件或网络传输细节，只需理解时间、空间、灯带目标、灯效参数、色彩模式与音频联动规则。
 > - **APP 边界**：平板/手机端 APP V1 是面向现场运营人员的**播控与全局状态管理界面**（用于选节目、播放、暂停、调节全局主亮度和音量），**不是**灯效编辑工具；所有灯带分配、灯效、色彩流动与音视频联动均在 Show YAML 中完整声明。
-> - **硬件与实物状态**：本文档描述的是当前已冻结的软件编程合同（Software Authoring Contract）。文中所述物理安装与实物部署描述均属软件拓扑模型，在现场物理测试完成前保持 **NOT HARDWARE VERIFIED**。
+> - **硬件与实物状态**：文中所述物理安装与实物部署描述均属软件拓扑模型，在现场物理测试完成前保持 **NOT HARDWARE VERIFIED**。
 >
 > **版本说明（2026-08-23 校订版）**：本版在原手册基础上按当前 `reference(9)` 源码与 Show v2 合同复核了 CLI、Adaptive/`audio_control`、ScalarSource/Modulation source、Branch/`pre_roll`、Video 原生效果和完整示例；不改变任何引擎或 Show 合同。
 
@@ -2189,7 +2189,7 @@ Show valid: your_show_id (N cues, duration=...s)
 
 ## Coverage checklist
 
-本手册经过自动化脚本针对当前仓库代码与 live EffectRegistry 的完整提取核对：
+以下统计对应手册校订时的示例覆盖范围。当前效果和参数由注册表导出，新增项无需满足这组历史数量。
 
 - **Effects**: 22 / 22（完整收录并逐一详解）
 - **Authorable Effect Parameters**: 111 / 111（与 live EffectRegistry/exporter 参数名覆盖一致）

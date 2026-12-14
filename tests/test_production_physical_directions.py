@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from shutil import copyfile
 
 from light_engine.config import Config
 from light_engine.mapping import Layout, PhysicalMapping
@@ -39,8 +40,9 @@ def test_generated_production_ddp_reverses_only_strips_43_and_44(
         label = hostname.removeprefix("wled-strip-").removesuffix(".local")
         return f"{hostname} 192.0.2.{label}\n"
 
-    runtime_profile = Path("config/runtime") / f"pytest-directions-{tmp_path.name}.yaml"
-    assert not runtime_profile.exists()
+    for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
+        copyfile(Path("config") / name, tmp_path / name)
+    runtime_profile = tmp_path / "runtime" / "directions.yaml"
     try:
         assert resolve_profile(
             Path("config/profiles/rk3588-host-service.yaml"), runtime_profile, resolve,
@@ -87,4 +89,3 @@ def test_generated_production_ddp_reverses_only_strips_43_and_44(
         assert {address: packet for packet, address in datagrams} == expected
     finally:
         Config.reset()
-        runtime_profile.unlink(missing_ok=True)

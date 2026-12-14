@@ -32,9 +32,9 @@ _PHASE32_EFFECTS = {
 }
 
 
-def test_phase35_adds_only_coherent_noise_field_after_phase33() -> None:
+def test_existing_catalog_remains_available() -> None:
     current = set(list_effects())
-    assert current - _PHASE32_EFFECTS == {"history_stream", "coherent_noise_field"}
+    assert {"history_stream", "coherent_noise_field"} <= current
     assert _PHASE32_EFFECTS <= current
 
 

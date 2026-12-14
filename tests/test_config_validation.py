@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from shutil import copyfile
 import tomllib
 
 import pytest
@@ -20,6 +21,32 @@ def _default_data() -> dict:
 
 def test_validate_config_accepts_default_config() -> None:
     validate_config(_default_data())
+
+
+def test_profile_overrides_defaults_and_quoted_null_selects_a_discard_sink(tmp_path, monkeypatch):
+    for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
+        copyfile(Path("config") / name, tmp_path / name)
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    profile = profiles / "offline.yaml"
+    monkeypatch.setenv("LIGHT_ENGINE_CONFIG_DIR", str(tmp_path))
+    defaults = Config()
+    profile.write_text(
+        'outputs: {enabled: ["null"]}\nsystem: {smoothing: {gamma: 1.7}}\n',
+        encoding="utf-8",
+    )
+    config = Config(profile)
+    assert config.get("system.smoothing.gamma") == 1.7
+    assert config.get("system.smoothing.max_brightness") == defaults.get(
+        "system.smoothing.max_brightness"
+    )
+    assert config.get("layout") == defaults.get("layout")
+    assert config.get("outputs.enabled") == ["null"]
+    assert set(create_outputs(config)) == {"null"}
+
+    profile.write_text("outputs: {enabled: [null]}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="outputs.enabled"):
+        Config(profile)
 
 
 def test_project_declares_pyserial_for_production_rs485_installation() -> None:
@@ -63,7 +90,7 @@ def test_outputs_enabled_rejects_empty_unknown_or_duplicate_names(
         validate_config(data)
 
 
-def test_topology_v3_production_requires_udp_v3_output() -> None:
+def test_topology_v3_production_rejects_analog_only_output() -> None:
     data = deepcopy(_cabin_v3_data())
     data["outputs"]["enabled"] = ["rs485_v2"]
 
@@ -149,11 +176,12 @@ def test_scheduled_presentation_rejects_invalid_beacon_window(
     assert exc_info.value.field == field
 
 
-def test_create_outputs_wires_production_schedule_from_profile() -> None:
+def test_archived_site_profile_selects_ddp_despite_udp_schedule_settings() -> None:
     Config.reset()
     config = Config(Path("config/profile-archive/cabin-lighting-v3-site-local.yaml"))
 
     outputs = create_outputs(config)
+    assert set(outputs) == {"ddp"}
     ddp = outputs["ddp"]
 
     assert isinstance(ddp, DdpOutput)

@@ -147,7 +147,7 @@ Jammy WLED 正向全部退出 0，用时 36.27 s。节点 1 的实际 managed �
 ## 修改文件
 
 - Host 管理和周期轮询使用 `host_services/engine_adapter.py`、`host_services/main.py`、`host_services/wled_brightness.py`。
-- 生产拓扑由 `config/profiles/rk3588-host-service.yaml` 声明。随之校正的现行文档为 `CLAUDE.md`、`README.md`、`docs/CLOSED_LOOP_SPEC.md`、`docs/IMPLEMENTATION_PLAN.md`、`docs/current/README.md`、`docs/current/SHOW_AUTHORING_TEAMMATE_MANUAL.md`、`docs/current/cabin-lighting-v3-operator-guide.md`。
+- 生产拓扑由 [RK3588 生产模板](../../config/profiles/rk3588-host-service.yaml)声明。
 - 回归使用 `tests/test_control_api.py`、`tests/test_single_strip_live_showcase.py`、`tests/test_wled_nine_node_profiles.py`。真实组件和回环探针位于 `tests/integration/audio-real-components/` 的 `probe_av_sync.py`、`probe_wled_management.py`、`probe_wled_motion.py`。
 - 阶段记录为本报告。原始时间序列和复跑日志在工作树的忽略目录 `tmp/`，不影响部署和回滚。
 

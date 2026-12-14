@@ -167,11 +167,10 @@ Phase 39 `color_source` block.
 
 The cabin layout, run lengths, and wiring remain `NOT HARDWARE VERIFIED`.
 
-## Phase 40 contract state
+## Validate a Show
 
-The RK3588 1D lighting authoring language is **CLOSED/FROZEN**. Bug fixes and
-compatibility-required additions remain allowed; proactive new primitive/effect
-migration and casual Show-contract redesign do not. This declaration does not
-claim hardware verification, installed-product acceptance, or completion of
-any future product phase. The authoritative navigation map is
-[`show-authoring-source-index.md`](show-authoring-source-index.md).
+Check targets against the chosen profile and validate the YAML with the
+[CLI](../../INSTALL_AND_RUN.md). Use the [live exporter](../../scripts/dev/export_authoring_contract.py)
+for parameter names, ranges and modulation support. See the [examples](SHOW_AUTHORING_TEAMMATE_MANUAL.md)
+and the [effect reference](../reference/effect-reference.md) for visual behavior.
+The [APP V1 catalog](../reference/host-api-v1.md) is a separate public interface.

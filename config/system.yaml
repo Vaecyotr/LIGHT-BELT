@@ -30,17 +30,18 @@ system:
       mid: [200, 2000]        # Mid frequency range Hz
       treble: [2000, 12000]   # High frequency range Hz
 
-  # Visual safety & smoothing
+  # Output calibration and video smoothing. Fields marked replay-only
+  # are compared in saved effective_config but do not filter live output.
   smoothing:
     color_smoothing: 0.15      # EMA alpha for color (0=instant, 1=no change)
-    brightness_attack: 0.3     # Attack rate for brightness increase
-    brightness_release: 0.08   # Release rate for brightness decrease
+    brightness_attack: 0.3     # Replay-only
+    brightness_release: 0.08   # Replay-only
     max_brightness: 0.85       # Global max brightness
-    min_brightness: 0.01       # Global min (blackfloor)
-    max_delta_per_frame: 0.15  # Max color channel change per frame
-    flash_suppression: 0.5     # Flash suppression strength [0,1]
-    transition_duration: 0.5   # Mode switch crossfade duration
-    gamma: 2.2                 # Global gamma correction
+    min_brightness: 0.01       # Breath fallback when effects.breath.min_brightness is absent
+    max_delta_per_frame: 0.15  # Replay-only
+    flash_suppression: 0.5     # Replay-only
+    transition_duration: 0.5   # Replay-only
+    gamma: 2.2                 # OutputTransform default here, overridden to 1.3 by the RK3588 profile
 
   # Video configuration
   video:
@@ -53,5 +54,5 @@ system:
   # Logging
   logging:
     level: "INFO"              # DEBUG, INFO, WARNING, ERROR
-    per_frame_log: false       # Disable per-frame log spam
-    error_rate_limit: 10       # Max identical error messages per minute
+    per_frame_log: false       # Replay-only
+    error_rate_limit: 10       # Replay-only

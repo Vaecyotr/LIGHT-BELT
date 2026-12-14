@@ -1,23 +1,16 @@
 # Documentation Index
 
-This index is the master entry point for repository documentation.
-Directory lifecycle categorizes document roles, but per-file README classification determines each document's precise authority and scope; a retained document in `current/` may contain explicitly historical or maintenance-only sections.
-
-## Authority
-
-When documents or code disagree, resolve conflicts in this exact order:
-
-1. [CLAUDE.md](../CLAUDE.md) — permanent project facts and architecture invariants.
-2. [CLOSED_LOOP_SPEC.md](CLOSED_LOOP_SPEC.md) — target behavior and protocol contracts.
-3. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — currently approved work and closure evidence.
-4. Current source implementation and focused tests — evidence of implemented behavior.
-5. Directory-level navigation indices and individual document status declarations.
+See [development status](IMPLEMENTATION_PLAN.md) for current work and open
+verification. Use the [production template](../config/profiles/rk3588-host-service.yaml)
+for topology, the [Host service](../systemd/user/light-belt-host.service) for
+startup defaults and the [project instructions](../AGENTS.md) for development.
+Custom controller maintenance is covered by the [operator guide](current/cabin-lighting-v3-operator-guide.md),
+[firmware documentation](../firmware/README.md) and [UDP v3 chunk contract](reference/udp-v3-chunk-contract.md).
 
 ## Navigation by Role
 
 - **[Current Operations, Authoring & Maintenance (`docs/current/`)](current/README.md)**:
   Active operational runbooks, authoring guides, Host Service deployment, and retained maintenance procedures.
-  - *Show Authoring Entry Point*: [show-authoring-source-index.md](current/show-authoring-source-index.md)
   - *Canonical Authoring Guide*: [show-v2-authoring.md](current/show-v2-authoring.md)
   - *Host Deployment*: [host-service-deployment.md](current/host-service-deployment.md)
 
@@ -33,7 +26,7 @@ When documents or code disagree, resolve conflicts in this exact order:
   Human-readable acceptance reports summarizing verified software evidence for completed phases.
   - *Acceptance Evidence Chain*: [docs/acceptance/README.md](acceptance/README.md)
   - *Machine-Readable Counterparts*: [artifacts/README.md](../artifacts/README.md)
-  - *Test Fixtures*: [config/acceptance/README.md](../config/acceptance/README.md)
+  - *Test Fixtures*: [Configuration, Shows and test fixtures](../config/README.md#shows-and-fixtures)
 
 - **[Historical Archives (`docs/history/`)](history/README.md)**:
   Preserved historical plans, early prototype notes, and completed campaign artifacts retained strictly for provenance.

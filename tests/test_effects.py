@@ -29,9 +29,8 @@ def _assert_sequence(frame, ctx):
 
 
 class TestEffectRegistry:
-    def test_all_22_effects_registered(self):
+    def test_required_effects_registered(self):
         effects = list_effects()
-        assert len(effects) == 22
         required = [
             "static", "breath", "color_wave", "chase", "comet",
             "audio_pulse", "bass_pulse", "spectrum",

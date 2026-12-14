@@ -1,95 +1,76 @@
 # LIGHT-BELT
 
-LIGHT-BELT's current/default deployment is DDP to nine independent ESP32
-nodes: node 1 `strip_32` (19), node 2 `strip_41` (10), node 3 `strip_44`
-(10), node 4 `strip_12` (75), node 5 `strip_22` (75), node 6 `strip_31`
-(10), node 7 `strip_43` (35), node 8 `strip_11` (10), and node 9 `strip_21`
-(10). Every node has only `output_id: 1`; GPIO16 is topology metadata only.
-This Profile has no RGB+CCT zones, analog nodes, STM32 devices, or RS-485
-transport. Nine nodes and 279 pixel groups are this Profile's current snapshot,
-not system capacity limits. **NOT HARDWARE VERIFIED.**
-
-The current DDP topology/packetization software contracts and the separate
-custom-firmware UDP-v3 chunk/scheduled-presentation maintenance contracts are
-covered by software regression tests.
-Physical wiring, endpoint assignment, power distribution, cross-node timing,
-and visible output remain **NOT HARDWARE VERIFIED**.
-
-The Host default is the ignored runtime Profile
-`config/runtime/wled-ddp-mdns.yaml`. In real mode it runs
-`scripts/runtime/resolve_nodes.py` against the tracked WLED template, resolving unique
-Avahi names `wled-strip-<label>.local`. An unresolved board is disabled; DDP
-continues to every other board without stale-address/cache, HTTP, MAC-derived,
-or subnet-scan fallback. All nine `strip_*` targets remain available to the
-Host API. **NOT HARDWARE VERIFIED.**
-
-`config/profiles/udp-v3-nine-strip-maintenance.yaml` is for custom UDP v3
-firmware only; WLED cannot receive project UDP v3. Stop output, select a
-Profile through `ENGINE_PROFILE_PATH`, and restart the Host to change modes.
-The APP has no live transport/Profile switch. The older 13-controller,
-RGB+CCT/STM32, RS-485, and UDP v3 production descriptions below are historical
-compatibility material, not the current/default installation.
+LIGHT-BELT coordinates video playback, music and addressable lighting in a
+cabin. The NanoPC-T6 (RK3588) runs the Host, mpv and the lighting engine.
+Independent ESP32 controllers running WLED receive RGB24 over DDP.
 
 ## Start here
 
-- [Install and run](INSTALL_AND_RUN.md)
-- [Documentation index](docs/README.md)
-- [Cabin operator guide](docs/current/cabin-lighting-v3-operator-guide.md)
-- [Show v2 authoring](docs/current/show-v2-authoring.md)
-- [Effect reference](docs/reference/effect-reference.md)
-- [WLED Audio Sync V2 input contract](docs/reference/wled-audio-sync-v2.md)
+- [Install and run](INSTALL_AND_RUN.md) covers Windows development and offline
+  validation. See the [test layers](tests/README.md) before choosing a suite.
+- [Development status](docs/IMPLEMENTATION_PLAN.md) separates implemented
+  behavior, open verification and research proposals.
+- [Product requirements 8–54](feature_gap_08-54.md) records delivery scope.
+  [Project instructions](AGENTS.md) cover changes to this repository.
 
-The internal runtime registry currently contains 22 effects. The external APP
-effect vocabulary remains frozen by its compatibility facade. See the
-[effect reference](docs/reference/effect-reference.md) for implementation
-details. The
-RK3588 Profile enables WLED Audio Sync V2 multicast input; this is independent
-from its DDP lighting output. See the two reference documents above for the
-authored parameter and stale/source-priority contracts. Audio multicast and
-the three effects remain **NOT HARDWARE VERIFIED**.
+## Production path
 
-## Quick validation
+The [Host user service](systemd/user/light-belt-host.service) selects the real
+adapter. The [production template](config/profiles/rk3588-host-service.yaml)
+defines nine independent routes with **279 control groups** in this installation.
+Each group is one addressable unit. The template assigns 35 groups to
+`strip_44`. Output mapping reverses `strip_43` and `strip_44` once.
+Read the template for individual lengths and directions.
 
-Use only the bundled Windows interpreter:
+[Node discovery](scripts/runtime/resolve_nodes.py) uses Avahi to generate
+`config/runtime/wled-ddp-mdns.yaml`. Edit the template, never the generated
+file. A missing or conflicting address disables the affected route.
+[HTTP management](host_services/wled_brightness.py) reports device state
+independently of DDP transmission.
 
-```powershell
-.\.python\Scripts\python.exe -m light_engine `
-  --config config/profiles/rk3588-host-service.yaml `
-  validate-show --show config/shows/energy-wakeup.yaml
+[Host controls](host_services/routers/control.py) coordinate playback, Bluetooth
+pairing, speaker selection, analysis source and lighting intent.
+[Managed lighting](light_engine/managed.py) renders Show, Music or manual
+content and hands the latest complete frame to one sender. Turning lighting
+off does not require stopping the media player. In a trusted cabin network,
+business REST is anonymous and WebSocket connections use one-time tickets.
+The web Kiosk has retired. GNOME session setup and local mpv controls remain.
 
-.\.python\Scripts\python.exe -m light_engine `
-  --config config/profiles/rk3588-host-service.yaml `
-  inspect-topology --show config/shows/energy-wakeup.yaml
-```
+## Programs and authoring
 
-The tracked WLED template uses mDNS names; production uses its generated
-runtime Profile. Memory and fake transports require explicit configuration.
+The [Show loader](host_services/shows_loader.py) discovers direct program
+folders in `assets/` and applies an optional `data/shows_manifest.json`
+overlay. Supply the media files separately. A playable media file need
+not have a Show. Automatic multi-effect composition for arbitrary media
+remains a research direction.
 
-Historical compatibility field material uses
-`config/profile-archive/ws2811-installed-one-esp-per-strip.yaml`: nodes 1, 2, 4, 5,
-6, 7, 8, 9, and 10 at `192.168.31.201` through `.210` with the unused node 3
-address omitted. The complete target also reserves nodes 3, 11, 12, and 13 at
-`.203` and `.211` through `.213`. Logical `strip_*` IDs and Show v2 content do
-not change when physical nodes change. All endpoint and visible-output claims
-remain **NOT HARDWARE VERIFIED**.
+- [Original Energy Wakeup](assets/energy-wakeup/energy-wakeup.yaml) is the
+  protected source. Follow the [candidate selection procedure](docs/acceptance/energy-wakeup-redesign.md)
+  for an explicit preview and restoration.
+- [The compatibility fixture](config/shows/energy-wakeup.yaml) is for tests
+  and explicit CLI validation. Editing it does not select a Host program.
+- [Show v2 guide](docs/current/show-v2-authoring.md) ·
+  [Chinese authoring manual](docs/current/SHOW_AUTHORING_TEAMMATE_MANUAL.md) ·
+  [effect behavior](docs/reference/effect-reference.md) ·
+  [live parameter export](scripts/dev/export_authoring_contract.py)
 
-The listed UDP v3 shows and Profiles are historical compatibility material;
-they are not the current WLED/DDP deployment path.
+## Deployment and integration
 
-## Repository map
+Read the [RK3588 installation guide](docs/current/rk3588-bootstrap.md)
+before using the [installer](scripts/bootstrap-rk3588.sh). Installation
+changes system services. Use the [device acceptance guide](docs/current/rk3588-unified-acceptance.md)
+to check the actual display, sound, network and light output.
+Software results alone are **NOT HARDWARE VERIFIED**.
 
-| Path | Purpose |
-| --- | --- |
-| `light_engine/` | Runtime, analysis, effects, mapping, protocols, and outputs |
-| `firmware/` | STM32 and ESP32-S3 firmware plus shared golden vectors |
-| `config/` | Runtime defaults, profiles, shows, examples, and acceptance inputs |
-| `tests/` | Unit, integration, golden, and software acceptance tests |
-| `docs/current/` | Current operating and authoring instructions |
-| `docs/reference/` | Current API and effect reference material |
-| `docs/acceptance/` | Human-readable accepted software evidence |
-| `docs/history/` | Historical plans and legacy prototype documentation |
-| `artifacts/baselines/` | Committed acceptance evidence; normal tests do not write here |
-| `artifacts/runs/` | Local run output; inspect provenance before cleanup |
-| `artifacts/local-archives/` | Ignored local evidence and recovery archives |
+- [APP V1](docs/reference/host-api-v1.md) · [OpenAPI](docs/reference/host-api-v1.openapi.yaml)
+  · [Host control and Bluetooth](docs/reference/host-control-api.md).
+  Use the deployed address and configured HTTP or HTTPS scheme.
+- [WLED Audio Sync V2](docs/reference/wled-audio-sync-v2.md) carries
+  microphone features independently of lighting output.
+- [Custom firmware](firmware/README.md) and the [UDP v3 chunk contract](docs/reference/udp-v3-chunk-contract.md)
+  apply to separate maintenance work. The managed Host requires production
+  DDP. Changing its profile cannot enable custom UDP v3.
+- [Third-party notices](THIRD_PARTY_NOTICES.md) · [source availability](SOURCE_AVAILABILITY.md)
+  · [open distribution risks](docs/compliance/OPEN_RISKS.md)
 
-License: proprietary, internal use.
+Proprietary, internal use.

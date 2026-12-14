@@ -58,6 +58,8 @@ effects:
     treble_limit: 0.4
 
   calm:
+    # Kept for archived effective_config comparisons. Calm reads the Show
+    # parameter effect.params.period and otherwise uses 12 seconds.
     period: 12.0
     color: [0.3, 0.2, 0.5]
 

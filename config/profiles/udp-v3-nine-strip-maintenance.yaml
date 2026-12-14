@@ -1,9 +1,7 @@
-# MAINTENANCE PROFILE — NOT THE DEFAULT PRODUCTION PROFILE.
-# Nine custom UDP v3 receivers only. NOT HARDWARE VERIFIED.
-# WLED does not implement this project's UDP v3 protocol. Stop the show, fill
-# the TEST-NET addresses with the custom-firmware receivers, set
-# ENGINE_PROFILE_PATH to this file, and restart the Host. There is no APP
-# hot-switch between DDP/WLED and UDP v3.
+# Independent maintenance only. This 200-group layout requires matching
+# custom UDP v3 firmware and scheduled presentation. WLED cannot receive it.
+# Addresses are TEST-NET placeholders. The managed Host requires production
+# DDP and rejects this profile even after restart. NOT HARDWARE VERIFIED.
 outputs:
   mode: production
   enabled: [udp_v3]

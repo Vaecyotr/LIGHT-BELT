@@ -25,6 +25,11 @@ retains its inherited production tier unless a separate layer change is approved
 Invalid tiers fail collection. DDP adoption
 does not retire UDP or RS-485; protocol safety coverage remains in full.
 
+Keep tests isolated from the installed system. Use temporary roots, explicit
+test configurations or substitutes at the network and device boundaries.
+Do not invoke real discovery, overwrite ignored runtime profiles or change
+device state in a software test.
+
 ## Counts and timing
 
 Append `--durations=25 --inventory-json=tmp/test-audit/<run>.json` to a real run

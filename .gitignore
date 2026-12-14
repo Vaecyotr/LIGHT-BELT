@@ -75,7 +75,6 @@ LIGHT-BELT-codex-one-esp-per-strip/
 
 
 # Local development dependencies left in older checkouts
-kiosk/node_modules/
 
 # Large local media fixtures: ignore by extension so YAML/README under assets/ stay tracked
 *.mp4

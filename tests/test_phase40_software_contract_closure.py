@@ -1,87 +1,92 @@
-"""Phase 40 software-contract and authoring-navigation freeze checks."""
+"""Internal Show discovery can grow independently of the released APP V1 facade."""
 
-from __future__ import annotations
-
+from dataclasses import asdict
+import json
 from pathlib import Path
 
+import pytest
+
+from host_services.app_v1 import capabilities
+from light_engine.effects import base, list_effect_registrations, register_effect, validate_effect_params
+from light_engine.effects.base import ParameterSpec
+from light_engine.show import ShowValidationError, TargetCatalog, validate_show_data
 from scripts.dev.export_authoring_contract import authoring_contract
 
 
-ROOT = Path(__file__).resolve().parents[1]
-INDEX = ROOT / "docs/current/show-authoring-source-index.md"
-GUIDE = ROOT / "docs/current/SHOW_AUTHORING_TEAMMATE_MANUAL.md"
+def test_export_tracks_live_effects_and_parameter_specs():
+    exported = authoring_contract()["effects"]
+    by_id = {item["id"]: item for item in exported}
+    registrations = list_effect_registrations()
+    assert len(by_id) == len(exported)
+    assert set(by_id) == {item.id for item in registrations}
+    assert by_id["history_stream"]["color_source_support"] == "HISTORY"
+    for registration in registrations:
+        item = by_id[registration.id]
+        assert item["color_source_support"] == registration.color_source_support
+        assert item["parameters"] == [asdict(spec) for spec in registration.parameter_specs]
+        assert {spec["name"] for spec in item["parameters"]} == registration.parameter_keys
+        for spec in item["parameters"]:
+            if spec["modulatable"]:
+                assert spec["runtime_mutable"] and spec["kind"] == "float"
 
 
-def test_phase40_plan_declares_bounded_closed_frozen_state() -> None:
-    plan = (ROOT / "docs/IMPLEMENTATION_PLAN.md").read_text(encoding="utf-8")
-    assert "Phase 40 lighting-language software-contract closure accepted" in plan
-    assert "CLOSED/FROZEN" in plan
-    assert "Do not begin or prepare Phase 41" in plan
-    assert "Repository-wide pytest is explicitly user-waived" in plan
-    assert "NOT HARDWARE VERIFIED" in plan
+def test_internal_extension_is_discoverable_without_changing_app_v1(monkeypatch):
+    # Register in an isolated copy so no other test can see the extra effect.
+    monkeypatch.setattr(base, "_EFFECT_REGISTRY", base._EFFECT_REGISTRY.copy())
+    public = capabilities([])["effects"]
+    gain = ParameterSpec("gain", "float", minimum=0, maximum=1,
+                         runtime_mutable=True, modulatable=True)
+    effect_id = "internal_gain_probe"
+    register_effect(effect_id, base.get_effect_registration("static").renderer,
+                    parameter_specs=(gain,))
+    exported = {item["id"]: item for item in authoring_contract()["effects"]}
+    assert exported[effect_id]["parameters"] == [asdict(gain)]
+    assert validate_effect_params(effect_id, {"gain": 0.5}) == {"gain": 0.5}
+    with pytest.raises(ValueError, match="gain"):
+        validate_effect_params(effect_id, {"gain": 1.5})
+    assert capabilities([])["effects"] == public
 
 
-def test_authoring_index_links_every_required_authority_and_source() -> None:
-    text = INDEX.read_text(encoding="utf-8")
-    required = (
-        "CLAUDE.md",
-        "CLOSED_LOOP_SPEC.md",
-        "IMPLEMENTATION_PLAN.md",
-        "show-v2-authoring.md",
-        "effect-reference.md",
-        "effect-parameter-metadata.md",
-        "export_authoring_contract.py",
-        "light_engine/models.py",
-        "wled-audio-sync-v2.md",
-        "color-source.md",
-        "parameter-modulation.md",
-        "test_virtual_paths.py",
-        "test_show_branch_lifecycle_schema_phase34.py",
-        "config/layout.yaml",
-        "config/profiles/rk3588-host-service.yaml",
-        "host-api-v1.md",
-        "host-api-v1.openapi.yaml",
-        "test_app_host_api_v1_freeze.py",
-    )
-    for item in required:
-        assert item in text
-    assert "CLOSED/FROZEN" in text
-    assert "not hardware or product-release verification" in text
+@pytest.mark.parametrize("fields", [
+    {"minimum": 1, "maximum": 0},
+    {"kind": "enum", "choices": ("one", "one")},
+    {"modulatable": True, "runtime_mutable": False},
+])
+def test_invalid_parameter_metadata_fails_before_publication(fields):
+    with pytest.raises(ValueError):
+        ParameterSpec(**{"name": "gain", "kind": "float", **fields})
 
 
-def test_teammate_manual_explains_frozen_authoring_contract() -> None:
-    text = GUIDE.read_text(encoding="utf-8")
-    assert "不是高于源码/合同的第二套权威" in text
-    assert "22 个 Native Effect" in text
-    for topic in ("parameter_modulation", "ColorSource", "virtual_path", "pre_roll"):
-        assert topic in text
-
-
-def test_guide_discovery_reaches_the_frozen_live_inventory() -> None:
-    text = GUIDE.read_text(encoding="utf-8")
-    contract = authoring_contract()
-    effects = contract["effects"]
-    assert isinstance(effects, list)
-    assert len(effects) == 22
-    parameters = [parameter for effect in effects for parameter in effect["parameters"]]
-    assert len(parameters) == 111
-    assert sum(bool(parameter["modulatable"]) for parameter in parameters) == 11
-    assert {effect["color_source_support"] for effect in effects} == {
-        "GLOBAL",
-        "POSITIONAL",
-        "EVENT",
-        "HISTORY",
-        "NOT_APPLICABLE",
+@pytest.mark.parametrize("params, valid", [
+    ({"min_brightness": 0.0, "waveform": "triangle"}, True),
+    ({"min_brightness": 1.0}, True),
+    ({"min_brightness": 1.01}, False),
+    ({"min_brightness": True}, False),
+    ({"waveform": "invalid"}, False),
+    ({"unknown_breath_parameter": 0}, False),
+])
+def test_show_loader_enforces_breath_parameters(params, valid):
+    cue = {
+        "id": "pulse", "start": 0, "end": 1,
+        "target": {"type": "digital_strip", "id": "strip_11"},
+        "effect": {"mode": "fixed", "id": "breath", "params": params},
     }
-    assert {effect["id"] for effect in effects if effect["color_source_support"] == "HISTORY"} == {"history_stream"}
-    for source in (
-        "timeline",
-        "spatial_palette",
-        "video_average",
-        "video_dominant",
-        "audio_spectrum_palette",
-        "dominant_frequency_palette",
-    ):
-        assert source in (ROOT / "docs/reference/color-source.md").read_text(
-            encoding="utf-8"
-        )
+    document = {"schema_version": 2, "show": {"id": "example", "duration": 1, "cues": [cue]}}
+    targets = TargetCatalog(digital_strips={"strip_11"})
+    if valid:
+        show = validate_show_data(document, targets)
+        assert dict(show.cues[0].effect.params) == params
+    else:
+        with pytest.raises(ShowValidationError, match=next(iter(params))):
+            validate_show_data(document, targets)
+
+
+def test_app_v1_advertises_only_the_released_general_effects():
+    fixture = Path(__file__).parent / "fixtures/app_v1/pre_phase32_0380e4e.json"
+    released = json.loads(fixture.read_text(encoding="utf-8"))["app_visible_effects"]
+    public = capabilities([])["effects"]
+    assert len(public) == 12
+    assert public == released
+    assert {item["effect_type"] for item in public} <= {
+        registration.id for registration in list_effect_registrations()
+    }

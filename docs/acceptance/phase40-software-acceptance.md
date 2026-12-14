@@ -19,10 +19,9 @@ Status: **software accepted on 2026-08-23; NOT HARDWARE VERIFIED**.
 - Old Show YAML, old `ColorSpec` modes, old effect defaults, existing
   `audio_modulation`, branch default `start_on_release`, virtual paths, and the
   Energy Wakeup Show remain compatibility baselines.
-- The authoritative navigation map is
-  `docs/current/show-authoring-source-index.md`. The teammate-facing guide is
-  `docs/current/SHOW_AUTHORING_TEAMMATE_MANUAL.md`; it explains the frozen
-  software contract without replacing its upstream authorities.
+- The [Show v2 guide](../current/show-v2-authoring.md) links to current
+  authoring resources. The counts and closure decision above describe
+  this acceptance run only.
 
 ## APP V1 historical compatibility baseline and boundary
 

@@ -4,7 +4,7 @@
 
 | Class | Location | Rule |
 | --- | --- | --- |
-| Authority | `CLAUDE.md`, `docs/CLOSED_LOOP_SPEC.md`, `docs/IMPLEMENTATION_PLAN.md` | Must describe current truth and may not silently conflict |
+| Project guidance | [Instructions](../AGENTS.md), [development status](IMPLEMENTATION_PLAN.md) | Check behavior against its specific configuration, implementation and tests. |
 | Current guide | `docs/current/` | Must use current paths, models, and commands |
 | Reference | `docs/reference/` | Stable user-facing API or feature reference |
 | Acceptance | `docs/acceptance/`, `artifacts/baselines/` | Accepted evidence; normal tests do not rewrite it |

@@ -11,8 +11,8 @@
 ## 当前架构摘要
 
 - Host 的业务 REST 在受控舱内 LAN 匿名提供；网络隔离限定访问范围。
-  WebSocket 仍通过一次性票据保护订阅。当前产品不包含网页 Kiosk、终端
-  登记或 APP Pair/JWT/Refresh 认证。
+  WebSocket 通过一次性票据保护订阅。网页 Kiosk 和终端登记已退役。
+  旧 APP 可调用 Pair 和 Refresh，业务 REST 不以 JWT 为前提。
 - Host 使用统一的 managed 架构和唯一生产灯光 sender/DDP writer。节目、
   独立音乐和手动效果在同一发送者内交接，不启动第二个生产输出所有者。
 - WLED 的亮度与电源写入由 `host_services/wled_brightness.py`
@@ -38,7 +38,7 @@
 | 如何切灯光、如何找回节目灯光 | 一个受管 Engine 持有 DDP，在帧边界选择节目、独立音乐或手动画面。正常换角色持续出帧；显式关灯优先进入安全状态。右屏首页与播放中的控制页常驻显示灯光意图，手动或关闭时可一键「恢复随播放」，亮度与分析偏好单独保存。 |
 | 独立右屏通过控制局域网使用 Host | 每台舱一次授权一台控制终端，任何使用右屏的人都能管理蓝牙。复用网页、HTTP 查询和现有播放器 API；配对走真实 BlueZ Agent 回调。顾客手机只需蓝牙。 |
 
-源码与媒体核查基点为 `1121-video-shock` 的 `039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf`。第 2 节描述已有系统与软件证据；第 3–8 节是实施合同。生产路由切换以 H2、H3 通过为前提，配对及网络右屏上线另须 H4 通过。开发前先完成第 8 节的设计审查；未关闭的设计反例与待实测的设备能力分别登记。阶段授权、实现验证和生产放行分别判断。[项目事实](CLAUDE.md) · [闭环规格](docs/CLOSED_LOOP_SPEC.md) · [现行实施计划](docs/IMPLEMENTATION_PLAN.md)
+源码与媒体核查基点为 `1121-video-shock` 的 `039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf`。第 2 节描述已有系统与软件证据；第 3–8 节是实施合同。生产路由切换以 H2、H3 通过为前提，配对及网络右屏上线另须 H4 通过。开发前先完成第 8 节的设计审查；未关闭的设计反例与待实测的设备能力分别登记。阶段授权、实现验证和生产放行分别判断。[当前产品入口](README.md) · [当前研发状态](docs/IMPLEMENTATION_PLAN.md)
 
 ## 2. 现状审计
 
@@ -46,8 +46,8 @@
 
 1. `shows_loader._discover_assets` 枚举 `assets/<show>/`，按排序选视频、独立音频和 YAML。视频加音频会生成 `media_path + audio_path`；只有音频时由 `media_path` 承载。可选的 `data/shows_manifest.json` 覆盖发现结果。本工作树现有 `energy-wakeup.mp4` 和原始 YAML，无覆盖清单和独立音轨。实际调用发现结果为 `show_id=energy-wakeup, duration_ms=305620, audio_path=None`；使用收录的 RK3588 模板调用真实内容预检通过。设备专用的 mDNS 运行配置需要在部署时生成。测试用 `config/shows/energy-wakeup.yaml` 不参与生产选择。[发现规则](host_services/shows_loader.py) · [播放前校验](host_services/engine_adapter.py) · [生产 Show](assets/energy-wakeup/energy-wakeup.yaml)
 2. Host 用户服务在 Wayland 会话使用 `%t/light-belt/mpv.sock`，启动或接入 idle mpv。播放时串行化会话命令，启动带 generation 的事件观察器，暂停、`loadfile replace`、等 `file-loaded`。如有 `audio_path`，`MpvClient.add_audio_track` 用 `audio-add … select` 选择该轨；按需 seek 并确认位置。节目引擎就绪后才解除暂停。mpv 的应用名为 `LIGHT-BELT-LocalMedia`，依赖音频服务器的实际输出选择。仅设置默认 sink 并不能证明已存在的 mpv 流在该 sink 上。[用户服务](systemd/user/light-belt-host.service) · [MpvClient、playback_play、_ensure_mpv](host_services/engine_adapter.py) · [mpv 命令合同](https://mpv.io/manual/stable/)
-3. `RealEngineAdapter.on_playback_start` 启动独立的 `python -m light_engine … run --show … --clock mpv --mpv-socket … --ready-stdout`，依后缀传 `--video` 和外部/纯音频的 `--audio`。stdout 就绪标记、持续排空日志、存活检测分别处理。单独 MP4 可由 mpv 播放内嵌声音，Engine 的视频参数只供画面分析。已有离线 `prepare_show_audio` 能用 FFmpeg 选择流、保留时间偏移并发布单个 FLAC，播放与分析共同使用该音轨。不要在点击播放时重复转码。[子进程构造](host_services/real_engine_adapter.py) · [离线音轨制作](scripts/authoring/prepare_show_audio.py) · [CLI 入口](light_engine/cli/__init__.py)
-4. 普通暂停/继续只改 mpv；Host seek 会暂停原播放、停止渲染器/辅助触发线程、请求精确 seek、确认位置，再以同一 Show 重建引擎并恢复原播放状态。手动灯光命令也可能用 internal-clock 子进程替换节目引擎，reset 恢复 YAML。停止、自然结束、进程异常各自有回收或错误路径，watchdog 会核对会话代际。**切换分析源若借用 seek、reset 或手动灯光命令，就会丢失效果历史，触及安全熄灯，甚至改变暂停状态。** [RealEngineAdapter 生命周期](host_services/real_engine_adapter.py) · [Host 会话与 watchdog](host_services/engine_adapter.py) · [回归断言](tests/test_host_playback_contracts.py)
+3. `RealEngineAdapter.on_playback_start` 启动独立的 `python -m light_engine … run --show … --clock mpv --mpv-socket … --ready-stdout`，依后缀传 `--video` 和外部/纯音频的 `--audio`。stdout 就绪标记、持续排空日志、存活检测分别处理。单独 MP4 可由 mpv 播放内嵌声音，Engine 的视频参数只供画面分析。已有离线 `prepare_show_audio` 能用 FFmpeg 选择流、保留时间偏移并发布单个 FLAC，播放与分析共同使用该音轨。不要在点击播放时重复转码。[子进程构造（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/real_engine_adapter.py) · [离线音轨制作](scripts/authoring/prepare_show_audio.py) · [CLI 入口](light_engine/cli/__init__.py)
+4. 普通暂停/继续只改 mpv；Host seek 会暂停原播放、停止渲染器/辅助触发线程、请求精确 seek、确认位置，再以同一 Show 重建引擎并恢复原播放状态。手动灯光命令也可能用 internal-clock 子进程替换节目引擎，reset 恢复 YAML。停止、自然结束、进程异常各自有回收或错误路径，watchdog 会核对会话代际。**切换分析源若借用 seek、reset 或手动灯光命令，就会丢失效果历史，触及安全熄灯，甚至改变暂停状态。** [RealEngineAdapter 生命周期（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/real_engine_adapter.py) · [Host 会话与 watchdog](host_services/engine_adapter.py) · [回归断言](tests/test_host_playback_contracts.py)
 
 #### 当前节目素材的离线核查
 
@@ -58,23 +58,23 @@
 | 音轨一致性 | 临时 FLAC 为 47,432,015 字节，双声道共 13,477,888 个采样帧。用同一个 FFmpeg 将 MP4 选中音轨和 FLAC 各自解码为相同格式的交错 s24le，整段 PCM 的 SHA-256 均为 `e26ee4a3bb7c95b41d2f8e2a2dcbc84fe99eefd9296b522cdd976dc72c3b090a`。 | 覆盖本素材的选轨、片头、声道顺序、长度及片尾采样；以后更换媒体或选择其它语言轨时重新验证。 |
 | 节目尾段 | 原始 YAML 时长 305.000 s，媒体比 Show 长约 621 ms。305 s 后的解码音轨还有 27,388 个采样帧，峰值约 0.00511 FS，RMS 约 0.00185 FS。 | 现有离线基线和受管模式无接班内容时，灯光到 Show 终点发安全帧；受管模式已有独立音乐接班时改按 第 4.2 节 的帧边界连续交接。mpv 继续到媒体 EOF。Host 按媒体时长显示进度；退出状态要等对应会话结束。另测从暂停状态 seek 到 304.9、305.0 和 305.3 s，再继续或重播；尾段不应被当作失源、假节拍或新手机接管。 |
 
-复核输入文件可用 SHA-256 `79ed7c04f7670bf80bed3d4ff827a0153d2e3d834516546a23a5a33e14aaed2c`。仓库按 `*.mp4` 忽略视频，单独部署媒体时据此识别本次验收素材。相同输入的验证命令为 `ffprobe -v error -show_streams -show_format -of json assets/energy-wakeup/energy-wakeup.mp4` 和 `ffmpeg -nostdin -v error -xerror -i assets/energy-wakeup/energy-wakeup.mp4 -map 0:v:0 -map 0:a:0 -f null -`。PCM 对比对两个输入分别执行 `ffmpeg -v error -i INPUT -map 0:a:0 -c:a pcm_s24le -f hash -`。[素材](assets/energy-wakeup/energy-wakeup.mp4) · [制作工具](scripts/authoring/prepare_show_audio.py) · [真实适配器](host_services/real_engine_adapter.py)
+复核输入文件可用 SHA-256 `79ed7c04f7670bf80bed3d4ff827a0153d2e3d834516546a23a5a33e14aaed2c`。仓库按 `*.mp4` 忽略视频，单独部署媒体时据此识别本次验收素材。相同输入的验证命令为 `ffprobe -v error -show_streams -show_format -of json assets/energy-wakeup/energy-wakeup.mp4` 和 `ffmpeg -nostdin -v error -xerror -i assets/energy-wakeup/energy-wakeup.mp4 -map 0:v:0 -map 0:a:0 -f null -`。PCM 对比对两个输入分别执行 `ffmpeg -v error -i INPUT -map 0:a:0 -c:a pcm_s24le -f hash -`。素材 `assets/energy-wakeup/energy-wakeup.mp4`（本地素材） · [制作工具](scripts/authoring/prepare_show_audio.py) · [真实适配器（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/real_engine_adapter.py)
 
 **真实素材的灯光对照。** 取节目 112.000 至 128.000 s（右端不含），固定同一 MP4、生产 YAML、九节点模板、随机种子与 30 fps 媒体位置。分别输入临时同轨 FLAC、相同原声重放、同采样规格的全零音轨。走 `Engine.run → ShowRuntime → OutputTransform → PhysicalMapping`，在发送端以 DDP 同一舍入规则读取 `DigitalNodeFrame.outputs[].pixels`，每帧 107 个 RGB 像素。两次原声输出 480 帧逐值一致；与静音输入相比，479 帧有变化，单帧最多 107 个像素发生变化，8 位单通道最大差值 29。这里的“静音输入”用于改变分析信号；仅操作 mpv 静音并不会改变文件分析输入。该片段可直接复用于验收用例 2。实验使用模拟 mpv 位置和内存观察端，未发出网络包。
 
 **全片与暂停/跳转。** 在同一生产模板、临时同轨 FLAC 和原始 Show 下，以模拟 mpv 时钟从 0 s 每次推进 1/30 s。完整渲染产生 9,150 个节目帧，覆盖九个节点、每帧 107 个 RGB 像素，其中 9,079 帧有非零通道；逻辑序号连续，305.000 s 另产生全黑安全帧。单独注入暂停、继续、前跳到 200 s、暂停回退到 88 s、继续、跳到 304.9 s 再到 305.0 s，两次暂停的重复时间均保持同样像素，末帧为安全黑。这些观测来自软件输出端。[运行循环与结束路径](light_engine/engine/__init__.py) · [DDP 像素转换](light_engine/outputs/ddp_output.py)
 
-**末尾 seek 需要单列处理。** 从 305.0 或 305.3 s 的暂停位置启动渲染器，离线复现实例均在 ready 后只输出安全黑帧并正常结束。此时视频仍可有合法的媒体位置。Host 的 `process_failure` 容许接近 YAML 结束时子进程正常退出，但 `on_playback_start/on_playback_resume_yaml` 在 ready 后立即读到已退出时会抛错，存在与进程调度顺序相关的边界。E 阶段保留旧入口 ready 前后退出的回归；受管模式在 `[show_duration, media_duration)` 只将节目上下文标为已结束，由第 4.2 节确定接班内容或安全结束。Host 不等待一个不可能产生的节目首帧，mpv 保持播放/暂停意图，seek 回 Show 范围再恢复节目上下文。保留中途崩溃和非零退出错误。现有证据尚未覆盖实际 mpv 与 Host 子进程在 NanoPC 上的竞态。[Host 播放会话](host_services/engine_adapter.py) · [子进程就绪与故障判定](host_services/real_engine_adapter.py)
+**末尾 seek 需要单列处理。** 从 305.0 或 305.3 s 的暂停位置启动渲染器，离线复现实例均在 ready 后只输出安全黑帧并正常结束。此时视频仍可有合法的媒体位置。Host 的 `process_failure` 容许接近 YAML 结束时子进程正常退出，但 `on_playback_start/on_playback_resume_yaml` 在 ready 后立即读到已退出时会抛错，存在与进程调度顺序相关的边界。E 阶段保留旧入口 ready 前后退出的回归；受管模式在 `[show_duration, media_duration)` 只将节目上下文标为已结束，由第 4.2 节确定接班内容或安全结束。Host 不等待一个不可能产生的节目首帧，mpv 保持播放/暂停意图，seek 回 Show 范围再恢复节目上下文。保留中途崩溃和非零退出错误。现有证据尚未覆盖实际 mpv 与 Host 子进程在 NanoPC 上的竞态。[Host 播放会话](host_services/engine_adapter.py) · [子进程就绪与故障判定（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/real_engine_adapter.py)
 
 ### 2.2 蓝牙可以回放，当前优先级不足以实现产品仲裁
 
 Ubuntu 22.04 部署要求原生 PulseAudio；检测到活动的 pipewire-pulse 会阻止按此路径安装。历史部署记录为手机 A2DP Source → 本机 BlueZ/A2DP Sink → pi 用户会话的 `bluez_source.*.a2dp_source` → `module-bluetooth-policy` 自动创建 `module-loopback` → RT5616 ALSA sink → 扬声器。`audio_output.py` 通过 card 和 owner module 查找可用输出，支持显式 sink；必要时选可用输出 profile、设置默认、移动已识别的策略流。`--check-playback` 检查 RUNNING 和路由；实际插线、放大器与声压仍要测。安装脚本专门清理了旧重复 loopback。仓库记载旧机单路线、无重音和重连的验证，当前镜像、手机组合及版本须复验。[部署记录与证据边界](docs/current/rk3588-bootstrap.md) · [输出检查](scripts/deploy/rk3588/audio_output.py) · [蓝牙部署](scripts/deploy/rk3588/setup-bluetooth.sh)
 
-现在由用户级 `BluetoothAudioPriority` 先枚举，再订阅 `pactl subscribe`。任一匹配 source 为 RUNNING 即查找上述 mpv sink-input，在原先未静音的流上写所有权属性并静音；转 inactive 时同步等待 0.20 s，复查后仅解除拥有的 mute。启动时能识别已标记的流。Host 的 `audio_set` 另写 mpv 的 volume/mute，在内存保留意图和待应用状态；API 接受值或 `audio_output_available=True` 都无法证明实际路由、设备音量或有声。现有两个写入作用于不同层；PulseAudio 的单个流静音位自身不能表达多个控制者的意图。[优先级实现](scripts/deploy/rk3588/bluetooth_audio_priority.py) · [优先级用例](tests/test_bluetooth_audio_priority.py) · [音量 API](host_services/routers/audio.py)
+现在由用户级 `BluetoothAudioPriority` 先枚举，再订阅 `pactl subscribe`。任一匹配 source 为 RUNNING 即查找上述 mpv sink-input，在原先未静音的流上写所有权属性并静音；转 inactive 时同步等待 0.20 s，复查后仅解除拥有的 mute。启动时能识别已标记的流。Host 的 `audio_set` 另写 mpv 的 volume/mute，在内存保留意图和待应用状态；API 接受值或 `audio_output_available=True` 都无法证明实际路由、设备音量或有声。现有两个写入作用于不同层；PulseAudio 的单个流静音位自身不能表达多个控制者的意图。[优先级实现（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/scripts/deploy/rk3588/bluetooth_audio_priority.py) · [优先级用例（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/tests/test_bluetooth_audio_priority.py) · [音量 API](host_services/routers/audio.py)
 
 可定位的缺口包括先快照后订阅的事件窗口、循环在恢复等待和 pactl 调用期间不能即时处理新流、路由已建立之后才抑制 mpv、超过防抖窗的缓冲没有独立证据，以及多个 source 被压成一个布尔值。没有设备级赢家、失败者输出门控、AVRCP 观测、蓝牙 PCM 送入 Engine 的路径或 Kiosk 状态。新增录音客户端还可能改变某些 source 的 RUNNING 状态。单凭该状态、连接标志或声能阈值都不足以判断用户按下了播放/暂停。
 
-系统级默认 Agent 使用 `NoInputNoOutput`，自动同意 confirmation/authorization，固定 PIN/passkey；公共模式服务循环开启 discoverable、pairable，安装将相应超时置零。该组合与“在右屏确认配对”直接冲突。仅新建一个页面，旧代理仍可先答复。[默认 Agent](scripts/deploy/rk3588/bluetooth-auto-agent.py) · [公共模式](scripts/deploy/rk3588/bluetooth-public-mode.sh) · [安装所有者](scripts/deploy/rk3588/install-services.sh)
+系统级默认 Agent 使用 `NoInputNoOutput`，自动同意 confirmation/authorization，固定 PIN/passkey；公共模式服务循环开启 discoverable、pairable，安装将相应超时置零。该组合与“在右屏确认配对”直接冲突。仅新建一个页面，旧代理仍可先答复。[默认 Agent（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/scripts/deploy/rk3588/bluetooth-auto-agent.py) · [公共模式（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/scripts/deploy/rk3588/bluetooth-public-mode.sh) · [安装所有者](scripts/deploy/rk3588/install-services.sh)
 
 ### 2.3 引擎、WLED 与实际消费
 
@@ -90,7 +90,7 @@ Ubuntu 22.04 部署要求原生 PulseAudio；检测到活动的 pipewire-pulse �
 
 ### 2.4 Host、Kiosk 与本地证据
 
-当前 Kiosk 直接调用 V1 REST，播放状态约 1 s 刷新，音量另约 3 s 读同一播放状态。`api.seek` 已存在，但 `PlaybackBar.vue` 只显示进度，未发出 seek。`App.vue` 的 HUD 也只有暂停/继续、退出。Host 提供已构建的 `kiosk/dist`；大屏上的 Wayland/mpv 会话属于主机，独立右屏在控制局域网打开网页；现有桌面脚本不负责右屏授权。V1 的 `require_auth` 是空操作，CORS 宽松，配对/token 兼容接口仍存在。旧 WS 需要一次性票据，但申请票据可以匿名，事件名与 REST 集合有冻结测试。不能把新配对请求、PIN 或设备信息塞进公开 V1 推送。[网页入口](kiosk/src/App.vue) · [播放组合函数](kiosk/src/composables/usePlayback.js) · [音量组合函数](kiosk/src/composables/useVolume.js) · [进度条](kiosk/src/components/PlaybackBar.vue) · [Host 依赖](host_services/deps.py) · [WS](host_services/ws.py) · [冻结测试](tests/test_app_host_api_v1_freeze.py)
+当前 Kiosk 直接调用 V1 REST，播放状态约 1 s 刷新，音量另约 3 s 读同一播放状态。`api.seek` 已存在，但 `PlaybackBar.vue` 只显示进度，未发出 seek。`App.vue` 的 HUD 也只有暂停/继续、退出。Host 提供已构建的 `kiosk/dist`；大屏上的 Wayland/mpv 会话属于主机，独立右屏在控制局域网打开网页；现有桌面脚本不负责右屏授权。V1 的 `require_auth` 是空操作，CORS 宽松，配对/token 兼容接口仍存在。旧 WS 需要一次性票据，但申请票据可以匿名，事件名与 REST 集合有冻结测试。不能把新配对请求、PIN 或设备信息塞进公开 V1 推送。[网页入口（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/kiosk/src/App.vue) · [播放组合函数（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/kiosk/src/composables/usePlayback.js) · [音量组合函数（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/kiosk/src/composables/useVolume.js) · [进度条（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/kiosk/src/components/PlaybackBar.vue) · [Host 依赖（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/deps.py) · [WS](host_services/ws.py) · [冻结测试](tests/test_app_host_api_v1_freeze.py)
 
 **本机基线包含一个可重复失败。** 152 个蓝牙、分析、播放、授权、输出与冻结合同定向测试通过；另组 22 项有 21 项通过。失败的延迟内嵌音轨用例已成功制作带 600 ms 静音前缀的 FLAC 并发现 sidecar，接着在融合效果的模拟分区计算中，蓝色乘积为 1.0128523921568626，超过颜色转换允许的 1；单测独立复现相同值。该夹具未走完最终映射及暂停回退断言，不能援引它证明整链已通。生产 DDP 模板无该模拟分区，不能据此判定实机数字输出也会失败。[失败夹具](tests/test_media_fusion_quality.py) · [效果乘法](light_engine/effects/video_audio_fusion.py) · [颜色输入校验](light_engine/color/__init__.py)
 
@@ -186,7 +186,7 @@ Host 保存**灯光意图** `follow/music/manual/off`、手动目标和亮度。
 
 切源采用准备、帧边界提交、清理三步。等待新源时仅可短时保留当前仍允许且新鲜的连续量；旧手机或已被用户排除的源立即停用。新源失效使音频增量衰减至中性，保留节目或独立模式的基础效果、亮度和有效输出。连续量可先试 150–300 ms 过渡；节拍、BPM、相位与事件 ID 不插值。重置分析历史，丢弃旧窗和暂停时积压的事件；单纯换源不重置 Show、效果、视频或帧序号。快速反复点选仅最后请求可以提交。
 
-节目与独立音乐分别使用媒体时钟和真实单调时钟。托管入口显式选择实时输入，绕开现行无媒体 CLI 自动 use_synthetic、internal 固定步长时钟和手动临时 Show 的 86,400 s 时限。辅助触发仍随节目代际，亮度沿原入口只应用一次，内部交接绝不调用会解除暂停的 V1 playback/reset。[现有适配器](host_services/real_engine_adapter.py) · [CLI 时钟与输入](light_engine/cli/__init__.py)
+节目与独立音乐分别使用媒体时钟和真实单调时钟。托管入口显式选择实时输入，绕开现行无媒体 CLI 自动 use_synthetic、internal 固定步长时钟和手动临时 Show 的 86,400 s 时限。辅助触发仍随节目代际，亮度沿原入口只应用一次，内部交接绝不调用会解除暂停的 V1 playback/reset。[现有适配器（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/real_engine_adapter.py) · [CLI 时钟与输入](light_engine/cli/__init__.py)
 
 托管模式在**节目内容边界**捕获 `MpvIPCClock.tick()` 的 `MediaEnded`，Show 时长到期也走同一边界。两者均不能冒泡到一次性 CLI 的 `finally: _shutdown()`。开始该节目时已经带上同代 `role_on_video_end`；EOF 先到即可执行最近一次确认的接班规则。若正等待同代接班配置或候选首帧，只能使用上述有上限的 hold。已知没有接班角色则立即安全结束。重复 EOF 和晚到的旧配置都不能再关一次输出；冷启动的第一份配置不完整时不宣告角色就绪。真正丢失 Host 控制管道时终止受管输出。[mpv 时钟](light_engine/clock.py) · [现有 Engine 收尾](light_engine/engine/__init__.py)
 
@@ -248,7 +248,7 @@ PCM 的新增 `spectrum16` 按上述对应 Hz 窗从已有 FFT 聚合幅度，�
 
 新路由随现有 FastAPI 注册在静态挂载之前，采用窄前缀 `/control`，共用现有成功/错误 envelope 与前端请求封装。除受限登记外，**包括读取状态、发现列表和配对数字**在内都验证设备会话。变更用 POST/PUT/DELETE，校验精确 HTTPS Origin、同源请求及 CSRF 防护；不继承允许任意源的 CORS 配置。公开 JS/日志/URL 中不能出现登记码、会话秘密或 PIN。可复用 Host 的 TLS 能力，但现有配置默认关闭，须真实右屏验证证书链、主机名及浏览器 cookie。需兼容旧 HTTP 客户端时用部署侧 HTTPS 入口，后端限 loopback 或隔离的受信入口；不得接受客户端自报可信代理身份。
 
-**兼容面与整机控制边界。** V1 的匿名 REST、匿名申请 WS ticket、冻结的事件目录和 APP 操作继续在受信的兼容接入路径工作。旧票据或 APP 配对码不能换取右屏权限。不能简单把原 `:8443` 匿名播放/灯光/场景端口同时暴露给任意局域网客户端，否则仍可绕开右屏操作灯带和节目。部署按实际网络设置入口：普通控制局域网只发布受信 HTTPS；在此入口，对既有 V1 控制、票据与 WS 也按右屏会话放行，保留其 URL、请求体和响应结构。确有旧 APP 的设备保留**网络隔离的兼容入口**（例如隔离网段与接入策略），只可访问原 V1/WS，不代理新管理接口；防火墙封住绕行的后端口。独立终端上仅信任 IP、页面可见性或局域网密码都不足以授予设备管理。逐条审查 scenes/apply、lights/effects、audio/set、playback/reset、认证/票据及静态页面：旧命令只改变各自原有控制对象，不能创建蓝牙连接、指定手机、改变分析偏好或答配对码。若站点无法提供隔离的旧入口，就不能在该网段开放匿名兼容服务；列为部署条件，不修改 V1 冻结定义。[Host 应用与 CORS](host_services/main.py) · [现有依赖](host_services/deps.py) · [V1 冻结断言](tests/test_app_host_api_v1_freeze.py)
+**兼容面与整机控制边界。** V1 的匿名 REST、匿名申请 WS ticket、冻结的事件目录和 APP 操作继续在受信的兼容接入路径工作。旧票据或 APP 配对码不能换取右屏权限。不能简单把原 `:8443` 匿名播放/灯光/场景端口同时暴露给任意局域网客户端，否则仍可绕开右屏操作灯带和节目。部署按实际网络设置入口：普通控制局域网只发布受信 HTTPS；在此入口，对既有 V1 控制、票据与 WS 也按右屏会话放行，保留其 URL、请求体和响应结构。确有旧 APP 的设备保留**网络隔离的兼容入口**（例如隔离网段与接入策略），只可访问原 V1/WS，不代理新管理接口；防火墙封住绕行的后端口。独立终端上仅信任 IP、页面可见性或局域网密码都不足以授予设备管理。逐条审查 scenes/apply、lights/effects、audio/set、playback/reset、认证/票据及静态页面：旧命令只改变各自原有控制对象，不能创建蓝牙连接、指定手机、改变分析偏好或答配对码。若站点无法提供隔离的旧入口，就不能在该网段开放匿名兼容服务；列为部署条件，不修改 V1 冻结定义。[Host 应用与 CORS](host_services/main.py) · [现有依赖（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/host_services/deps.py) · [V1 冻结断言](tests/test_app_host_api_v1_freeze.py)
 
 **读实态，不建事件平台。** 主页面保留既有播放进度查询；整合音量读取，避免同页重复查询。新增 `GET /control/state` 返回同一份受保护快照；主页面可见时约 2 s，一次配对/连接或切源正在进行时约 1 s，提交后和页面重新可见时立即取一次，单飞请求，失联退避。这是对 Host 已缓存事实的读取，不按浏览器刷新率扫描 BlueZ 或逐次查询 PA。D-Bus、PA 和子进程 ACK 在后台异步改变这份快照。配对挑战一直保留到答复、取消或到期，切源和连接的结果保留到下一次同对象操作/合理时限，页面可恢复读取。失联时标“状态待刷新”，旧列表不能用来答挑战。V1 客户端仍可订阅原 WS；不向旧 WS 传设备清单或确认数字。
 
@@ -293,7 +293,7 @@ PCM 的新增 `spectrum16` 按上述对应 Hz 窗从已有 FFT 聚合幅度，�
 
 **最少的异步标识。** 简单设置返回 200 和已保存的值；设备命令提交给 D-Bus 后返回 202 与当前动作，回调核查目标属性后才转为成功。Host 为单个配对尝试及每个互斥的设备操作保留一个短期 attempt 标识、目标、动作、状态、期限及错误；同目标同动作重试合并，冲突为 409。快照按设备展示当前或最近结果；无全局任务表。同次配对可能发生不同 Agent 回调，故每个**要求回答**的回调生成一次随机 challenge，绑定控制屏授权、attempt、设备、类型和到期时刻。Cancel、Release、设备断开、授权撤销或 BlueZ owner 改变，立即作废对应回调。Host 重启旧 attempt 失效，再读实际 Paired/Connected。模式和亮度不使用蓝牙 attempt；灯光意图专用 token 只保护显式意图变更；单一右屏顺序发送设置，最后一条意图由子进程配置编号确认。HTTP 401/403 表示设备授权失效/请求来源不符，404 表示设备消失，409 表示满额或冲突，410 表示过期确认，503 表示适配器/路由不可用；响应带稳定错误码、可读原因和已有 request_id。
 
-**BlueZ Agent。** 主选在 Host 的长寿命 system-bus 连接上注册唯一 KeyboardDisplay Agent、请求默认 Agent，处理入站与主动 Pair。核实 A2DP/必要控制 profile UUID。分别实现 Request/DisplayPinCode、Request/DisplayPasskey、RequestConfirmation、RequestAuthorization、AuthorizeService、Cancel、Release；显示型回调只呈现，输入/确认型异步等待真实手指操作。Just Works 只呈现实际授权，不能补造比对码。无可拒绝授权回调的入站组合，只允许用户在右屏选中设备后发起配对；在这种组合上“添加设备”执行搜索和出站 Pair，保持入站 Pairable 关闭，界面说明需在右屏选择手机。异步 D-Bus 库以 Linux 条件依赖接入现有 3.11 锁文件；若系统限制默认 Agent 权限，优先最窄 D-Bus 策略，仍需特权则仅将回调交给已改造的系统代理转发，同一时刻只注册一个策略所有者。H4 必须覆盖特权、真实手机、认证超时以及旧自动同意服务关停。[Agent1](https://bluez.readthedocs.io/en/latest/agent-api/) · [现有配对服务](scripts/deploy/rk3588/bluetooth-auto-agent.py)
+**BlueZ Agent。** 主选在 Host 的长寿命 system-bus 连接上注册唯一 KeyboardDisplay Agent、请求默认 Agent，处理入站与主动 Pair。核实 A2DP/必要控制 profile UUID。分别实现 Request/DisplayPinCode、Request/DisplayPasskey、RequestConfirmation、RequestAuthorization、AuthorizeService、Cancel、Release；显示型回调只呈现，输入/确认型异步等待真实手指操作。Just Works 只呈现实际授权，不能补造比对码。无可拒绝授权回调的入站组合，只允许用户在右屏选中设备后发起配对；在这种组合上“添加设备”执行搜索和出站 Pair，保持入站 Pairable 关闭，界面说明需在右屏选择手机。异步 D-Bus 库以 Linux 条件依赖接入现有 3.11 锁文件；若系统限制默认 Agent 权限，优先最窄 D-Bus 策略，仍需特权则仅将回调交给已改造的系统代理转发，同一时刻只注册一个策略所有者。H4 必须覆盖特权、真实手机、认证超时以及旧自动同意服务关停。[Agent1](https://bluez.readthedocs.io/en/latest/agent-api/) · [现有配对服务（039c00b）](https://github.com/Vaecyotr/LIGHT-BELT/blob/039c00b02f3a5aceeb12eb762ac8ce22a69d0bbf/scripts/deploy/rk3588/bluetooth-auto-agent.py)
 
 **删减取舍。** 使用现有 Host 路由组、设备 cookie 和受保护的状态查询，去掉独立 Kiosk 平台、全量 SSE、事件回放、全局 revision、通用幂等键、操作队列 API、细粒度人员权限与周期性凭据轮换系统。将重复配对、晚到确认和快速切源分别交给按设备互斥、一次性 challenge 和 Engine 配置编号处理。断流后查快照即可得到仍待处理的挑战和真实结果；H4、用例 5 和用例 6 证明页面刷新/两标签操作不会误确认或漏报完成。
 
@@ -312,7 +312,7 @@ PCM 的新增 `spectrum16` 按上述对应 Hz 窗从已有 FFT 聚合幅度，�
 | C · 部分完成 | **已完成：模拟后端下的名额预留、先播者保持、暂停交接、空闲手机待播以及单路先关后开。** 已接入 Agent1、PA 模块与 sink-input 回读；回读失败不确认获选。[播放权回归](tests/test_audio_routing.py) · [配对回归](tests/test_bluez_pairing.py) · [Agent 合同](tests/test_bluez_agent_contract.py) | 目前观察超额连接并断开新来者属于恢复路径；**尚未证明第三条实际连接建立前便被拒绝**。H2 需在 Host 重启、历史手机自动回连与并发接入时记录 HCI 峰值。Agent 注册、上电重连和真实路由需 H2–H4。 |
 | D · 部分完成 | **已完成：托管文件、定向 PCM 与指定发端 WLED 输入；更新编号、陈旧数据隔离、采集错误退避。** 50 ms 窗与 25 ms 步长、旧窗事件不重放已有针对性测试。[输入适配](light_engine/analysis/managed_audio_input.py) · [采集测试](tests/test_parec_capture.py) | H3/H5 需确认两个手机的数字流隔离、断连/移动时重新绑定、采集对播放判据的影响和端到端时延。 |
 | E · 部分完成 | **已完成：同一发送循环的角色交接、模拟 mpv 时钟下的实际节目片尾回归、部分发送故障的逐节点安全尝试。** 原始 YAML 下测 304.9 s 已渲染后越过终点、从 305.0/305.3 s 或媒体 EOF 进入、无接班时安全黑。内存输出断言序号连续、正常换角色不发安全帧。Linux 生产 socket 使用内核互斥。[交接和片尾测试](tests/test_managed_renderer.py) · [DDP 发送端](light_engine/outputs/ddp_output.py) | 真 mpv 事件先后顺序、Linux 并发进程互斥、实灯最大暗隙、硬杀后的本地灯态及长稳仍需验证。 |
-| F · 部分完成 | **已完成：设备登记/撤销、持久意图与过期恢复拒绝、快照超龄禁写、待播与路由实态分开、挑战逐项确认与前导零保留。** 本地无头 Edge 已用测试快照核对恢复随播放、选择 mic、展示 004281 和拒绝操作；新增前端状态规则另以 Node 测试验证。V1 冻结合同独立回归。[控制 API](tests/test_control_api.py) · [设备偏好](tests/test_control_terminal.py) · [右屏状态测试](kiosk/test/audio-controls.test.js) | H4 需验证真实右屏证书、控制网隔离、换屏、跨舱凭据、配对和普通使用者全流程。浏览器多标签并发与真实掉线恢复仍需联调。 |
+| F · 部分完成 | **已完成：设备登记/撤销、持久意图与过期恢复拒绝、快照超龄禁写、待播与路由实态分开、挑战逐项确认与前导零保留。** 本地无头 Edge 已用测试快照核对恢复随播放、选择 mic、展示 004281 和拒绝操作；新增前端状态规则另以 Node 测试验证。V1 冻结合同独立回归。[控制 API](tests/test_control_api.py) · [设备偏好（bb535dc）](https://github.com/Vaecyotr/LIGHT-BELT/blob/bb535dc3ac962df01b5be434751dea8fd98e7045/tests/test_control_terminal.py) · [右屏状态测试（bb535dc）](https://github.com/Vaecyotr/LIGHT-BELT/blob/bb535dc3ac962df01b5be434751dea8fd98e7045/kiosk/test/audio-controls.test.js) | H4 需验证真实右屏证书、控制网隔离、换屏、跨舱凭据、配对和普通使用者全流程。浏览器多标签并发与真实掉线恢复仍需联调。 |
 | G · 待迁移 | **已完成：Linux 条件依赖锁定、旧安装入口防冲突检查、只读预检及隔离验证说明。** [预检](scripts/deploy/rk3588/check-managed-audio.sh) · [部署说明](docs/current/rk3588-bootstrap.md) | 幂等迁移、回滚演练、两次安装、冷启动、整机 H1–H6 **未完成**。现场通过并获得生产部署授权前，保留原生产策略。 |
 
 **B 的数值证据。** 对 44.1 kHz、48 kHz 的文件各制作 60、90、120、180 BPM 标注点击轨，25 ms 取窗步长。原实现会从 180 BPM 剔除偏短的量化间隔，测得 171.43 BPM。受管估计器保留一个取样周期内的边界间隔，再对一致的间隔求均值。8 组回归均通过（10.49 s）；两种采样率下四档的稳态中位数分别为 60.00、90.08、120.00、180.00 BPM。暖机后匹配区间内无漏检或多检，最大事件误差 16.67 ms，锁定后的相位环形误差中位数最大 0.025 周期。1120 Hz 交界音在第 7、8 段（从 0 计）响应；83 Hz 与 3000 Hz 等幅混合时，原 PCM 低/高两段功率占比各约 0.50。这些是输入文件的算法观测，声光端到端时延需另测。

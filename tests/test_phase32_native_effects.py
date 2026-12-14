@@ -38,7 +38,6 @@ def levels(frame):
 
 
 def test_phase32_effects_remain_registered_after_phase33_catalog_extension():
-    assert len(list_effects()) == 22
     assert {"flowing_bands", "onset_ripple", "heat_fire"} <= set(list_effects())
     assert "history_stream" in list_effects()
     for effect_id in ("flowing_bands", "onset_ripple", "heat_fire"):
@@ -105,8 +104,8 @@ def flowing_params(**overrides):
     return params
 
 
-def test_flowing_bands_registry_exposes_only_the_new_authored_contract():
-    assert get_effect_registration("flowing_bands").parameter_keys == frozenset({
+def test_flowing_bands_keeps_authored_parameters_and_rejects_retired_keys():
+    assert get_effect_registration("flowing_bands").parameter_keys >= frozenset({
         "band_width_px", "gap_width_px", "base_gain", "highlight_gain",
         "steps_per_second", "direction", "phase_offset_steps", "color",
         "color_timeline",

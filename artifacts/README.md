@@ -36,7 +36,7 @@ workspace-governance archive.
 1. **No Silent Baseline Mutation**: Running `pytest` or ad-hoc scripts must **NEVER** overwrite files in `baselines/`. Adopting a new baseline is an explicit, reviewable task.
 2. **Runs ≠ Baselines**: Files in `runs/` are ignored local run output, not accepted baselines. Before cleanup, identify and archive any unique source, evidence, or media; only confirmed disposable output may be removed.
 3. **Software Evidence ≠ Hardware Proof**: Machine evidence in `baselines/` validates software determinism and engine capacity; it does not prove physical hardware or field electrical timing unless accompanied by real physical measurements.
-4. **Directory Names ≠ Current Topology Authority**: Baseline directory names preserve the historical campaign identifier under which evidence was gathered. Canonical production topology authority resides in [CLAUDE.md](../CLAUDE.md) and [config/profiles/rk3588-host-service.yaml](../config/profiles/rk3588-host-service.yaml).
+4. **Directory Names ≠ Current Topology Authority**: Baseline directory names preserve the historical campaign identifier under which evidence was gathered. Canonical production topology authority resides in [config/profiles/rk3588-host-service.yaml](../config/profiles/rk3588-host-service.yaml).
 
 ## Artifact Directory
 

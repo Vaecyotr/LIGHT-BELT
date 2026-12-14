@@ -9,6 +9,15 @@ Run commands from the repository root. Use only the bundled interpreter:
 
 ```powershell
 & .\scripts\dev\bootstrap_python.ps1
+```
+
+Before running Python commands, confirm that the interpreter resolves to
+the bundled environment and that the package belongs to this checkout.
+A shared Junction may resolve outside this worktree.
+
+```powershell
+.\.python\Scripts\python.exe -B -c "import sys, pathlib, light_engine; root=pathlib.Path.cwd().resolve(); exe=pathlib.Path(sys.executable).resolve(); assert any(p.exists() and p.resolve()==exe for p in (root/'.python'/'Scripts'/'python.exe',root/'.python'/'python.exe')); assert pathlib.Path(light_engine.__file__).resolve().is_relative_to(root); print('PROJECT_PYTHON_OK')"
+if ($LASTEXITCODE -ne 0) { throw "Invalid project environment" }
 .\.python\Scripts\python.exe -m pytest -q
 ```
 
@@ -37,14 +46,16 @@ physical output or hardware timing.
 `config/profiles/rk3588-host-service.yaml` selects
 `system.audio.source.kind: wled_audio_sync_v2`. It inherits multicast group
 `239.0.0.1`, UDP port `11988`, interface `0.0.0.0`, and a 250 ms stale timeout
-from `config/system.yaml`. A loaded audio file has priority over live input;
-live input has priority over synthetic features. A stale live source produces
-zero audio features rather than silently falling back.
+from `config/system.yaml`. In standalone Engine runs a loaded audio file
+takes priority over live input. A stale WLED source stops providing new
+observations. It does not switch to synthetic music.
 
-This is configuration and software behavior only. Before installation, verify
-the selected network interface, multicast routing/firewall, and the sender's
-Audio Sync V2 configuration. No such network or hardware behavior is currently
-verified. See [WLED Audio Sync V2 input contract](docs/reference/wled-audio-sync-v2.md).
+On the managed Host, `/control/analysis` selects automatic analysis of the
+routed phone or program audio, or microphone input from the configured
+WLED sender (`LIGHT_BELT_MIC_SENDER`). Select lighting intent separately.
+Verify multicast routing and sender settings when commissioning microphone
+input. Installation and DDP output do not require a microphone. See the
+[WLED Audio Sync V2 input contract](docs/reference/wled-audio-sync-v2.md).
 
 ## Develop without hardware
 
@@ -61,7 +72,7 @@ acceptance. For current installation, follow the
 [RK3588 bootstrap guide](docs/current/rk3588-bootstrap.md). The
 [custom-firmware maintenance guide](docs/current/cabin-lighting-v3-operator-guide.md)
 and [ESP32 commissioning guide](docs/current/esp32-windows-commissioning.md)
-cover the separate maintenance path. The
+cover separate maintenance work. The managed Host accepts only DDP. The
 internal effect registry and authored parameters are listed in the
 [effect reference](docs/reference/effect-reference.md); the APP effect facade
 remains compatibility-frozen.

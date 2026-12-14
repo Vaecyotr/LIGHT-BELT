@@ -337,3 +337,40 @@ def test_ambiguous_external_tracks_leave_embedded_audio_available(tmp_path):
     assert show["media_path"] == str(show_dir / "video.mp4")
     assert show["audio_path"] is None
     assert "ambiguous" in show["audio_selection_error"]
+
+
+@pytest.mark.parametrize("legacy_list", [False, True])
+def test_manifest_resolves_ambiguous_track_and_reverts_candidate_on_removal(tmp_path, legacy_list):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    folder = _make_show_dir(assets, "demo", media="movie.mp4", yaml_name="original.yaml")
+    variants = folder / "variants"
+    variants.mkdir()
+    candidate = variants / "alternate.yaml"
+    candidate.touch()
+    track = folder / "alternate.flac"
+    track.touch()
+    (folder / "other.wav").touch()
+    manifest = tmp_path / "shows_manifest.json"
+
+    original, = load_shows(assets, manifest)
+    assert original["show_yaml"] == str(folder / "original.yaml")
+    assert original["audio_path"] is None
+    assert "ambiguous" in original["audio_selection_error"]
+
+    overrides = {
+        "demo": {"audio_path": str(track), "show_yaml": str(candidate)},
+        "audio-only": {"media_path": str(tmp_path / "ambient.flac")},
+    }
+    if legacy_list:
+        overrides = [dict(values, show_id=key) for key, values in overrides.items()]
+    manifest.write_text(json.dumps(overrides), encoding="utf-8")
+    selected = {show["show_id"]: show for show in load_shows(assets, manifest)}
+    assert selected["demo"]["media_path"] == original["media_path"]
+    assert selected["demo"]["show_yaml"] == str(candidate)
+    assert selected["demo"]["audio_path"] == str(track)
+    assert "audio_selection_error" not in selected["demo"]
+    assert selected["audio-only"]["media_path"] == str(tmp_path / "ambient.flac")
+
+    manifest.unlink()
+    assert load_shows(assets, manifest) == [original]

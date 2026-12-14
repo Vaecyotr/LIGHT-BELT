@@ -5,7 +5,7 @@
 ## A. 总体结论
 
 - 候选 Host API 可以在当前架构基础上实现。当前 Engine 已经具备 `Engine`、`ShowRuntime`、`Effect`、`PhysicalMapping`、`OutputTransform`、RS-485 v2、UDP v2 分层，Host API 适合作为外层 Host Service / Adapter。
-- 不需要推倒现有架构。当前架构已经满足“效果硬件无关、物理映射独立、协议纯编码、Engine 统一 sequence”的核心边界，见 `CLAUDE.md`、`docs/CLOSED_LOOP_SPEC.md`、`docs/IMPLEMENTATION_PLAN.md`、`light_engine/engine/__init__.py`、`light_engine/mapping/physical.py`。
+- 不需要推倒现有架构。当前架构已经满足“效果硬件无关、物理映射独立、协议纯编码、Engine 统一 sequence”的核心边界，见 `light_engine/engine/__init__.py`、`light_engine/mapping/physical.py`。
 - 主要需要新增 Host Service / Adapter 层：认证、REST/WSS、会话、状态聚合、Runtime Controller、LightCommand Adapter、EffectCommand Adapter、APP 可见 target 别名映射。
 - 不应影响现有 RS485/UDP/STM32/ESP32 协议。候选 API 的字段应在 Host Service 层转成现有 `PhysicalFrame`、`OutputTransform` 或 runtime 控制命令，不能改 RS-485 v2 / UDP v2 wire format。
 - 当前没有真实硬件验证证据；所有硬件在线、last_seen、设备状态类结论均为 `NOT HARDWARE VERIFIED`，只能由 Host Service 聚合本机输出健康和未来固件诊断。

@@ -228,7 +228,7 @@ WLED v16.0.1 的许可证是 EUPL-1.2-or-later；v0.14.4 仍为 MIT。许可证�
 - [DDP](https://kno.wled.ge/interfaces/ddp/)
 - [v0.14.4 MIT LICENSE](https://github.com/wled/WLED/blob/v0.14.4/LICENSE)
 
-LIGHT-BELT 依据：`CLAUDE.md`、`docs/CLOSED_LOOP_SPEC.md`、`docs/IMPLEMENTATION_PLAN.md`、`light_engine/effects/base.py`、`light_engine/effects/__init__.py`、`light_engine/models.py`、`light_engine/engine/__init__.py`、`light_engine/show/loader.py`、`light_engine/show/compositor.py`、`light_engine/outputs/transform.py`、`light_engine/mapping/physical.py`、`host_services/schemas.py`、`host_services/engine_adapter.py`、`host_services/real_engine_adapter.py`、`config/shows/energy-wakeup.yaml`、`assets/energy-wakeup/energy-wakeup.yaml`。
+LIGHT-BELT 依据：`light_engine/effects/base.py`、`light_engine/effects/__init__.py`、`light_engine/models.py`、`light_engine/engine/__init__.py`、`light_engine/show/loader.py`、`light_engine/show/compositor.py`、`light_engine/outputs/transform.py`、`light_engine/mapping/physical.py`、`host_services/schemas.py`、`host_services/engine_adapter.py`、`host_services/real_engine_adapter.py`、`config/shows/energy-wakeup.yaml`、`assets/energy-wakeup/energy-wakeup.yaml`。
 
 ## 八、落地结果与验收边界
 
