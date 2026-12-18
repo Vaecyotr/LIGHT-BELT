@@ -1148,3 +1148,29 @@ def test_scene_apply_reports_audio_failure(client, monkeypatch):
     response = client.post('/api/v1/scenes/apply', json={'scene_id': 'demo'})
     assert response.status_code == 503
     assert response.json()['error']['code'] == 'MPV_UNAVAILABLE'
+
+
+def test_tablet_state_paths(client):
+    system = client.get("/api/v1/state").json()["data"]
+    assert client.get("/state").json()["data"] == system
+    assert {"playback_state", "show_id", "devices", "volume"} <= system.keys()
+    controls = client.get("/api/v1/control/state").json()["data"]
+    assert controls == client.get("/control/state").json()["data"]
+    assert {"bluetooth", "speaker", "video"} <= controls.keys()
+
+
+def test_tablet_play_reports_display_reason_without_leaking_other_errors(client, monkeypatch):
+    def fail():
+        raise engine_adapter.MpvUnavailableError(reason)
+
+    monkeypatch.setattr(engine_adapter, "_ensure_mpv", fail)
+    for reason, expected in [
+        ("Waiting for a connected, configured display", "No configured display"),
+        ("Waiting for the pi GNOME Wayland session environment", "GNOME Wayland"),
+        ("internal /private/path", "Host service log"),
+    ]:
+        response = client.post("/api/v1/playback/play", json={"show_id": "test-show", "start_position_ms": 0})
+        assert response.status_code == 503
+        error = response.json()["error"]
+        assert error["code"] == "MPV_UNAVAILABLE"
+        assert expected in error["message"] and "/private/path" not in error["message"]

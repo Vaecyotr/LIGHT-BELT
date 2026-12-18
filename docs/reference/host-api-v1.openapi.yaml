@@ -158,6 +158,35 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "500":
           $ref: "#/components/responses/ErrorResponse"
+  /control/state:
+    get:
+      summary: Read cabin controls and Bluetooth status
+      responses:
+        "200":
+          description: data.bluetooth includes available, devices and local adapter facts when available
+  /control/bluetooth/add:
+    post:
+      summary: Allow phone pairing for 60 seconds
+      responses:
+        "202":
+          description: Pairing window opened or renewed
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /control/bluetooth/devices/{device}/disconnect:
+    post:
+      summary: Disconnect one phone
+      parameters:
+        - name: device
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "202":
+          description: Disconnect accepted
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
   /state:
     get:
       tags: [State]

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
 import time
 from typing import Any, Callable
@@ -47,6 +48,7 @@ class LinuxBluezBackend:
         max_connections: int = 2,
         program_pid: Callable[[], int | None] | None = None,
         require_program_pid: bool = False,
+        phone_pairing: bool = False,
     ) -> None:
         if not sys.platform.startswith("linux") and bus is None:
             raise BackendUnavailable("real Bluetooth backend requires Linux")
@@ -54,6 +56,8 @@ class LinuxBluezBackend:
         self._owns_bus = bus is None
         self.router = router or PulseAudioRouter()
         self.sink = sink or os.environ.get("LIGHT_BELT_AUDIO_SINK")
+        self.phone_pairing = phone_pairing
+        self._phone_deadline = 0.0
         self.challenge_timeout = challenge_timeout
         self.pair_timeout = pair_timeout
         self.max_connections = max_connections
@@ -324,11 +328,13 @@ class LinuxBluezBackend:
             digital_target = audio_facts.get("program_pcm")
             digital_error = audio_facts.get("program_stream_error")
         return {
-            "available": bool(self._owner and self._agent_registered),
+            "available": bool(self._owner and self._agent_registered
+                              and ADAPTER_IFACE in self._objects.get(self._adapter_path(), {})),
             "admission_generation": [self._owner_generation, self._adapter_path()],
             **audio_facts,
             "audio_error": audio_output.get("reason"),
             "digital_audio_error": digital_error,
+            "name": self._adapter_name(),
             "powered": self._adapter_bool("Powered"),
             "discovering": self._adapter_bool("Discovering"),
             "pairable": self._adapter_bool("Pairable"),
@@ -681,7 +687,15 @@ class LinuxBluezBackend:
 
     async def set_pairing_window(self, enabled: bool) -> None:
         async with self._pairing_window_lock:
-            await self._set_pairing_window(enabled)
+            try:
+                await asyncio.wait_for(self._set_pairing_window(enabled), timeout=8)
+            except (BackendUnavailable, TimeoutError):
+                raise
+            except Exception as exc:
+                # D-Bus proxy property setters raise DBusError directly.
+                if hasattr(self, "_dbus") and isinstance(exc, self._dbus[2]):
+                    raise BackendUnavailable(str(exc)) from exc
+                raise
 
     async def _set_pairing_window(self, enabled: bool) -> None:
         if enabled and self._pairing_guard_error:
@@ -695,7 +709,8 @@ class LinuxBluezBackend:
         if enabled and self._pair_window_previous is None:
             self._add_window_generation += 1
             await self._read_objects()
-            self._pair_window_previous = (
+            # Never restore an externally opened pairing window on timeout.
+            self._pair_window_previous = (False, False) if self.phone_pairing else (
                 self._adapter_bool("Pairable"),
                 self._adapter_bool("Discoverable"),
             )
@@ -716,10 +731,13 @@ class LinuxBluezBackend:
             raise BackendUnavailable("BlueZ pairing-window properties did not settle")
         if not enabled:
             self._pair_window_previous = None
+        if enabled and self.phone_pairing:
+            self._phone_deadline = time.monotonic() + 60.0
         self._pair_window_active = enabled
         await self._emit()
 
     def _end_inbound_pairing(self) -> None:
+        self._phone_deadline = 0.0
         self._pair_window_active = False
         self._add_window_generation += 1
         self._incoming_reservations.clear()
@@ -730,7 +748,7 @@ class LinuxBluezBackend:
     async def _ensure_pairing_guard(self) -> None:
         async with self._pairing_window_lock:
             path = self._adapter_path()
-            if path not in self._objects or not self._adapter_bool("Powered"):
+            if ADAPTER_IFACE not in self._objects.get(path, {}) or not self._adapter_bool("Powered"):
                 if self._pair_window_active or self._incoming_reservations:
                     self._end_inbound_pairing()
                 self._last_discovery = False
@@ -741,6 +759,8 @@ class LinuxBluezBackend:
                 self._end_inbound_pairing()
                 self._last_discovery = False
                 self._pair_window_previous = (False, False)
+            if self.phone_pairing and self._pair_window_active and time.monotonic() >= self._phone_deadline:
+                self._end_inbound_pairing()
             window_open = self._pair_window_active
             if path == self._guarded_adapter and (
                 window_open
@@ -873,6 +893,18 @@ class LinuxBluezBackend:
             raise self._dbus[2](
                 "org.bluez.Error.Rejected", "Inbound pairing window is closed"
             )
+        # BT02 is an operator-authorized phone-initiated window. No tablet
+        # endpoint exists to answer a passkey challenge. Never guess a PIN.
+        phone = self.phone_pairing and not outgoing
+        if phone and (
+            not self._owner or not self._agent_registered
+            or time.monotonic() >= self._phone_deadline
+            or not self._adapter_bool("Discoverable")
+            or not device_path.startswith(f"{self._adapter_path()}/dev_")
+            or kind not in {"confirm", "authorize", "authorize_service"}
+            or (kind == "authorize_service" and not self._service_allowed(value or ""))
+        ):
+            raise self._dbus[2]("org.bluez.Error.Rejected", "Phone pairing not authorized")
         if (
             operation_id is None
             and device_id not in self._incoming_reservations
@@ -894,8 +926,10 @@ class LinuxBluezBackend:
                 "started": time.monotonic(),
                 "paired": bool(props.get("Paired", False)),
             }
+        if phone:
+            return
         reservation = self._incoming_reservations.get(device_id)
-        challenge_id = f"{device_id}:{time.monotonic_ns()}"
+        challenge_id = f"{device_id}:{secrets.token_hex(12)}"
         future = asyncio.get_running_loop().create_future()
         challenge = {
             "id": challenge_id,
@@ -910,7 +944,13 @@ class LinuxBluezBackend:
         self._challenge_waiters[challenge_id] = future
         await self._emit()
         try:
-            accepted, answer = await asyncio.wait_for(future, self.challenge_timeout)
+            # Dispatch completions through the loop so an already queued
+            # replacement request can claim the same device reservation.
+            done, _ = await asyncio.wait({future}, timeout=self.challenge_timeout)
+            if not done:
+                future.cancel()
+                raise asyncio.TimeoutError
+            accepted, answer = future.result()
         except asyncio.TimeoutError:
             self._challenges.pop(challenge_id, None)
             self._challenge_waiters.pop(challenge_id, None)
@@ -944,7 +984,7 @@ class LinuxBluezBackend:
 
     def _display_challenge(self, device_path: str, kind: str, value: str) -> None:
         device_id = self._device_id(device_path)
-        challenge_id = f"{device_id}:{time.monotonic_ns()}"
+        challenge_id = f"{device_id}:{secrets.token_hex(12)}"
         self._challenges[challenge_id] = {
             "id": challenge_id,
             "device_id": device_id,
@@ -977,6 +1017,7 @@ class LinuxBluezBackend:
             self._challenge_waiters.pop(challenge_id, None)
 
     def _agent_released(self) -> None:
+        self._end_inbound_pairing()
         self._owner = False
         self._agent_registered = False
         self._cancel_challenges()
@@ -1142,7 +1183,9 @@ class LinuxBluezBackend:
             manager = await self._interface(BLUEZ, "/org/bluez", AGENT_MANAGER_IFACE)
             try:
                 await asyncio.wait_for(
-                    manager.call_register_agent(AGENT_PATH, "KeyboardDisplay"), timeout=4
+                    manager.call_register_agent(
+                        AGENT_PATH, "NoInputNoOutput" if self.phone_pairing else "KeyboardDisplay"
+                    ), timeout=4
                 )
             except Exception as exc:
                 if getattr(exc, "type", None) == "org.bluez.Error.AlreadyExists":
@@ -1246,6 +1289,11 @@ class LinuxBluezBackend:
             )
             or "/org/bluez/hci0"
         )
+
+    def _adapter_name(self) -> str:
+        props = self._objects.get(self._adapter_path(), {}).get(ADAPTER_IFACE, {})
+        # BlueZ advertises Alias when the operator has set a local name.
+        return props.get("Alias") or props.get("Name") or ""
 
     def _adapter_bool(self, key):
         props = self._objects.get(self._adapter_path(), {}).get(ADAPTER_IFACE, {})

@@ -142,6 +142,7 @@ from . import ws
 from .routers import control
 
 app.include_router(control.router)
+app.include_router(control.tablet)
 
 app.include_router(status.router)
 app.include_router(auth.router)
