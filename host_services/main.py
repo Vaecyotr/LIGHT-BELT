@@ -142,6 +142,7 @@ from . import ws
 from .routers import control
 
 app.include_router(control.router)
+app.include_router(control.tablet)
 
 app.include_router(status.router)
 app.include_router(auth.router)
@@ -281,6 +282,8 @@ async def _start_runtime():
         audio_update.set()
 
     backend = create_backend(allow_real=real, program_pid=engine_adapter.program_mpv_pid)
+    if real and hasattr(backend, 'phone_controls'):
+        backend.phone_controls = lambda: (prefs.data["volume"], prefs.data["muted"])
     system = AudioSystem(
         backend,
         gate_mpv=lambda value: asyncio.to_thread(engine_adapter.gate_program, value),

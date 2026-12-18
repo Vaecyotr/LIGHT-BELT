@@ -273,6 +273,7 @@ class PulseAudioRouter:
             "corked": matches[0].get("corked"),
             "muted": matches[0].get("mute"),
             "volume_positive": pulse_volume_positive(matches[0]),
+            "channel_volumes": [v.get("value") for v in (matches[0].get("volume") or {}).values()],
         }
 
     async def loopback_capture(self, route: dict[str, Any]) -> dict[str, Any] | None:

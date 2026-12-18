@@ -24,6 +24,12 @@ _MARKDOWN = _ROOT / "docs" / "reference" / "host-api-v1.md"
 _OPENAPI = _ROOT / "docs" / "reference" / "host-api-v1.openapi.yaml"
 _HISTORICAL_BASELINE_FIXTURE = _ROOT / "tests" / "fixtures" / "app_v1" / "pre_phase32_0380e4e.json"
 
+_TABLET_PATHS = {
+    "/api/v1/control/state",
+    "/api/v1/control/bluetooth/add",
+    "/api/v1/control/bluetooth/devices/{device}/disconnect",
+}
+
 _REST_PATHS = {
     "/api/v1/auth/pair",
     "/api/v1/auth/refresh",
@@ -113,9 +119,10 @@ def test_documented_rest_paths_match_openapi_and_runtime_routes() -> None:
         if endpoint.path.startswith("/api/v1/")
     }
 
-    assert set(markdown_operations) == _REST_PATHS
-    assert set(openapi_operations) == _REST_PATHS
-    assert set(runtime_operations) == _REST_PATHS
+    expected = _REST_PATHS | _TABLET_PATHS
+    assert set(markdown_operations) == expected
+    assert set(openapi_operations) == expected
+    assert set(runtime_operations) == expected
     assert markdown_operations == openapi_operations == runtime_operations
 
 

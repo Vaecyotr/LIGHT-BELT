@@ -34,6 +34,10 @@ class BackendUnavailable(RuntimeError):
     """The requested Bluetooth or audio operation cannot be verified."""
 
 
+class AdapterUnavailable(BackendUnavailable):
+    """The controller is not ready to accept a tablet request."""
+
+
 class AudioPolicyConflict(BackendUnavailable):
     """A competing or invalid system audio policy prevents safe ownership."""
 
@@ -113,8 +117,8 @@ def create_backend(
     if not sys.platform.startswith("linux"):
         raise BackendUnavailable("real Bluetooth backend requires Linux")
     if program_pid is None:
-        return LinuxBackend()
-    return LinuxBackend(program_pid=program_pid, require_program_pid=True)
+        return LinuxBackend(phone_pairing=True)
+    return LinuxBackend(program_pid=program_pid, require_program_pid=True, phone_pairing=True)
 
 
 class AudioSystem:
@@ -747,6 +751,10 @@ class AudioSystem:
 
     async def disconnect(self, device_id: str) -> None:
         async with self._lock:
+            if getattr(self.backend, "phone_pairing", False) is True:
+                facts = await self._refresh()
+                if not facts.get("available") or facts.get("powered") is False:
+                    raise AdapterUnavailable("Bluetooth adapter is unavailable")
             if self._selected == device_id or (self._route or {}).get("device") == device_id:
                 await self._revoke_lighting_source()
                 await self._gate_program(True)
@@ -809,36 +817,58 @@ class AudioSystem:
         await self.backend.scan(False)
         await self.notify()
 
+    async def apply_phone_controls(self):
+        async with self._lock:
+            if self._route is None or not callable(getattr(self.backend, "phone_controls", None)):
+                return False
+            self._route.update(await self.backend.apply_phone_controls(self._route))
+            return True
+
     async def add(self) -> None:
-        facts = await self._refresh()
-        if len(self._occupied(facts)) >= self.max_connections:
-            raise BackendUnavailable("Bluetooth connection capacity is full")
-        try:
-            await self.backend.set_pairing_window(True)
-            await self.backend.scan(True)
-        except Exception:
-            await self.backend.set_pairing_window(False)
-            raise
-        if self._add_timer is not None:
-            self._add_timer.cancel()
-        self._add_timer = asyncio.create_task(self._expire_add_window())
+        async with self._lock:
+            facts = await self._refresh()
+            if not facts.get("available") or facts.get("powered") is False:
+                raise AdapterUnavailable("Bluetooth adapter is unavailable")
+            if len(self._occupied(facts)) >= self.max_connections:
+                raise BackendUnavailable("Bluetooth connection capacity is full")
+            try:
+                await self.backend.set_pairing_window(True)
+                # The phone discovers the cabin. Starting a competing local
+                # discovery session is unnecessary for inbound pairing.
+                if not getattr(self.backend, "phone_pairing", False):
+                    await self.backend.scan(True)
+            except (Exception, asyncio.CancelledError):
+                await self.backend.set_pairing_window(False)
+                raise
+            if self._add_timer is not None:
+                self._add_timer.cancel()
+            self._add_timer = asyncio.create_task(self._expire_add_window())
+            await self._refresh()
         await self.notify()
 
     async def close_add(self) -> None:
-        if self._add_timer is not None:
-            if self._add_timer is not asyncio.current_task():
-                self._add_timer.cancel()
-            self._add_timer = None
+        async with self._lock:
+            await self._close_window_locked()
+        await self.notify()
+
+    async def _close_window_locked(self) -> None:
+        if self._add_timer is not None and self._add_timer is not asyncio.current_task():
+            self._add_timer.cancel()
+        self._add_timer = None
         try:
             await self.backend.set_pairing_window(False)
         finally:
             await self.backend.scan(False)
-        await self.notify()
+        await self._refresh()
 
     async def _expire_add_window(self) -> None:
         try:
             await asyncio.sleep(self.add_window_seconds)
-            await self.close_add()
+            async with self._lock:
+                if self._add_timer is not asyncio.current_task():
+                    return
+                await self._close_window_locked()
+            await self.notify()
         except asyncio.CancelledError:
             return
 

@@ -20,6 +20,7 @@ import stat
 import struct
 import subprocess
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -39,6 +40,10 @@ _log = logging.getLogger(__name__)
 
 WLED_DEVICE_TYPE = "wled_board"
 CUSTOM_UDP_V3_DEVICE_TYPE = "custom_esp32_udp_v3"
+
+
+# Keep diagnostics local to this request even when concurrent play calls overlap.
+play_failure_hint = ContextVar("play_failure_hint", default=None)
 
 
 class MpvUnavailableError(RuntimeError):
@@ -2168,6 +2173,7 @@ def _abort_play(operation, code, reason, mpv, *, clean_aux):
 
 def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=False) -> tuple[dict | None, str | None]:
     global _session_show
+    play_failure_hint.set(None)
     with _session_lock:
         request = next(_playback_numbers)
     show = _find_show(show_id)
@@ -2237,6 +2243,13 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
                 code = "MEDIA_NOT_READY"
             elif isinstance(exc, MpvUnavailableError):
                 code = "MPV_UNAVAILABLE"
+                reason = str(exc)
+                if reason == "Waiting for a connected, configured display":
+                    play_failure_hint.set("No configured display detected. Connect the display and enable it in GNOME.")
+                elif "GNOME Wayland session" in reason:
+                    play_failure_hint.set("The GNOME Wayland desktop session is not ready.")
+                elif "fullscreen Wayland video output" in reason:
+                    play_failure_hint.set("mpv started but the fullscreen video output is not ready.")
             else:
                 code = "ENGINE_UNAVAILABLE"
             _log.warning("Could not start playback: %s", exc)
@@ -2422,8 +2435,15 @@ def playback_seek(position_ms: float) -> tuple[dict | None, str | None]:
 def playback_reset() -> tuple[dict | None, str | None]:
     """Restore the Show role after a manual override and resume the existing player."""
     with _session_lock, _lighting_lock:
-        if _state["playback_state"] not in ("playing", "paused") or _media_is_stopping():
+        if _media_is_stopping():
             return None, "PLAYBACK_NOT_READY"
+        if _state["playback_state"] not in ("playing", "paused"):
+            if not _preferences or _preferences.data["intent"] != "manual":
+                return None, "PLAYBACK_NOT_READY"
+            _preferences.set_intent("follow", _preferences.token, targets={})
+            if _reconcile_lighting():
+                return None, "ENGINE_UNAVAILABLE"
+            return _playback_data(), None
         operation = _begin_playback_operation("resume", resume=True)
         if _preferences and _preferences.data["intent"] != "off":
             _preferences.set_intent("follow", _preferences.token, targets={})

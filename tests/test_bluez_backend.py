@@ -106,6 +106,17 @@ def test_source_query_failure_marks_facility_unready_until_success(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_adapter_name_prefers_local_alias_and_falls_back_to_system_name():
+    from host_services.bluez_backend import ADAPTER_IFACE
+    backend = LinuxBluezBackend(bus=object())
+    assert backend._adapter_name() == ""
+    props = {"Name": "rk", "Alias": "Cabin 03"}
+    backend._objects["/org/bluez/hci1"] = {ADAPTER_IFACE: props}
+    assert backend._adapter_name() == "Cabin 03"
+    props["Alias"] = ""
+    assert backend._adapter_name() == "rk"
+
+
 def test_pairing_guard_waits_for_adapter_then_initializes_it_once(monkeypatch):
     from host_services.bluez_backend import ADAPTER_IFACE
     backend = LinuxBluezBackend(bus=object())

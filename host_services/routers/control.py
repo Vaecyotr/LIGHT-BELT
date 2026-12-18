@@ -8,9 +8,11 @@ from .. import engine_adapter
 from ..control_preferences import ControlConflict
 from ..response import ok
 from ..schemas import PlayRequest
-from ..bluetooth import BackendUnavailable
+from ..bluetooth import AdapterUnavailable, BackendUnavailable
 
 router = APIRouter(prefix="/control", tags=["Control"])
+# Tablets with a shared /api/v1 base URL use only BT01-BT03.
+tablet = APIRouter(prefix="/api/v1/control", tags=["Control"])
 
 
 def denied(status, code, message):
@@ -26,6 +28,7 @@ class Intent(BaseModel):
     if_intent: str | None = None
 
 
+@tablet.get("/state")
 @router.get("/state")
 def state(request: Request):
     return ok(request, engine_adapter.control_snapshot())
@@ -83,6 +86,10 @@ async def bluetooth_command(request, method, *args):
         denied(503, "ADAPTER_UNAVAILABLE", "蓝牙服务未就绪")
     try:
         result = await getattr(service, method)(*args)
+    except AdapterUnavailable as exc:
+        denied(503, "ADAPTER_UNAVAILABLE", str(exc))
+    except (TimeoutError, OSError) as exc:
+        denied(503, "BLUETOOTH_UNAVAILABLE", str(exc) or "Bluetooth request timed out")
     except BackendUnavailable as exc:
         detail = str(exc)
         if "capacity" in detail:
@@ -101,6 +108,7 @@ async def scan(request: Request):
     return await bluetooth_command(request, "scan")
 
 
+@tablet.post("/bluetooth/add")
 @router.post("/bluetooth/add")
 async def add(request: Request):
     return await bluetooth_command(request, "add")
@@ -131,6 +139,11 @@ async def answer(body: Challenge, request: Request):
 @router.put("/speaker")
 async def speaker(body: Speaker, request: Request):
     return await bluetooth_command(request, "set_speaker", body.device)
+
+
+@tablet.post("/bluetooth/devices/{device}/disconnect")
+async def disconnect(device: str, request: Request):
+    return await bluetooth_command(request, "disconnect", device)
 
 
 @router.post("/bluetooth/devices/{device}/{action}")

@@ -265,7 +265,26 @@ Response 字段解释：
 - `INVALID_ARGUMENT`
 - `INTERNAL_ERROR`
 
+### GET /api/v1/control/state
+
+BT01. Read `data.bluetooth` for availability, power, local name, discoverability,
+pairability and devices. Display only devices with `connected=true`.
+The three tablet routes also accept the original `/control/...` paths.
+
+### POST /api/v1/control/bluetooth/add
+
+BT02. No body. HTTP 202 opens or renews a 60-second phone pairing window.
+Nearby phones can pair during this window without tablet confirmation.
+At most two phones can occupy slots. The tablet itself does not pair.
+
+### POST /api/v1/control/bluetooth/devices/{device}/disconnect
+
+BT03. No body. Use the device id from BT01. HTTP 202 acknowledges the
+disconnect request. Check BT01 for the resulting connection state.
+
 ### GET /api/v1/state
+
+The unprefixed `GET /state` alias returns the same system snapshot.
 
 用途：获取当前系统、播放、灯光和设备状态。
 

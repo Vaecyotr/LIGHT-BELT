@@ -1148,3 +1148,75 @@ def test_scene_apply_reports_audio_failure(client, monkeypatch):
     response = client.post('/api/v1/scenes/apply', json={'scene_id': 'demo'})
     assert response.status_code == 503
     assert response.json()['error']['code'] == 'MPV_UNAVAILABLE'
+
+
+def test_tablet_state_paths(client):
+    system = client.get("/api/v1/state").json()["data"]
+    assert client.get("/state").json()["data"] == system
+    assert {"playback_state", "show_id", "devices", "volume"} <= system.keys()
+    controls = client.get("/api/v1/control/state").json()["data"]
+    assert controls == client.get("/control/state").json()["data"]
+    assert {"bluetooth", "speaker", "video"} <= controls.keys()
+
+
+def test_tablet_play_reports_display_reason_without_leaking_other_errors(client, monkeypatch):
+    def fail():
+        raise engine_adapter.MpvUnavailableError(reason)
+
+    monkeypatch.setattr(engine_adapter, "_ensure_mpv", fail)
+    for reason, expected in [
+        ("Waiting for a connected, configured display", "No configured display"),
+        ("Waiting for the pi GNOME Wayland session environment", "GNOME Wayland"),
+        ("internal /private/path", "Host service log"),
+    ]:
+        response = client.post("/api/v1/playback/play", json={"show_id": "test-show", "start_position_ms": 0})
+        assert response.status_code == 503
+        error = response.json()["error"]
+        assert error["code"] == "MPV_UNAVAILABLE"
+        assert expected in error["message"] and "/private/path" not in error["message"]
+
+
+@pytest.mark.parametrize("state", ["idle", "stopped"])
+def test_exit_manual_white_without_show(client, monkeypatch, state):
+    monkeypatch.setitem(engine_adapter._state, "playback_state", state)
+    prefs = engine_adapter._preferences
+    monkeypatch.setattr(engine_adapter, "_valid_target_ids", {"all", "strip_11"})
+    result = client.post("/api/v1/lights/set", json={"target_id": "all", "brightness": 1})
+    assert result.status_code == 200 and prefs.data["intent"] == "manual"
+    response = client.post("/api/v1/playback/reset", json={})
+    assert response.status_code == 200
+    assert response.json()["data"]["playback_state"] == state
+    assert prefs.data["intent"] == "follow" and prefs.data["targets"] == {}
+
+
+def test_tablet_volume_on_phone_and_program(client, monkeypatch):
+    from host_services.bluez_backend import LinuxBluezBackend
+    from unittest.mock import AsyncMock
+
+    backend = LinuxBluezBackend(bus=object())
+    prefs = engine_adapter._preferences
+    backend.phone_controls = lambda: (prefs.data["volume"], prefs.data["muted"])
+    system = engine_adapter._audio_system
+    stream = {"channel_volumes": [65536, 65536], "muted": False, "sink_input_index": 17}
+    backend.router.route_details = AsyncMock(return_value=stream)
+
+    async def runner(cmd, index, value):
+        assert index == "17"
+        if cmd == "set-sink-input-volume":
+            stream["channel_volumes"] = [int(value)] * 2
+        else:
+            assert cmd == "set-sink-input-mute"
+            stream["muted"] = bool(int(value))
+
+    backend.router._runner = runner
+    monkeypatch.setattr(system, "backend", backend)
+    monkeypatch.setattr(system, "_route", {"module_id": "3"})
+    mpv = MagicMock()
+    monkeypatch.setattr(engine_adapter, "_mpv", mpv)
+    for slider, muted, expected in [(22, False, .22), (0, False, 0), (.65, True, .65), (.65, False, .65)]:
+        res = client.post("/api/v1/audio/set", json={"volume": slider, "muted": muted})
+        assert res.status_code == 200 and res.json()["data"]["phone_applied"]
+        assert stream["channel_volumes"] == [round(expected * 65536)] * 2
+        assert stream["muted"] is muted
+        mpv.set_volume.assert_called_with(expected)
+    system._route = None

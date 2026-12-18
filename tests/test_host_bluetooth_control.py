@@ -1,5 +1,6 @@
 """Formal HTTP regression for anonymous Host Bluetooth controls."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from host_services import engine_adapter
@@ -33,7 +34,8 @@ class FakeBluetoothBackend:
 
     async def snapshot(self):
         return {
-            "available": True, "powered": True,
+            "available": True, "powered": True, "name": "Cabin 03",
+            "discoverable": self.pair_window, "pairable": self.pair_window,
             "devices": [dict(device) for device in self.devices],
             "challenges": [dict(challenge) for challenge in self.challenges],
             "operations": {key: dict(value) for key, value in self.operations.items()},
@@ -105,7 +107,8 @@ class FakeBluetoothBackend:
         self.route = None
 
 
-def test_formal_bluetooth_http_workflow_and_response_contract(tmp_path, monkeypatch):
+@pytest.mark.parametrize("base", ["/control", "/api/v1/control"])
+def test_formal_bluetooth_http_workflow_and_response_contract(tmp_path, monkeypatch, base):
     backend = FakeBluetoothBackend()
     async def noop_gate(_muted):
         return None
@@ -138,17 +141,21 @@ def test_formal_bluetooth_http_workflow_and_response_contract(tmp_path, monkeypa
         assert "request_id" in payload
         return payload["data"]
 
-    state_response = client.get("/control/state")
+    service._snapshot["bluetooth"]["name"] = "Cabin 03"
+    state_response = client.get(f"{base}/state")
     assert state_response.status_code == 200
     state = state_response.json()["data"]
     assert state["bluetooth"]["available"] is True
+    assert state["bluetooth"]["name"] == "Cabin 03"
     assert state["audio_output_available"] is True
     assert state["audio_output"]["sink"] == "fixture-rt5616"
     assert state["speaker"]["status"] == "idle"
 
     accepted(client.post("/control/bluetooth/scan"))
     assert backend.discovering is True
-    accepted(client.post("/control/bluetooth/add"))
+    opened = accepted(client.post(f"{base}/bluetooth/add"))["bluetooth"]
+    assert opened["discoverable"] and opened["pairable"]
+    assert opened["name"] == "Cabin 03"
     assert backend.pair_window is True
 
     # Active pairing is independent from the inbound add window.
@@ -189,10 +196,119 @@ def test_formal_bluetooth_http_workflow_and_response_contract(tmp_path, monkeypa
     assert limited.status_code == 409
     assert limited.json()["error"]["code"] == "CONNECTION_LIMIT"
 
-    accepted(client.post("/control/bluetooth/devices/AA:BB:CC:DD:EE:01/disconnect"))
+    full = client.post(f"{base}/bluetooth/add")
+    assert full.status_code == 409 and full.json()["error"]["code"] == "CONNECTION_LIMIT"
+    accepted(client.post(f"{base}/bluetooth/devices/AA:BB:CC:DD:EE:01/disconnect"))
+    devices = client.get(f"{base}/state").json()["data"]["bluetooth"]["devices"]
+    assert [d["id"] for d in devices if d["connected"]] == ["AA:BB:CC:DD:EE:02"]
     forgotten = accepted(client.delete("/control/bluetooth/devices/AA:BB:CC:DD:EE:01"))
     assert all(d["id"] != "AA:BB:CC:DD:EE:01" for d in forgotten["bluetooth"]["devices"])
 
     reconnect = accepted(client.post("/control/bluetooth/devices/AA:BB:CC:DD:EE:02/connect"))
     assert any(d["id"] == "AA:BB:CC:DD:EE:02" and d["connected"]
                for d in reconnect["bluetooth"]["devices"])
+
+
+def test_phone_initiated_pairing_from_tablet_without_an_answer_endpoint(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock
+    import httpx
+    from host_services.bluez_backend import ADAPTER_IFACE, AGENT_PATH, DEVICE_IFACE
+    from host_services.bluetooth import create_backend
+
+    async def run():
+        adapter = "/org/bluez/hci0"
+        props = {"Powered": True, "Pairable": False, "Discoverable": False, "Alias": "Cabin 03"}
+        phones = [adapter + f"/dev_00_11_22_33_44_0{i}" for i in range(3)]
+        with monkeypatch.context() as linux:
+            linux.setattr("host_services.bluetooth.sys.platform", "linux")
+            backend = create_backend(allow_real=True, program_pid=lambda: None)
+        manager = AsyncMock()
+        backend._interface = AsyncMock(return_value=manager)
+        await backend._register_default_agent()
+        manager.call_register_agent.assert_awaited_once_with(AGENT_PATH, "NoInputNoOutput")
+        manager.call_request_default_agent.assert_awaited_once_with(AGENT_PATH)
+        backend._started = True
+        backend._objects[adapter] = {ADAPTER_IFACE: props}
+        backend._guarded_adapter = adapter
+        for path in phones:
+            backend._objects[path] = {DEVICE_IFACE: {"Address": backend._device_id(path)}}
+
+        class Properties:
+            async def call_set(self, interface, key, value):
+                assert interface == ADAPTER_IFACE
+                props[key] = value
+
+        backend._dbus = (None, lambda sig, val: val, RuntimeError)
+        backend._interface = AsyncMock(return_value=Properties())
+        backend._read_objects = AsyncMock()
+        backend.router.assert_exclusive_policy = AsyncMock()
+        backend.program_audio_facts = AsyncMock(return_value={"audio_output": {"available": False}})
+        service = AudioSystem(backend)
+        monkeypatch.setattr(engine_adapter, "_audio_system", service)
+        monkeypatch.setattr(engine_adapter, "_preferences", ControlPreferences(tmp_path))
+        monkeypatch.setattr(engine_adapter, "_real_adapter", None)
+
+        async def check(phone, kind="authorize", value=None):
+            await asyncio.wait_for(backend._challenge(phone, kind, value), 0.5)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            with pytest.raises(RuntimeError, match="closed"):
+                await check(phones[0])
+            props["Powered"] = False
+            unavailable = await client.post("/api/v1/control/bluetooth/add")
+            assert unavailable.status_code == 503
+            assert unavailable.json()["error"]["code"] == "ADAPTER_UNAVAILABLE"
+            props["Powered"] = True
+            for base in ("/control", "/api/v1/control"):
+                result = await client.post(base + "/bluetooth/add")
+                assert result.status_code == 202, result.text
+                state = result.json()["data"]["bluetooth"]
+                assert state["name"] == "Cabin 03"
+                assert state["discoverable"] and state["pairable"]
+                assert 59 < backend._phone_deadline - time.monotonic() <= 60
+            with pytest.raises(RuntimeError, match="not authorized"):
+                await check(phones[0], "authorize_service", "unsupported")
+            with pytest.raises(RuntimeError, match="not authorized"):
+                await check(phones[0], "pin")
+            await check(phones[0])
+            await check(phones[0], "authorize_service", "0000110b-0000-1000-8000-00805f9b34fb")
+            await check(phones[1], "confirm", "004281")
+            assert not backend._challenges
+            with pytest.raises(RuntimeError, match="capacity"):
+                await check(phones[2])
+            for path in phones[:2]:
+                backend._objects[path][DEVICE_IFACE].update(Connected=True, Paired=True)
+            await service._refresh()
+            full = await client.post("/api/v1/control/bluetooth/add")
+            assert full.status_code == 409
+            backend._phone_deadline = time.monotonic() - 1
+            with pytest.raises(RuntimeError, match="not authorized"):
+                await check(phones[0])
+            await backend._ensure_pairing_guard()
+            assert not props["Pairable"] and not props["Discoverable"]
+            assert all(backend._objects[path][DEVICE_IFACE]["Connected"] for path in phones[:2])
+            await service.close_add()
+            with pytest.raises(RuntimeError, match="closed"):
+                await check(phones[2])
+
+    asyncio.run(run())
+
+
+def test_add_renews_timer_and_closes_without_a_tablet_request():
+    import asyncio
+
+    async def run():
+        backend = FakeBluetoothBackend()
+        service = AudioSystem(backend, add_window_seconds=0.05)
+        await service.add()
+        old = service._add_timer
+        await service.add()
+        await asyncio.gather(old, return_exceptions=True)
+        assert backend.pair_window
+        await asyncio.wait_for(service._add_timer, timeout=1)
+        assert not backend.pair_window
+        assert not service.snapshot()["bluetooth"]["discoverable"]
+
+    asyncio.run(run())
