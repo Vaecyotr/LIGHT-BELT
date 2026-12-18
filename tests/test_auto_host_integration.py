@@ -171,8 +171,19 @@ def test_app_playback_without_show_reaches_real_managed_ddp(monkeypatch, tmp_pat
                     assert response.status_code == 200, response.json()
                     _expect_edge(left, left_channel, adapter)
                     _expect_edge(right, right_channel, adapter)
-                    assert adapter.status["effective_role"] == "auto"
-                    generations.append(adapter.status["runtime"]["video_generation"])
+                    # UDP delivery and the sender's status pipe are independent.
+                    with adapter.changed:
+                        assert adapter.changed.wait_for(
+                            lambda: adapter.status.get("role_phase") in {"applied", "fault"}
+                            and adapter.status.get("n") == adapter.number,
+                            timeout=8,
+                        ), adapter.status
+                        status = adapter.status
+                        assert status["role_phase"] == "applied", status
+                        assert status["effective_role"] == "auto"
+                        generation = status["runtime"]["video_generation"]
+                        assert generation == adapter.command["video_generation"]
+                        generations.append(generation)
                 assert generations[1] > generations[0]
             assert player.play_file.call_count == 2
         finally:
