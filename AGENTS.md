@@ -48,6 +48,11 @@ tests or refresh expected evidence just to make a run pass.
 
 ## Git and delivery
 
+Use the main LIGHT-BELT checkout for routine development. Pull from and
+push to `origin/1130-1201-forFriday` only. Verify the actual target before
+pushing. The GitHub default branch may differ. Device installation and
+updates require a separately approved commit from this branch.
+
 Preserve user work and local assets. Destructive operations, staging,
 commits, pushes, pull requests and deployments need explicit authorization.
 Report changes, commands and exit codes, test counts and timing, relevant

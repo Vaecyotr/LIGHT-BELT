@@ -15,6 +15,15 @@ from light_engine.outputs import OutputMode, create_outputs
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_friday_install_migration_and_update_sources():
+    guide = (ROOT / "docs/current/rk3588-bootstrap.md").read_text(encoding="utf-8")
+    branch = "1130-1201-forFriday"
+    assert guide.count(f"UnifiedBranch={branch}") == 2
+    assert f"refs/heads/{branch}" in guide
+    assert 'LIGHT_BELT_APPROVED_COMMIT="$ApprovedCommit" bash scripts/maintenance/update.sh' in guide
+    assert "refs/heads/1126" not in guide
+
+
 def _local_links(document: str) -> set[Path]:
     path = ROOT / document
     text = path.read_text(encoding="utf-8")

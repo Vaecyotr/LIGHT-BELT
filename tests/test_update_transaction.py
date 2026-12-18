@@ -366,6 +366,22 @@ def test_explicit_update_source_overrides_tracking_branch(tmp_path):
     assert "git branch --show-current" not in events
 
 
+@pytest.mark.parametrize("approved", [NEW, OLD])
+def test_friday_update_checks_fetched_commit_before_mutation(tmp_path, monkeypatch, approved):
+    monkeypatch.setenv("LIGHT_BELT_UPDATE_BRANCH", "origin/1130-1201-forFriday")
+    monkeypatch.setenv("LIGHT_BELT_APPROVED_COMMIT", approved)
+    result, events, log = run_case(tmp_path, "tls")
+    assert "git fetch -- origin refs/heads/1130-1201-forFriday" in events
+    if approved == NEW:
+        assert result.returncode == 0, (result.stderr, log)
+        assert (tmp_path / "head").read_text().strip() == NEW
+    else:
+        assert result.returncode == 1, (result.stderr, log)
+        assert "git merge " not in events
+        assert "systemctl --user stop " not in events
+        assert (tmp_path / "head").read_text().strip() == OLD
+
+
 def test_interrupt_after_fast_forward_restores_running_release(tmp_path):
     result, events, log = run_case(tmp_path, "terminate")
     assert result.returncode == 143, (result.stderr, log, events)

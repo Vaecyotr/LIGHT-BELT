@@ -35,15 +35,15 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 
 ### 设备进入统一部署的三种路径
 
-统一版本发布分支为 `1126`，远端仓库为 `https://github.com/Vaecyotr/LIGHT-BELT.git`。从现场批准的发布记录取得完整提交号，按以下步骤核对后再安装或更新。
+统一版本发布分支为 `1130-1201-forFriday`，远端仓库为 `https://github.com/Vaecyotr/LIGHT-BELT.git`。从现场批准的发布记录取得完整提交号，按以下步骤核对后再安装或更新。
 
 新设备直接克隆并安装：
 
 ```bash
 (
   set -e
-  UnifiedBranch=1126
-  read -r -p '输入已批准的 1126 完整提交号: ' ApprovedCommit
+  UnifiedBranch=1130-1201-forFriday
+  read -r -p '输入已批准的 1130-1201-forFriday 完整提交号: ' ApprovedCommit
   [[ "$ApprovedCommit" =~ ^[0-9a-f]{40}$ ]]
   cd /home/pi
   git clone --origin light-belt-release --branch "$UnifiedBranch" --single-branch https://github.com/Vaecyotr/LIGHT-BELT.git LIGHT-BELT
@@ -56,14 +56,14 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 )
 ```
 
-旧系统（包括仍运行 `1108` 的系统）保留原有 `origin`，通过 `light-belt-release` 获取 `1126`。脚本核对已有别名的 URL，并将旧分支和提交传给 bootstrap 用于失败回滚。
+旧系统（包括仍跟踪 `1108` 或 `1126` 的系统）保留原有 `origin`，通过 `light-belt-release` 获取 `1130-1201-forFriday`。脚本核对已有别名的 URL，并将旧分支和提交传给 bootstrap 用于失败回滚。
 
 ```bash
 (
   set -e
-  UnifiedBranch=1126
+  UnifiedBranch=1130-1201-forFriday
   ReleaseUrl=https://github.com/Vaecyotr/LIGHT-BELT.git
-  read -r -p '输入已批准的 1126 完整提交号: ' ApprovedCommit
+  read -r -p '输入已批准的 1130-1201-forFriday 完整提交号: ' ApprovedCommit
   [[ "$ApprovedCommit" =~ ^[0-9a-f]{40}$ ]]
   cd /home/pi/LIGHT-BELT
   git status --short --branch
@@ -109,26 +109,26 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
   git status --short --branch
   test -z "$(git status --porcelain)" || { echo '工作树有更改，停止更新' >&2; exit 1; }
   # 如需显式选择已配置的发布远端，取消下一行的注释。
-  # export LIGHT_BELT_UPDATE_BRANCH=light-belt-release/1126
+  # export LIGHT_BELT_UPDATE_BRANCH=light-belt-release/1130-1201-forFriday
   if [[ -n "${LIGHT_BELT_UPDATE_BRANCH:-}" ]]; then
-    test "$LIGHT_BELT_UPDATE_BRANCH" = light-belt-release/1126
+    test "$LIGHT_BELT_UPDATE_BRANCH" = light-belt-release/1130-1201-forFriday
     ReleaseRemote=light-belt-release
   else
     CurrentBranch=$(git branch --show-current)
     ReleaseRemote=$(git config --get "branch.$CurrentBranch.remote")
-    test "$(git config --get "branch.$CurrentBranch.merge")" = refs/heads/1126
+    test "$(git config --get "branch.$CurrentBranch.merge")" = refs/heads/1130-1201-forFriday
   fi
   test "$(git remote get-url "$ReleaseRemote")" = "https://github.com/Vaecyotr/LIGHT-BELT.git"
-  read -r -p '输入已批准的 1126 完整提交号: ' ApprovedCommit
+  read -r -p '输入已批准的 1130-1201-forFriday 完整提交号: ' ApprovedCommit
   [[ "$ApprovedCommit" =~ ^[0-9a-f]{40}$ ]]
-  RemoteCommit=$(git ls-remote --exit-code "$ReleaseRemote" refs/heads/1126 | cut -f1)
+  RemoteCommit=$(git ls-remote --exit-code "$ReleaseRemote" refs/heads/1130-1201-forFriday | cut -f1)
   test "$RemoteCommit" = "$ApprovedCommit" || { echo '发布提交不匹配，停止更新' >&2; exit 1; }
-  bash scripts/maintenance/update.sh
+  LIGHT_BELT_APPROVED_COMMIT="$ApprovedCommit" bash scripts/maintenance/update.sh
   test "$(git rev-parse HEAD)" = "$ApprovedCommit" || { echo '未更新到批准提交，检查更新日志' >&2; exit 1; }
 )
 ```
 
-更新器默认使用当前分支配置的 upstream。显式指定时，命令会核对 `light-belt-release/1126` 的仓库 URL 和批准提交。三条路径保留设备数据、证书及有效本地配置。
+仍跟踪旧分支的设备先按上面的旧系统迁移步骤切换到 Friday。更新器默认使用当前分支配置的 upstream。手动更新命令在获取代码后、停止服务前再次核对批准提交。显式指定时，命令会核对 `light-belt-release/1130-1201-forFriday` 的仓库 URL 和批准提交。三条路径保留设备数据、证书及有效本地配置。
 
 **首次迁移软件健康合同。** `/api/v1/status` 缺少 `software_health_version=1` 的设备，按上面的 Git 获取与新版 bootstrap 路径迁移，并传入旧提交供失败回滚。
 

@@ -1,6 +1,6 @@
 # RK3588 统一生产架构验收
 
-在隔离的 NanoPC-T6 上按[一键部署手册](rk3588-bootstrap.md)安装 `https://github.com/Vaecyotr/LIGHT-BELT.git` 的 `1126` 批准提交，以 `pi` 账户执行设备命令。使用两部测试手机和第三部已配对的验证手机，记录机型、APP 版本、Host 提交、镜像、控制器固件和媒体版本。现场结果均为 **NOT HARDWARE VERIFIED**。
+在隔离的 NanoPC-T6 上按[一键部署手册](rk3588-bootstrap.md)安装 `https://github.com/Vaecyotr/LIGHT-BELT.git` 的 `1130-1201-forFriday` 批准提交，以 `pi` 账户执行设备命令。使用两部测试手机和第三部已配对的验证手机，记录机型、APP 版本、Host 提交、镜像、控制器固件和媒体版本。现场结果均为 **NOT HARDWARE VERIFIED**。
 
 ## H1 · 镜像、声卡、显示和控制网络
 

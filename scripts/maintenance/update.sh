@@ -184,6 +184,10 @@ main() {
     fi
     NEW_COMMIT="$(git rev-parse FETCH_HEAD)" || fail "Cannot read fetched commit"
     [[ "$NEW_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid fetched commit"
+    # The branch can advance between the operator's approval and this fetch.
+    if [[ -v LIGHT_BELT_APPROVED_COMMIT && "$NEW_COMMIT" != "${LIGHT_BELT_APPROVED_COMMIT:-}" ]]; then
+        fail "Fetched commit does not match the approved commit"
+    fi
     [[ "$NEW_COMMIT" != "$OLD_COMMIT" ]] || { log "Already current"; return 0; }
     git merge-base --is-ancestor "$OLD_COMMIT" "$NEW_COMMIT" || fail "Update is not fast-forward"
     [[ -f "$PA_CONFIG" && ! -L "$PA_CONFIG" ]] || fail "regular PulseAudio default.pa required"

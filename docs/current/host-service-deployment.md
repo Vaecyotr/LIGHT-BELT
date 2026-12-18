@@ -17,7 +17,7 @@
 
 ## RK3588 部署与后续更新
 
-统一版本发布于 `https://github.com/Vaecyotr/LIGHT-BELT.git` 的 `1126`。全新安装、旧机迁移与后续更新分别按一键部署手册核对仓库、分支和批准提交。 [部署命令](rk3588-bootstrap.md#设备进入统一部署的三种路径)
+统一版本发布于 `https://github.com/Vaecyotr/LIGHT-BELT.git` 的 `1130-1201-forFriday`。全新安装、旧机迁移与后续更新分别按一键部署手册核对仓库、分支和批准提交。 [部署命令](rk3588-bootstrap.md#设备进入统一部署的三种路径)
 
 当前目标路径为 `/home/pi/LIGHT-BELT`，用户为 `pi`，桌面为 GNOME Wayland。bootstrap 准备 `.venv`、独立更新策略和运行配置，将 Host 安装为用户服务并启用 linger。GNOME 登录项导入真实图形会话环境，Host 通过 `.venv/bin/python -m host_services` 启动，生产模式由 unit 选择 `ENGINE_ADAPTER=real`。
 

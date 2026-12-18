@@ -1,5 +1,10 @@
 # LIGHT-BELT
 
+Use the repository root and track `origin/1130-1201-forFriday` for development.
+For a new checkout, select `--branch 1130-1201-forFriday` explicitly.
+For device installation, migration and approved updates follow the
+[NanoPC-T6 deployment guide](docs/current/rk3588-bootstrap.md).
+
 LIGHT-BELT coordinates video playback, music and addressable lighting in a
 cabin. The NanoPC-T6 (RK3588) runs the Host, mpv and the lighting engine.
 Independent ESP32 controllers running WLED receive RGB24 over DDP.
