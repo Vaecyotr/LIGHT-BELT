@@ -4,7 +4,7 @@
 """
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 # ────────────────── 枚举常量 ──────────────────
 
 VALID_WS_TYPES = {
@@ -98,6 +98,13 @@ class EffectsSetRequest(BaseModel):
 # ────────────────── Audio (V1.1) ──────────────────
 
 class AudioSetRequest(BaseModel):
+    @field_validator("volume", mode="before")
+    @classmethod
+    def slider_volume(cls, value):
+        if type(value) in (int, float) and 1 < value <= 100 and int(value) == value:
+            return value / 100
+        return value
+
     volume: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     muted: Optional[bool] = None
     transition_ms: Optional[float] = Field(default=0, ge=0)

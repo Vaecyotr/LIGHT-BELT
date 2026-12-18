@@ -2379,8 +2379,15 @@ def playback_seek(position_ms: float) -> tuple[dict | None, str | None]:
 def playback_reset() -> tuple[dict | None, str | None]:
     """Restore the Show role after a manual override and resume the existing player."""
     with _session_lock, _lighting_lock:
-        if _state["playback_state"] not in ("playing", "paused") or _media_is_stopping():
+        if _media_is_stopping():
             return None, "PLAYBACK_NOT_READY"
+        if _state["playback_state"] not in ("playing", "paused"):
+            if not _preferences or _preferences.data["intent"] != "manual":
+                return None, "PLAYBACK_NOT_READY"
+            _preferences.set_intent("follow", _preferences.token, targets={})
+            if _reconcile_lighting():
+                return None, "ENGINE_UNAVAILABLE"
+            return _playback_data(), None
         operation = _begin_playback_operation("resume", resume=True)
         if _preferences and _preferences.data["intent"] != "off":
             _preferences.set_intent("follow", _preferences.token, targets={})

@@ -817,6 +817,13 @@ class AudioSystem:
         await self.backend.scan(False)
         await self.notify()
 
+    async def apply_phone_controls(self):
+        async with self._lock:
+            if self._route is None or not callable(getattr(self.backend, "phone_controls", None)):
+                return False
+            self._route.update(await self.backend.apply_phone_controls(self._route))
+            return True
+
     async def add(self) -> None:
         async with self._lock:
             facts = await self._refresh()

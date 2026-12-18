@@ -56,6 +56,7 @@ class LinuxBluezBackend:
         self._owns_bus = bus is None
         self.router = router or PulseAudioRouter()
         self.sink = sink or os.environ.get("LIGHT_BELT_AUDIO_SINK")
+        self.phone_controls = None
         self.phone_pairing = phone_pairing
         self._phone_deadline = 0.0
         self.challenge_timeout = challenge_timeout
@@ -789,7 +790,7 @@ class LinuxBluezBackend:
         sink = output["sink"]
         try:
             route = await self.router.open(source, sink, device_id=device_id)
-            route.update(await self.router.route_details(route["module_id"]))
+            route.update(await self.apply_phone_controls(route))
         except BaseException:
             self._route_error = "unable to confirm cleanup of a failed Bluetooth route"
             await self.router.close()
@@ -812,9 +813,38 @@ class LinuxBluezBackend:
         await self.router.assert_exclusive_policy()
         await self.router.assert_no_phone_route(ignore_owned=True, target_sink=output["sink"])
 
+    async def apply_phone_controls(self, route):
+        # Adjust only the verified loopback, never the shared sink or phone AVRCP.
+        module = str(route["module_id"])
+        details = await self.router.route_details(module)
+        if self.phone_controls is None:
+            return details
+        volume, muted = self.phone_controls()
+        level = round(volume * 65536)  # PA_VOLUME_NORM
+        index = str(details["sink_input_index"])
+        controls = [("volume", level), ("mute", int(muted))]
+        if muted:
+            controls.reverse()
+        for command, value in controls:
+            if command == "volume":
+                channels = details["channel_volumes"]
+                if channels and all(v == level for v in channels):
+                    continue
+            elif details["muted"] is muted:
+                continue
+            await self.router._runner("set-sink-input-" + command, index, str(value))
+            details = await self.router.route_details(module)
+            if str(details["sink_input_index"]) != index:
+                raise BackendUnavailable("Bluetooth stream changed during volume adjustment")
+        if (details["muted"] is not muted or not details["channel_volumes"]
+                or any(v != level for v in details["channel_volumes"])):
+            raise BackendUnavailable("Bluetooth volume did not settle")
+        return details
+
     async def speaker_route_healthy(self, route: dict[str, Any]) -> bool:
         """Use actual loopback endpoints and controls, independent of PCM level."""
-        details = await self.router.route_details(str(route["module_id"]))
+        details = await self.apply_phone_controls(route)
+        route.update(details)
         output = await self._audio_output_observation(converge=False)
         if (not output.get("available") or output.get("sink") != route.get("sink")
                 or details.get("sink_index") != output.get("index") or details.get("corked") is not False):
@@ -822,7 +852,7 @@ class LinuxBluezBackend:
         capture = await self.router.loopback_capture(route)
         if capture is None or capture.get("corked") is not False:
             return False
-        if self._phone_volume_is_zero(route["device"]):
+        if self.phone_controls is not None or self._phone_volume_is_zero(route["device"]):
             return True
         return details.get("muted") is False and details.get("volume_positive") is True
 
@@ -833,6 +863,9 @@ class LinuxBluezBackend:
 
     async def repair_speaker_route(self, route: dict[str, Any]) -> bool:
         """Clear inherited PulseAudio stream controls on the owned loopback."""
+        if self.phone_controls is not None:
+            route.update(await self.apply_phone_controls(route))
+            return True
         if self._phone_volume_is_zero(route["device"]):
             return False
         details = await self.router.route_details(str(route["module_id"]))
