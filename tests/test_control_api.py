@@ -274,6 +274,106 @@ def test_restore_reapplies_brightness_saved_while_off_when_starting_ddp(
     assert not player.mock_calls
 
 
+def test_follow_auto_handoff_preserves_phone_and_defers_power_off(monkeypatch):
+    from types import SimpleNamespace
+    from host_services import engine_adapter as host
+    from host_services.control_preferences import ControlPreferences
+
+    commands, power, waits = [], [], []
+    adapter = SimpleNamespace(seek_generation=0, command=None, number=0, status={})
+
+    def configure(spec, **kwargs):
+        if spec != adapter.command:
+            adapter.number += 1
+            adapter.command = spec
+            commands.append(spec)
+
+    adapter.configure = configure
+    adapter.wait_applied = waits.append
+    adapter.on_playback_stop = lambda: None
+    adapter.refresh_audio = lambda select: configure(dict(adapter.command, target=select(adapter.command)))
+    phone_target = {"kind": "phone_pcm", "device": "phone"}
+    facts = {}
+    for name, value in {
+        "_preferences": ControlPreferences(None), "ENGINE_ADAPTER": "real",
+        "_real_adapter": adapter, "_audio_system": SimpleNamespace(snapshot=lambda: facts),
+        "_session_show": {"media_path": "movie.mp4"}, "_playback_operation": None,
+        "_state": dict(host._state, playback_state="playing", position_ms=0),
+        "_media_output_phase": None, "_publish_wled_destinations": lambda devices: None,
+        "_wled_management": SimpleNamespace(request=lambda devices, scale, **kwargs: power.append(scale)),
+    }.items():
+        monkeypatch.setattr(host, name, value)
+
+    host._sync_lighting(wait=True)
+    assert commands[-1]["role"] == "auto" and commands[-1]["auto_media"]
+    assert not waits
+    host._state["playback_state"] = "paused"
+    host._sync_lighting()
+    assert commands[-1]["auto_paused"]
+
+    facts.update(speaker={"status": "routed", "device": "phone"}, digital_target=phone_target,
+                 bluetooth={"devices": [{"id": "phone", "player_status": "playing"}]})
+    host._sync_lighting()
+    assert commands[-1]["target"] == phone_target
+    monkeypatch.setattr(host, "_session_show", None)
+    host._state["playback_state"] = "error"
+    host._sync_lighting()
+    assert commands[-1]["role"] == "auto" and not commands[-1]["auto_media"]
+    assert commands[-1]["target"] == phone_target
+    # A paused replacement cannot claim the outgoing phone's light frame.
+    facts["speaker"]["device"] = "second"
+    facts["bluetooth"]["devices"].append({"id": "second", "player_status": "paused"})
+    host._sync_lighting()
+    assert commands[-1]["role"] == "none" and "auto_release" not in commands[-1]
+    facts["speaker"]["device"] = "phone"
+    host._sync_lighting()
+    phone_command = adapter.number
+    power.clear()
+
+    facts["bluetooth"]["devices"][0]["player_status"] = "paused"
+    host._refresh_lighting_audio()
+    assert commands[-1]["auto_release"] == phone_command
+    assert adapter.number == phone_command + 1
+    assert commands[-1]["target"] == {"kind": "none"}
+    assert None not in power
+
+    facts["bluetooth"]["devices"][0]["player_status"] = "playing"
+    adapter.status = {"auto_release_completed": phone_command}
+    host._sync_lighting()
+    assert commands[-1]["target"] == phone_target
+    assert None not in power
+
+    facts["bluetooth"]["devices"][0]["player_status"] = "paused"
+    phone_command = adapter.number
+    host._sync_lighting()
+    adapter.status = {"auto_release_completed": phone_command}
+    host._sync_lighting()
+    assert commands[-1]["role"] == "none" and power[-1] is None
+
+    facts["bluetooth"]["devices"][0]["player_status"] = "playing"
+    host._sync_lighting()
+    facts.clear()
+    host._sync_lighting()
+    assert commands[-1]["role"] == "none" and "auto_release" not in commands[-1]
+
+    for verified_eof in (False, True):
+        monkeypatch.setattr(host, "_session_show", {"media_path": "first.wav"})
+        monkeypatch.setattr(host, "_mpv_observer", None)
+        monkeypatch.setattr(host, "_session_generation", host._session_generation)
+        monkeypatch.setattr(host, "_media_loading_generation", None)
+        monkeypatch.setattr(host, "_mpv_proc", None)
+        host._state["playback_state"] = "playing"
+        host._sync_lighting()
+        media_command = adapter.number
+        host._finalize_natural_end(verified_eof=verified_eof)
+        spec = commands[-1]
+        if verified_eof:
+            assert spec["role"] == "auto" and spec["auto_release"] == media_command
+            assert spec["show"] is None and "media_pid" not in spec
+        else:
+            assert spec["role"] == "none" and "auto_release" not in spec
+
+
 def test_latest_brightness_is_managed_when_renderer_preparation_fails(
     monkeypatch, wled_management,
 ):

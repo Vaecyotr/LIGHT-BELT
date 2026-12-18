@@ -90,6 +90,10 @@ of interest are:
   sampled independently from mpv property reads and can briefly differ during
   a transition. `data.lighting.analysis` describes the selected analysis source
   and capture state.
+- Under `follow`, `data.lighting.effective_role` can report `auto` for
+  programs without authored lighting and for independent phone playback.
+  It describes the current renderer. Continue sending `follow` to select
+  this behavior. The analysis mode is a separate choice.
 - In `auto` analysis mode, the routed phone takes priority. Local programs
   analyze a matching selected WAV, FLAC or MP3 file, or the verified directed
   PCM of mpv's selected track. File analysis follows the media position

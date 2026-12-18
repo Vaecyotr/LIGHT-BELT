@@ -142,9 +142,10 @@ show:
                         if parts[0] == "observe_property":
                             response = {}
                             if parts[2] == "track-list":
-                                write({"event": "property-change", "name": "track-list", "data": [
+                                tracks = getattr(runtime, "tracks", [
                                     {"type": "video", "selected": True, "id": 1, "ff-index": 0},
-                                ]})
+                                ])
+                                write({"event": "property-change", "name": "track-list", "data": tracks})
                         else:
                             state = read_state(None)
                             values = {"playlist": [{"id": 1, "playing": True}], "pause": state.paused,
@@ -246,6 +247,298 @@ show:
             acceptor.join(1)
             listener.close()
             assert not worker.is_alive()
+
+
+def auto_movie(tmp_path):
+    import cv2
+    import numpy as np
+
+    path = tmp_path / "two-colors.mkv"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 10, (96, 64))
+    assert writer.isOpened()
+    try:
+        for color in ((0, 0, 230), (230, 0, 0)):
+            for _ in range(20):
+                writer.write(np.full((64, 96, 3), color, dtype=np.uint8))
+    finally:
+        writer.release()
+    return str(path)
+
+
+def test_auto_movie_seek_and_release_on_udp(run_managed, tmp_path):
+    path = auto_movie(tmp_path)
+    r = run_managed
+    r.mode = "paused"
+    r.spec.update(role="auto", auto_media=True, auto_paused=True,
+                  show={"media_path": str(path)}, media_entry_id=1)
+    r.send()
+    red = r.collect(1.0)
+    assert any(sum(p[::3]) > sum(p[2::3]) for p in red), r.reports[-2:]
+    r.offset = 3.0
+    r.send(seek_generation=1)
+    blue = r.collect(0.85)
+    assert sum(blue[-1][2::3]) > sum(blue[-1][::3])
+    assert len(set(blue[-3:])) == 1
+    r.send(auto_media=False, auto_release=2, show=None)
+    tail = r.collect(1.35)
+    levels = [sum(p) for p in tail]
+    assert any(0 < level < sum(blue[-1]) for level in levels)
+    assert levels == sorted(levels, reverse=True) and levels[-1] == 0
+    assert any(v.get("auto_release_completed") == 2 for v in r.reports)
+    assert not r.faults
+
+
+@pytest.fixture
+def phone_capture(monkeypatch):
+    import numpy as np
+    from light_engine.analysis import audio_provider
+    from light_engine.analysis.managed_audio_input import ManagedAudioInput
+
+    captures = []
+
+    class Phone:
+        def __init__(self, sample_rate, **kwargs):
+            self.sample_rate = sample_rate
+            captures.append(self)
+
+        def start(self):
+            return self
+
+        def status(self):
+            return {"running": True}
+
+        def read_latest(self):
+            t = np.arange(self.sample_rate // 30) / self.sample_rate
+            tone = (0.3 * np.sin(2 * np.pi * 120 * t)).astype(np.float32)
+            return SimpleNamespace(samples=np.column_stack((tone, tone)),
+                                   received_ns=time.monotonic_ns(), discontinuity=False)
+
+        def close(self):
+            return True
+
+    monkeypatch.setattr(audio_provider, "ManagedAudioInput",
+                        lambda cfg, **kwargs: ManagedAudioInput(cfg, capture_factory=Phone, **kwargs))
+    return captures
+
+
+def test_auto_phone_release_is_continuous_when_restarted(run_managed, phone_capture):
+    r = run_managed
+    r.spec.update(role="auto", auto_phone_device="phone", auto_media=False, show=None,
+                  target={"kind": "phone_pcm", "device": "fixture", "monitor_stream": 1})
+    r.send()
+    bright = sum(r.collect(1.3)[-1])
+    assert bright > 0
+    r.send(auto_release=1, target={"kind": "none"})
+    middle = sum(r.collect(0.32)[-1])
+    assert 0 < middle < bright
+    r.send()
+    resumed = [sum(p) for p in r.collect(1.15)]
+    assert min(resumed) > 0 and resumed[0] < bright and resumed[-1] > middle
+    r.send(auto_release=3, target={"kind": "none"})
+    assert not any(r.collect(1.0)[-1])
+    r.send()
+    restarted = [sum(p) for p in r.collect(1.2)]
+    assert 0 < next(x for x in restarted if x) < restarted[-1]
+    assert not any(e["event"] == "media" for e in r.events)
+    assert not r.faults
+
+
+def test_auto_phone_drives_paused_picture_and_survives_seek_and_ipc_loss(
+    run_managed, tmp_path, phone_capture,
+):
+    r = run_managed
+    r.mode = "paused"
+    r.spec.update(role="auto", auto_media=True, auto_paused=True,
+                  show={"media_path": auto_movie(tmp_path)}, media_entry_id=1,
+                  target={"kind": "phone_pcm", "device": "fixture", "monitor_stream": 1})
+    r.send()
+    picture = r.collect(1.2)[-6:]
+    assert len(set(picture)) > 1
+    assert all(sum(p[::3]) > sum(p[2::3]) for p in picture)
+    r.send(media_phase="seeking", seek_generation=1)
+    music = r.collect(0.45)[-5:]
+    assert len(set(music)) > 1 and all(sum(p[2::3]) > 0 for p in music)
+    r.offset = 3.0
+    r.send(seek_generation=1)
+    assert all(sum(p[2::3]) > sum(p[::3]) for p in r.collect(0.8)[-5:])
+    r.mode = "offline"
+    music = r.collect(0.9)[-5:]
+    assert len(set(music)) > 1 and all(sum(p[::3]) > 0 for p in music)
+    r.mode = "paused"
+    assert all(sum(p[2::3]) > sum(p[::3]) for p in r.collect(1.0)[-5:])
+    # The same routed source keeps its motion and energy at movie EOF.
+    r.send(auto_media=False, show=None, video_generation=2)
+    music = [sum(p) for p in r.collect(0.6) if any(p[::3])]
+    assert len(music) > 3 and min(music) > max(music) / 2
+    assert len(phone_capture) == 1
+    assert not r.faults
+
+
+def test_auto_audio_only_pause_resumes_then_off_preempts_release(run_managed, tmp_path):
+    import numpy as np
+    from scipy.io import wavfile
+
+    path = tmp_path / "tone.wav"
+    t = np.arange(48000 * 10) / 48000
+    wavfile.write(path, 48000, (0.2 * np.sin(2 * np.pi * 120 * t)).astype(np.float32))
+    r = run_managed
+    r.tracks = [{"type": "video", "selected": True, "albumart": True, "ff-index": 0}]
+    r.spec.update(role="auto", auto_media=True, show={"media_path": str(path)},
+                  target={"kind": "file", "path": str(path)})
+    r.send()
+    assert any(r.collect(1.0)[-1])
+    # Pause at the observed position. Returning to the fixture's initial
+    # offset would simulate a backwards seek at the same time.
+    r.offset += time.monotonic() - r.start
+    r.mode = "paused"
+    r.send(auto_paused=True, target={"kind": "none"})
+    levels = [sum(p) for p in r.collect(1.1)]
+    assert len(set(levels)) > 3 and not levels[-1]
+    r.start = time.monotonic()
+    r.mode = "playing"
+    r.send()
+    assert any(r.collect(1.0)[-1])
+    r.send(auto_media=False, auto_release=3, show=None, target={"kind": "none"})
+    assert any(r.collect(0.15)[-1])
+    r.send(role="none")
+    assert not any(r.collect(0.4)[-1])
+    assert not any(v.get("auto_release_completed") for v in r.reports)
+    assert not r.faults
+
+
+def test_auto_verified_program_pcm_survives_observer_loss_but_not_pause(
+    run_managed, tmp_path, phone_capture,
+):
+    r = run_managed
+    r.spec.update(role="auto", auto_media=True, program_playing=True,
+                  show={"media_path": auto_movie(tmp_path)}, media_entry_id=1,
+                  target={"kind": "program_pcm", "device": "fixture", "monitor_stream": 2})
+    r.mode = "offline"
+    r.send()
+    music = r.collect(1.0)[-6:]
+    assert len(set(music)) > 1 and all(any(p) for p in music)
+    assert any(v.get("audio", {}).get("effective") == "program_pcm" for v in r.reports)
+    r.mode = "paused"
+    r.send(auto_paused=True, program_playing=False, target={"kind": "none"})
+    picture = r.collect(1.0)[-5:]
+    assert len(set(picture)) == 1 and sum(picture[-1][::3]) > sum(picture[-1][2::3])
+    assert not r.faults
+
+
+def test_auto_retired_frame_cannot_be_authorized_for_replacement():
+    slot = managed.FrameSlot()
+    cfg = dict(n=1, role="auto", auto_media=True, video_generation=1,
+               seek_generation=0, media_entry_id=3, show={"media_path": "repeat.mp4"})
+    slot.request(cfg)
+    assert slot.publish(cfg, "auto", object(), {}, 0)
+    frame = slot.sample(0)
+    slot.request(dict(cfg, n=2, media_entry_id=4))
+    assert not slot.authorize(frame, slot.output_policy(), 0)
+    assert not slot.publish(cfg, "auto", object(), {}, 0)
+
+
+def test_auto_repeat_release_has_no_black_gap_and_cannot_resurrect_expired_output():
+    slot = managed.FrameSlot()
+    cfg = dict(n=1, role="auto", auto_media=False)
+    slot.request(cfg)
+    assert slot.publish(cfg, "auto", object(), {}, 0)
+    assert slot.authorize(slot.sample(0), slot.output_policy(), 0)
+    slot.request(dict(cfg, n=2, auto_release=1))
+    assert slot.sample(0) is not None
+    slot.request(dict(cfg, n=3, auto_release=1))
+    assert slot.sample(0) is not None
+    slot.request(dict(cfg, n=4))
+    assert slot.sample(0) is None
+    current = slot.command_snapshot()
+    assert slot.publish(current, "auto", object(), {}, 0)
+    assert slot.authorize(slot.sample(0), slot.output_policy(), 0)
+    slot.clear(current)
+    slot.request(dict(cfg, n=5, auto_release=4))
+    assert slot.sample(0) is None
+
+
+def test_auto_failed_audio_source_reports_fault_for_the_current_target():
+    from light_engine.analysis.audio_provider import AudioProvider
+
+    def broken(_):
+        raise OSError("capture setup failed")
+
+    provider = AudioProvider(Config(), factory=broken)
+    command = dict(mode="auto", target={"kind": "phone_pcm", "source_id": "one"})
+    try:
+        provider.configure(command["mode"], command["target"])
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            provider.poll(None)
+            if provider.status()["phase"] == "fault":
+                break
+            time.sleep(0.01)
+        status = managed._current_audio(provider.status(), command, None)
+        assert status["phase"] == "fault" and "capture setup" in status["reason"]
+    finally:
+        provider.close()
+
+
+def test_auto_coalesced_command_and_old_failure_do_not_interrupt_current_frames():
+    slot = managed.FrameSlot()
+    old = dict(n=1, role="auto", auto_media=False, target={"kind": "none"})
+    current = dict(old, n=2, target={"kind": "phone_pcm"})
+    slot.request(old)
+    slot.request(current)
+    slot.publish(current, "auto", object(), {}, 0)
+    slot.media_unavailable(old, 0, "obsolete")
+    slot.clear(old)
+    frame = slot.sample(1)
+    assert frame and slot.authorize(frame, slot.output_policy(), 1)
+    # Revision 3 only refreshed controls and was coalesced in the pipe.
+    slot.request(dict(old, n=4, auto_release=3, auto_release_floor=2))
+    assert slot.sample(1) is not None
+
+
+def test_auto_recovering_phone_does_not_flash_black_during_capture_warmup():
+    slot = managed.FrameSlot()
+    phone = dict(n=1, role="auto", auto_media=False, auto_phone_device="A")
+    slot.request(phone)
+    slot.publish(phone, "auto", object(), {}, 0)
+    slot.authorize(slot.sample(0), slot.output_policy(), 0)
+    slot.request(dict(phone, n=2, auto_release=1))
+    slot.authorize(slot.sample(0), slot.output_policy(), 0)
+    slot.request(dict(phone, n=3))
+    assert slot.sample(0) is not None
+    slot.request(dict(phone, n=4, auto_phone_device="B"))
+    assert slot.sample(0) is None
+
+
+def test_compatible_revision_before_release_keeps_last_visible_frame():
+    slot = managed.FrameSlot()
+    cfg = dict(n=1, role="auto", auto_media=False, auto_phone_device="phone")
+    slot.request(cfg)
+    slot.publish(cfg, "auto", object(), {}, 0)
+    slot.authorize(slot.sample(0), slot.output_policy(), 0)
+    slot.request(dict(cfg, n=2, operation_id=7))
+    slot.request(dict(cfg, n=3, auto_release=2))
+    assert slot.sample(0) is not None
+
+
+def test_paused_auto_recovers_from_a_failed_video_read(run_managed, tmp_path, monkeypatch):
+    from light_engine.media.video_worker import VideoReader
+
+    read = VideoReader.read_frame
+    attempts = []
+
+    def fail_once(reader, *args, **kwargs):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise OSError("transient frame read failure")
+        return read(reader, *args, **kwargs)
+
+    monkeypatch.setattr(VideoReader, "read_frame", fail_once)
+    r = run_managed
+    r.mode = "paused"
+    r.send(role="auto", auto_media=True, auto_paused=True, show={"media_path": auto_movie(tmp_path)})
+    received = r.collect(1.3)
+    assert any(received[-1]) and len(attempts) == 2
+    assert any(report.get("runtime", {}).get("video_reason") for report in r.reports)
 
 
 def test_playing_start_submits_non_black_to_udp(run_managed):

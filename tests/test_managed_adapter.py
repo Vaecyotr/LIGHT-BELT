@@ -158,6 +158,29 @@ def test_prepare_timeout_and_late_result_cannot_apply_a_replacement():
     adapter._read(process)
 
 
+def test_only_current_auto_release_report_notifies_host(monkeypatch):
+    from types import SimpleNamespace
+    from host_services import engine_adapter as host
+
+    notified = []
+    monkeypatch.setattr(host, "_reconcile_auto_release", lambda adapter, number: notified.append(number))
+    adapter = ManagedAdapter(profile_path="test", mpv_socket_path="test")
+    process = SimpleNamespace(stdin=RecordingPipe(), poll=lambda: None)
+    adapter.sender = process
+    adapter.configure({"role": "auto", "auto_release": 10})
+    assert process.stdin.read_command()["n"] == 1
+    adapter.configure({"role": "auto", "auto_release": 10, "brightness_zero": True})
+    assert process.stdin.read_command()["n"] == 2
+    process.stdout = iter([
+        b'{"n":1,"role_phase":"applied","effective_role":"auto","auto_release_completed":10}',
+        b'{"n":2,"role_phase":"applied","effective_role":"auto","auto_release_completed":9}',
+        b'{"n":2,"role_phase":"fault","effective_role":"none","software_fault":true}',
+        b'{"n":2,"role_phase":"applied","effective_role":"auto","auto_release_completed":10}',
+    ])
+    adapter._read(process)
+    assert notified == [2, 2, 2]  # Current fault, matching completion, then stdout closure.
+
+
 def test_program_audio_does_not_wait_for_managed_lighting_ready(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

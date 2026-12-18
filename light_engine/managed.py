@@ -13,14 +13,16 @@ import time
 import traceback
 
 from light_engine.config import Config
+from light_engine.auto_atmosphere import AutoAtmosphere
 from light_engine.effects import create_effect
+from light_engine.effects.base import apply_common_intensity
 from light_engine.engine import Engine, RenderContext
 from light_engine.media.latest_work import LatestWorker
 from light_engine.media.mpv_adapter import MpvIPCError
 from light_engine.media.video_presentation import VideoPresentation
 from light_engine.media.media_observer import MediaObserver
 from light_engine.media.video_worker import VideoWorker
-from light_engine.models import EffectContext
+from light_engine.models import AudioInputFrame, EffectContext
 from light_engine.motion import CueMotionClock
 from light_engine.outputs import send_all
 from light_engine.show.compositor import (
@@ -34,6 +36,8 @@ from light_engine.show.models import TargetSelector
 PREPARE_TIMEOUT = 10.0
 FRAME_HOLD_TIMEOUT = 0.5
 MEDIA_PROGRESS_TIMEOUT = 1.0
+# Artistic envelope, independent of the media clock and output watchdog.
+AUTO_FADE_SECONDS = 0.7
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +47,8 @@ class FrameFeedTimeout(TimeoutError):
 
 def audio_target(command):
     """Bind media-coupled sources to the playback and seek generations."""
+    if command.get("auto_release") is not None:
+        return {"kind": "none"}
     if command["mode"] == "mic":
         return {"kind": "wled", "source_id": command.get("mic_sender")}
     target = command["target"]
@@ -72,6 +78,13 @@ def content_key(command, role=None):
     """Identity of rendered content, independent of routing and source refreshes."""
     role = command["role"] if role is None else role
     epoch = command.get("output_epoch", 0)
+    if role == "auto":
+        release = command.get("auto_release")
+        if release is not None or not command.get("auto_media"):
+            return (role, epoch, release, command.get("auto_phone_device"))
+        return (role, epoch, None, command["video_generation"], command["seek_generation"],
+                command.get("media_pid"), command.get("media_entry_id"),
+                (command.get("show") or {}).get("media_path"), command.get("media_phase", "ready"))
     if role == "show":
         show = command.get("show") or {}
         return (role, epoch, command["video_generation"], command["seek_generation"],
@@ -116,6 +129,8 @@ class FrameSlot:
         self.destinations = None
         self.destination_revision = 0
         self.ended_timeline = None
+        self.release_frame = None
+        self.resume_frame = None
 
     def _effective_command(self):
         command = self.command
@@ -135,6 +150,31 @@ class FrameSlot:
             previous = self._effective_command()
             old_key = content_key(previous) if previous else None
             new_key = content_key(command)
+            if new_key != old_key:
+                self.release_frame = None
+                self.resume_frame = None
+                prior = self.last_authorized
+                if (command["role"] == "auto"
+                        and prior is not None and prior.role == "auto" and prior.key == old_key
+                        and self.latest is not None and self._allowed(prior, time.monotonic())
+                        and prior.key[1] == new_key[1] and not previous.get("brightness_zero")):
+                    release = command.get("auto_release")
+                    if (release is not None and previous.get("auto_release") is None
+                            and command.get("auto_release_floor", release) <= previous["n"] <= release):
+                        self.release_frame = prior.frame
+                    elif (previous.get("auto_release") is not None and release is None
+                          and not command.get("auto_media") and command.get("auto_phone_device")
+                          and command["auto_phone_device"] == previous.get("auto_phone_device")):
+                        self.resume_frame = prior.frame
+            elif (command["role"] == "auto" and self.latest is not None
+                  and previous.get("target") == command.get("target")
+                  and previous.get("mode") == command.get("mode")):
+                # Reasserting the same state cannot insert a safe-black frame
+                # between two samples of an ongoing fade.
+                self.latest = replace(self.latest, number=command["n"])
+                if (not previous.get("brightness_zero") and self.last_authorized is not None
+                        and self._allowed(self.last_authorized, time.monotonic())):
+                    self.last_authorized = replace(self.last_authorized, number=command["n"])
             if previous and previous.get("output_epoch", 0) != command.get("output_epoch", 0):
                 self.seek_preview = self.seek_deadline = self.seek_timeline = None
                 self.last_authorized = None
@@ -155,7 +195,7 @@ class FrameSlot:
                     or command.get("media_phase") == "loading"
                     or self.seek_timeline != timeline):
                 self.seek_preview = self.seek_deadline = self.seek_timeline = None
-            if command.get("role") != "show" or command.get("media_phase") == "loading":
+            if command.get("role") not in ("show", "auto") or command.get("media_phase") == "loading":
                 self.last_authorized = None
             if old_key != new_key or (command["role"] == "show"
                                      and command.get("media_phase") in ("loading", "seeking")):
@@ -163,6 +203,10 @@ class FrameSlot:
                 self.media_lost_at = None
                 self.media_loss_reason = None
             self.command = command
+            if command["role"] == "auto" and old_key != new_key:
+                self.last_authorized = None
+                if self.release_frame is not None or self.resume_frame is not None:
+                    self.latest = replace(prior, key=new_key, number=command["n"], source={})
             return True
 
     def set_destinations(self, destinations):
@@ -189,6 +233,7 @@ class FrameSlot:
         with self.lock:
             current = self._effective_command()
             if (not current or content_key(current) != item.key
+                    or (role == "auto" and current["n"] != command["n"])
                     or (role == "show" and current.get("media_phase", "ready") != "ready")):
                 return False
             self.latest = replace(item, number=current["n"])
@@ -200,7 +245,7 @@ class FrameSlot:
     def media_unavailable(self, command, now, reason):
         with self.lock:
             current = self._effective_command()
-            if current and content_key(current) == content_key(command):
+            if self._same_request(current, command):
                 if self.media_lost_at is None:
                     self.media_lost_at = now
                 self.media_loss_reason = reason
@@ -210,8 +255,13 @@ class FrameSlot:
     def clear(self, command):
         with self.lock:
             current = self._effective_command()
-            if current and content_key(current) == content_key(command):
+            if self._same_request(current, command):
                 self.latest = self.seek_preview = self.seek_deadline = None
+
+    @staticmethod
+    def _same_request(current, command):
+        return (current and content_key(current) == content_key(command)
+                and (command["role"] != "auto" or current["n"] == command["n"]))
 
     def finish_show(self, command):
         with self.lock:
@@ -229,7 +279,8 @@ class FrameSlot:
                 and item.key[2] == current.get("video_generation")
                 and item.key[4:] == content_key(current)[4:]):
             return True
-        return ((current["role"] != "show" or current.get("media_phase", "ready") == "ready")
+        return ((current["role"] != "auto" or item.number == current["n"])
+                and (current["role"] != "show" or current.get("media_phase", "ready") == "ready")
                 and item.key == content_key(current)
                 and (self.media_lost_at is None
                      or now - self.media_lost_at <= FRAME_HOLD_TIMEOUT))
@@ -364,6 +415,7 @@ class Content:
         self.video_epoch = 0
         self.video_stream_index = None
         self.video_error = None
+        self.video_retry_at = None
         self.frozen = False
         self.repeated = False
         self.frame_audio = None
@@ -376,7 +428,18 @@ class Content:
         self.show = None
         self.manual_effects = None
         self.music_clock = CueMotionClock() if self.role == "music" else None
-        if self.role == "show":
+        if self.role == "auto":
+            self.atmosphere = AutoAtmosphere(layout)
+            self.live_phone = None
+            self.auto_target = TargetResolver.from_layout(layout).resolve(TargetSelector(kind="all"))
+            self.resume_base = None
+            self.fade_base = None
+            self.gain = 1.0 if command.get("auto_media") or command.get("auto_release") is not None else 0.0
+            self.release_done = False
+            self.connection = None
+            if command.get("auto_media"):
+                self.video_path = command["show"]["media_path"]
+        elif self.role == "show":
             if definition is None:
                 raise ValueError("Show rendering requires a prepared definition")
             self.show = definition
@@ -397,6 +460,7 @@ class Content:
         self.close()
         self.video_epoch += 1
         self.video_job = self.video_requested_tick = self.video_error = None
+        self.video_retry_at = None
         self.video.reset()
         self.renderer._latest_video = None
 
@@ -417,6 +481,10 @@ class Content:
                     sample = result.result()
                 except Exception as exc:
                     self.video_error = str(exc)
+                    if self.role == "auto" and self.media is not None and self.media.paused:
+                        # A paused clock never reaches the next media tick.
+                        # Retry the failed read at the configured sampling cadence.
+                        self.video_retry_at = time.monotonic() + self.video_period
                 else:
                     self.video_error = None
         self.video.update(position, sample, error=self.video_error)
@@ -427,11 +495,13 @@ class Content:
         tick = floor((position + 1e-6) / self.video_period)
         if not self.video.ended and self.video_job is None and (
             self.video_requested_tick is None or tick > self.video_requested_tick
+            or (self.video_retry_at is not None and time.monotonic() >= self.video_retry_at)
         ):
             result = self.video_worker.submit_frame(
                 self.video_path, (self.video_key, self.video_epoch), position, stream_index=stream_index,
             )
             if result is not None:
+                self.video_retry_at = None
                 self.video_requested_tick = tick
                 self.video_job = result
 
@@ -443,7 +513,7 @@ class Content:
             raise RuntimeError("content preparation cancelled")
         return definition
 
-    def _observe_show_clock(self, media):
+    def _observe_media_clock(self, media):
         previous = self.media
         self.media = media
         observed_at = media.observed_at
@@ -505,6 +575,8 @@ class Content:
         observation = self.media_observer.snapshot() if self.media_observer is not None else None
         timeline = (command.get("video_generation"), command.get("seek_generation"))
         media = observation.state if observation is not None and observation.timeline == timeline else None
+        if self.role == "auto":
+            return self._render_auto(audio, command, observation, media)
         if self.role == "show" and media is None:
             raise MpvIPCError(observation.reason if observation and observation.reason
                               else "current media observation is unavailable")
@@ -512,7 +584,7 @@ class Content:
         if self.role == "show":
             if media.ended or media.position >= self.duration:
                 return None
-            self._observe_show_clock(media)
+            self._observe_media_clock(media)
             self.paused = media.paused
             t = media.position
             if self.video_worker is not None:
@@ -578,6 +650,93 @@ class Content:
             self.frame = e._effect.process(ctx)
         self.last_rendered_at = time.monotonic()
         return self._frame_with_observation()
+
+    def _render_auto(self, audio, command, observation, media):
+        now = time.perf_counter() - self.start
+        dt = 0.0 if self.last_time is None else max(0.0, now - self.last_time)
+        self.last_time = now
+        self.last_rendered_at = time.monotonic()
+        releasing = command.get("auto_release") is not None
+        ready = command.get("auto_media") and command.get("media_phase", "ready") == "ready"
+        if not ready or releasing:
+            media = None
+        if media is not None and not media.ended:
+            if self.connection != observation.connection_generation:
+                self._discard_video()
+                self.connection = observation.connection_generation
+            self._observe_media_clock(media)
+            self._refresh_video(media.position, observation.video_stream_index)
+        else:
+            if self.connection is not None:
+                self._discard_video()
+                self.connection = None
+            self.media = None
+            self.media_phase = "independent"
+            if command.get("auto_media"):
+                self.media_phase = "unavailable" if ready else command.get("media_phase", "loading")
+        paused = bool(command.get("auto_paused") or (media and media.paused))
+        position = self.media.position if self.media else None
+        kind = audio_target(command)["kind"]
+        eligible = not releasing
+        if kind == "file":
+            eligible = position is not None and not paused
+        elif kind == "program_pcm":
+            # The Host supplies the verified selected stream. A missing IPC
+            # sample alone does not revoke its monotonic capture clock.
+            eligible = (ready and command.get("program_playing", False) and not paused
+                        and not (media and media.ended)
+                        and getattr(observation, "quality", None) != "seeking")
+        batch = audio.poll(position, accept_events=eligible, content_started_ns=self.audio_started_ns)
+        active = eligible and batch.features is not None
+        self.live_phone = command["target"] if active and kind == "phone_pcm" else None
+        if not eligible:
+            batch = AudioInputFrame(polled_ns=batch.polled_ns, events_eligible=False)
+
+        # A pause of an audio-only programme has no picture to hold. Keep a
+        # snapshot for its envelope, never re-read samples on a retired timeline.
+        audio_pause = position is not None and paused and self.video_stream_index is None
+        fading = releasing or (not active and (
+            audio_pause or (self.fade_base is not None and self.video.features is None)
+        ))
+        if fading:
+            if self.fade_base is None:
+                self.fade_base = self.frame
+                self.resume_base = None
+                self.gain = 1.0
+            self.gain = max(0.0, self.gain - dt / AUTO_FADE_SECONDS) if self.fade_base else 0.0
+            self.release_done = releasing and self.gain == 0
+            if self.fade_base is not None:
+                self.frame = apply_common_intensity(self.fade_base, self.gain)
+                return self.frame
+        elif active or self.video.features is not None:
+            if self.fade_base is not None:
+                # Resume from the actual partially faded picture even while
+                # the new source's energy history is still starting up.
+                self.resume_base = self.frame
+                self.gain = 0.0
+            self.fade_base = None
+            self.gain = min(1.0, self.gain + dt / AUTO_FADE_SECONDS)
+        elif ready and position is None:
+            raise MpvIPCError(getattr(observation, "reason", None) or "current media observation is unavailable")
+
+        ctx = EffectContext(
+            timestamp=now, delta_time=dt, sequence=0, audio_input=batch, realtime=True,
+            video_features=self.video.features, video_color_weight=self.video.weight,
+            video_input=self.video.color_input,
+            mode_parameters={"media_position": position},
+        )
+        result = self.atmosphere.render(ctx, video_paused=paused, audio_active=active)
+        if self.resume_base is not None and self.gain < 1:
+            base = replace(self.resume_base, timestamp=result.timestamp, sequence=result.sequence)
+            result = compose_frame(base, [frame_to_contribution(
+                result, resolved=self.auto_target, cue_id="auto-resume", priority=0,
+                declaration_index=0, blend="replace", weight=self.gain,
+            )])
+        else:
+            self.resume_base = None
+            result = apply_common_intensity(result, self.gain)
+        self.frame = replace(result, timestamp=position if position is not None else now)
+        return self.frame
 
     def audio_status(self, status):
         if not self.repeated:
@@ -702,18 +861,22 @@ def serve(config, commands, report):
                 if slot.producer_tick is None:
                     slot.tick(time.monotonic())
                 key = content_key(cfg)
-                operation = cfg.get("operation_id", cfg["n"])
+                operation = cfg["n"] if cfg["role"] == "auto" else cfg.get("operation_id", cfg["n"])
                 if cfg["role"] == "none":
                     terminal.update(message(cfg, role_phase="idle", effective_role="none",
                                             reason="content finished"))
                     stop.set()
                     break
+                continuing_phone = None
                 if active is not None and key != active_key:
                     if key[0] == active_key[0] == "manual" and key[1] == active_key[1]:
                         # Publication still validates the complete new command.
                         # Retain the producer's compatible per-target renderers.
                         active_key = key
                     else:
+                        if (key[0] == active_key[0] == "auto" and key[1] == active_key[1]
+                                and active.live_phone is not None and active.live_phone == audio_target(cfg)):
+                            continuing_phone = active
                         active.close()
                         active = active_key = None
                 if pending is not None and pending_key != key:
@@ -739,7 +902,19 @@ def serve(config, commands, report):
                 if active is None and failed != (key, operation):
                     if cfg["role"] != "show":
                         # An obsolete media Future never owns independent-role admission.
-                        active = Content(config, cfg, writer._layout, media_observer=media_observer)
+                        active = Content(config, cfg, writer._layout, media_observer=media_observer,
+                                         video_worker=video_worker)
+                        if cfg["role"] == "auto":
+                            if continuing_phone is not None:
+                                active.atmosphere.continue_motion_from(continuing_phone.atmosphere)
+                                active.audio_started_ns = continuing_phone.audio_started_ns
+                                active.gain = continuing_phone.gain
+                            with slot.lock:
+                                if content_key(slot.command) == key:
+                                    active.fade_base = slot.release_frame or slot.resume_frame
+                                    if slot.resume_frame is not None:
+                                        active.frame = slot.resume_frame
+                                        active.gain = 1.0
                         active_key = key
                     elif pending is None:
                         pending_key = key
@@ -786,6 +961,8 @@ def serve(config, commands, report):
                             source = dict(active.audio_status(audio.status()), runtime=dict(
                                 active.runtime_status(), video_generation=timeline[0],
                                 seek_generation=timeline[1]))
+                            if active.role == "auto" and active.release_done:
+                                source["auto_release_completed"] = cfg["auto_release"]
                             slot.publish(cfg, active.role, frame, source, time.monotonic())
                 slot.tick(time.monotonic())
         except Exception as exc:
@@ -869,6 +1046,7 @@ def serve(config, commands, report):
                         current, media_loss = state
                         source = deepcopy(item.source)
                         runtime = source.pop("runtime", {})
+                        completed = source.pop("auto_release_completed", None)
                         rendered = (item.key, runtime.get("rendered_at"))
                         if rendered != last_rendered:
                             last_rendered, last_committed_at = rendered, submitted
@@ -877,10 +1055,11 @@ def serve(config, commands, report):
                         source = _current_audio(source, current, media_loss)
                         identity = (current.get("n"), item.role, source.get("phase"), source.get("quality"),
                                     source.get("effective"), source.get("silent"), source.get("reason"),
-                                    runtime.get("media_phase"), runtime.get("video_phase"), applied_routes)
+                                    runtime.get("media_phase"), runtime.get("video_phase"), applied_routes, completed)
                         if identity != last_report or now-last_report_at >= 1:
                             network_at = submitted if any(value["submitted"] for value in submissions.values()) else None
                             report(message(current, role_phase="applied", effective_role=item.role, audio=source,
+                                           **({"auto_release_completed": completed} if completed is not None else {}),
                                            runtime=dict(runtime, committed_at=last_committed_at,
                                                         ddp_submitted_at=network_at),
                                            frame_seq=sequence, submitted_ms=int(time.time()*1000),

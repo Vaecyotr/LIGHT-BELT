@@ -121,7 +121,12 @@ class AudioProvider:
             frame, diagnostic = owner.read(selection, position)
         except Exception as exc:
             frame = AudioBatch()
-            diagnostic = {"quality": "fault", "phase": "fault", "effective": None, "reason": str(exc)}
+            # Preserve attribution so the output consumer can distinguish a
+            # failed current source from diagnostics for a superseded target.
+            mode, target = selection
+            diagnostic = {"quality": "fault", "phase": "fault", "effective": None,
+                          "mode": mode, "reason": str(exc),
+                          "target": {k: v for k, v in target.items() if k != "pa_cookie"}}
         with self._lock:
             if revision != self._revision or self._closed:
                 return

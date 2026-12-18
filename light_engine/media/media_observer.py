@@ -25,12 +25,13 @@ class MediaObservation:
     video_stream_index: int | None = None
 
 
-def _selected_video_stream(tracks):
+def _selected_video_stream(tracks, *, exclude_art=False):
     if not isinstance(tracks, list):
         return None
     for track in tracks:
         if (isinstance(track, dict) and track.get("type") == "video"
-                and track.get("selected") is True and not track.get("external")):
+                and track.get("selected") is True and not track.get("external")
+                and not (exclude_art and track.get("albumart"))):
             index = track.get("ff-index")
             return index if type(index) is int and index >= 0 else None
     return None
@@ -84,10 +85,13 @@ class MediaObserver:
             raise
 
     def configure(self, command):
-        wanted = command["role"] == "show" or command.get("target", {}).get("kind") == "file"
+        video = command["role"] == "show" or (
+            command["role"] == "auto" and command.get("auto_media", False)
+        )
+        wanted = video or command.get("target", {}).get("kind") == "file"
         identity = (command.get("mpv_socket"), command.get("media_pid"), command.get("media_entry_id"),
                     command.get("video_generation"), command.get("seek_generation"),
-                    command.get("media_phase", "ready"), wanted)
+                    command.get("media_phase", "ready"), wanted, video)
         with self._lock:
             if identity == self._identity:
                 return
@@ -204,7 +208,7 @@ class MediaObserver:
                     if observed is not None:
                         position, position_at = observed, time.monotonic()
                 elif name == "track-list":
-                    video_stream_index = _selected_video_stream(data)
+                    video_stream_index = _selected_video_stream(data, exclude_art=command["role"] == "auto")
                 elif name in ("pause", "idle-active", "eof-reached", "seeking") and type(data) is bool:
                     properties[name] = data
                     if name == "seeking" and data:
@@ -259,7 +263,7 @@ class MediaObserver:
 
         for index, name in enumerate(("playback-time", "pause", "idle-active", "eof-reached", "seeking"), 1):
             send(["observe_property", index, name])
-        if command["role"] == "show":
+        if command["role"] == "show" or command.get("auto_media"):
             send(["observe_property", 6, "track-list"])
         playlist, _ = request("playlist")
         if not isinstance(playlist, list) or any(not isinstance(entry, dict) for entry in playlist):

@@ -60,18 +60,27 @@ uses a coefficient scaled by elapsed time, so a larger value speeds up
 the response until saturation. Resolve the metadata and compatibility
 question separately before changing the interpretation of existing Shows.
 
-## Next direction, pending authorization
+## Auto Atmosphere under Follow
 
-[Lighting selection](../host_services/engine_adapter.py) currently chooses
-a Show under `follow` when the program has applicable YAML. Otherwise a
-routed phone can supply Music, or lighting can be idle. Independent Music
-defaults to `audio_pulse`. Playing a video alone does not establish a
-running combination of video and music effects.
+[Host selection](../host_services/engine_adapter.py) keeps authored programs
+on their existing Show rules, including blank cues and the interval after the
+authored timeline. Under `follow`, ordinary media without YAML and a routed
+phone can drive the internal `auto` role. Explicit Music still uses
+`audio_pulse`. There is no new user intent or Show file.
 
-Auto Atmosphere is a research direction for that gap. The proposed
-experience uses the existing effects for continuous backgrounds and local
-events. Evaluate video-only, audio-only, loss of either input, pause, seek,
-replacement, explicit off and manual control through the normal Host entry.
-There is no complete Auto lifecycle or approved public Auto API. New effects,
-changes to Show semantics, switching the [redesign candidate](acceptance/energy-wakeup-redesign.md)
-into production and field deployment each need their own authorization.
+[Auto rendering](../light_engine/auto_atmosphere.py) samples picture edges
+around the TV and modulates continuous cabin motion with the selected audio.
+Local events use the existing ripple and contribution compositor. The media
+clock selects video and file audio. A paused picture can retain its colors
+while live phone audio continues on the monotonic clock. With no live audio,
+the picture settles and existing accents decay. Silence alone is not pause.
+
+The Managed sender must keep output authority until the final fade sample
+for a confirmed last-source pause or natural end. A new intent supersedes
+that authority. Explicit Off never waits for a fade. See the
+[Host to DDP test](../tests/test_auto_host_integration.py) and
+[runtime transitions](../tests/test_managed_runtime_regressions.py).
+The tests use isolated endpoints. On the cabin, verify actual source routing,
+the U-shaped corners, TV-to-viewer motion on strips 43 and 44, sustained
+cadence, pause and recovery before accepting the installation. The logical
+order and the output reversal alone cannot establish physical direction.

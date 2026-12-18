@@ -95,6 +95,22 @@ def config(**overrides):
                 media_phase="ready", media_entry_id=7, **overrides)
 
 
+def test_auto_observes_movie_without_file_audio_and_ignores_cover_art(player):
+    observer = MediaObserver(connect=player["connect"])
+    command = dict(config(), role="auto", target={"kind": "phone_pcm"})
+    try:
+        observer.configure(dict(command, auto_media=False))
+        assert not player["peers"]
+        player["track-list"] = [{"type": "video", "selected": True, "ff-index": 3}]
+        observer.configure(dict(command, auto_media=True))
+        wait_for(lambda: observer.snapshot().video_stream_index == 3)
+        player["track-list"] = [dict(player["track-list"][0], albumart=True)]
+        wait_for(lambda: observer.snapshot().video_stream_index is None)
+        assert observer.snapshot().state.paused
+    finally:
+        assert observer.close()
+
+
 def test_delayed_initial_properties_produce_one_valid_snapshot_without_render_ticks(player):
     observer = MediaObserver(connect=player["connect"])
     try:

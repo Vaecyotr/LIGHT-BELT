@@ -981,24 +981,45 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
                        and _media_output_phase[0] == _session_generation else "ready")
         facts = _audio_system.snapshot() if _audio_system else {}
         speaker = facts.get("speaker", {})
+        previous = getattr(adapter, "command", None) or {}
         phone = speaker.get("status") == "routed" or (
-            speaker.get("status") == "switching"
-            and getattr(adapter, "command", None)
-            and adapter.command["role"] == "music"
+            speaker.get("status") == "switching" and previous.get("role") == "music"
         )
         playback = ("playing" if playing or media_phase == "loading" or _will_resume_playback()
                     else _state["playback_state"])
         intent = _preferences.data["intent"]
         after_end = "music" if phone else "none"
         role = intent
+        auto_media = False
+        auto_release = None
+        phone_device = speaker.get("device") or previous.get("auto_phone_device")
+        phone_paused = _phone_playback_paused(facts, phone_device)
         if intent == "follow":
-            role = after_end
-            position = start_ms if start_ms is not None else _state["position_ms"]
-            within_show = show and position < show.get("_engine_duration_ms",float("inf"))
-            if within_show and show.get("show_yaml") and (
-                playback == "playing" or (playback == "paused" and not phone)
-            ):
-                role = "show"
+            if show and show.get("show_yaml"):
+                role = after_end
+                position = start_ms if start_ms is not None else _state["position_ms"]
+                if position < show.get("_engine_duration_ms", float("inf")) and (
+                    playback == "playing" or (playback == "paused" and not phone)
+                ):
+                    role = "show"
+            else:
+                phone = speaker.get("status") == "routed" and not phone_paused
+                auto_media = bool(show and show.get("media_path") and playback in ("playing", "paused")
+                                  and not _media_is_stopping())
+                role = "auto" if auto_media or phone else "none"
+                if role == "none" and previous.get("role") == "auto" and not _media_is_stopping():
+                    auto_release = previous.get("auto_release")
+                    same_phone_paused = (previous.get("auto_phone") and phone_paused
+                                         and previous.get("auto_phone_device") == phone_device)
+                    if auto_release is None and (same_phone_paused or (
+                        previous.get("auto_media") and _playback_operation is not None
+                        and _playback_operation.kind == "eof"
+                    )):
+                        auto_release = adapter.number
+                    status = getattr(adapter, "status", {})
+                    if (auto_release is not None and status.get("auto_release_completed") != auto_release
+                            and status.get("role_phase") != "fault"):
+                        role = "auto"
         elif intent == "off":
             role = "none"
         spec = {"role":role,"role_on_video_end":after_end,"show":show,
@@ -1007,14 +1028,22 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
                 "mode":_preferences.data["mode"], "media_phase":media_phase,
                 "program_playing":bool(show and playback == "playing" and media_phase == "ready"),
                 "mic_sender":os.environ.get("LIGHT_BELT_MIC_SENDER")}
+        if role == "auto":
+            spec.update(auto_media=auto_media, auto_paused=auto_media and playback == "paused",
+                        auto_phone=phone, auto_phone_device=phone_device)
+            if not auto_media:
+                spec.update(show=None, program_playing=False)
+            if auto_release is not None:
+                spec["auto_release"] = auto_release
+                spec["auto_phone_device"] = previous.get("auto_phone_device")
         current_operation = _playback_operation
         if current_operation is not None and current_operation.generation == _session_generation:
             spec["operation_id"] = current_operation.number
         pid = getattr(_mpv_proc, "pid", None)
         entry = (_mpv_observer or {}).get("entry_id")
-        if type(pid) is int:
+        if type(pid) is int and (role != "auto" or auto_media):
             spec["media_pid"] = pid
-        if type(entry) is int:
+        if type(entry) is int and (role != "auto" or auto_media):
             spec["media_entry_id"] = entry
         if role == "show" and hasattr(adapter, "seek_hold_until"):
             deadline = adapter.seek_hold_until(_session_generation)
@@ -1037,7 +1066,7 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
             _publish_wled_destinations(devices)
             request = adapter.configure(spec, wait=False)
     wait_role = "none" if operation is not None and operation.kind == "stop" else "show"
-    if wait and (role != "none" if operation is None else role == wait_role):
+    if wait and (role not in ("none", "auto") if operation is None else role == wait_role):
         if timeout is None:
             return adapter.wait_applied(request)
         return adapter.wait_applied(request, timeout=timeout)
@@ -1083,12 +1112,25 @@ def _program_analysis_target(show, audio_tracks):
     return {"kind": "program_pcm", "track_id": track["id"]}
 
 
+def _phone_playback_paused(facts, device):
+    return device is not None and any(
+        entry.get("id") == device and entry.get("connected", True)
+        and entry.get("player_status") in ("paused", "stopped")
+        for entry in facts.get("bluetooth", {}).get("devices", ())
+    )
+
+
 def _lighting_audio_target(spec):
+    if spec.get("auto_release") is not None:
+        return {"kind": "none"}
     facts = _audio_system.snapshot() if _audio_system else {}
-    speaker = facts.get("speaker", {}).get("status")
+    selected = facts.get("speaker", {})
+    speaker = selected.get("status")
     digital = facts.get("digital_target") or {}
     if spec["mode"] == "auto":
         if speaker == "routed" and digital.get("kind") == "phone_pcm":
+            if spec["role"] == "auto" and _phone_playback_paused(facts, selected.get("device")):
+                return {"kind": "none"}
             return digital
         if (speaker not in ("routed", "switching") and not _route_gate and spec["program_playing"]
                 and spec["video_generation"] == _session_generation):
@@ -1107,9 +1149,23 @@ def _lighting_audio_target(spec):
 
 
 def _refresh_lighting_audio():
-    adapter = _real_adapter
-    if adapter is not None and hasattr(adapter, "refresh_audio"):
+    with _lighting_lock:
+        adapter = _real_adapter
+        if adapter is None or not hasattr(adapter, "refresh_audio"):
+            return
+        spec = getattr(adapter, "command", None) or {}
+        if spec.get("role") == "auto" and spec.get("auto_phone") and not spec.get("auto_media"):
+            facts = _audio_system.snapshot() if _audio_system else {}
+            if _phone_playback_paused(facts, spec.get("auto_phone_device")):
+                _reconcile_lighting()
+                return
         adapter.refresh_audio(_lighting_audio_target)
+
+
+def _reconcile_auto_release(adapter, number):
+    with _lighting_lock:
+        if adapter is _real_adapter and adapter.number == number:
+            _reconcile_lighting()
 
 
 def gate_program(muted):
@@ -1557,7 +1613,7 @@ def _handle_mpv_event(event: dict, generation: int, observer: dict) -> None:
     elif event["reason"] == "error":
         _finalize_playback_error(generation, "MEDIA_ERROR", str(event.get("file_error", "media playback failed")))
     else:
-        _finalize_natural_end(generation)
+        _finalize_natural_end(generation, verified_eof=True)
 
 
 def _start_mpv_observer(sock_path: str, generation: int, *, reconnect=None) -> dict:
@@ -2914,8 +2970,8 @@ def _end_playback_session(expected_generation, kind):
         return operation
 
 
-def _finalize_natural_end(expected_generation: int | None = None) -> None:
-    operation = _end_playback_session(expected_generation, "end")
+def _finalize_natural_end(expected_generation: int | None = None, *, verified_eof=False) -> None:
+    operation = _end_playback_session(expected_generation, "eof" if verified_eof else "end")
     if operation is None:
         return
     _reconcile_lighting()
@@ -3058,7 +3114,7 @@ def _natural_end_watchdog() -> None:
             if streak < _WATCHDOG_IDLE_STREAK:
                 continue
             streak = 0
-            _log.info("watchdog: mpv idle while playing; finalizing natural show end")
+            _log.info("watchdog: reclaiming idle mpv session")
             _finalize_natural_end(generation)
         except Exception as exc:                        # noqa: BLE001
             _log.debug("watchdog: %s: %s", type(exc).__name__, exc)

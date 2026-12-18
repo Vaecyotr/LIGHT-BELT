@@ -62,6 +62,7 @@ class ManagedAdapter:
         self._pending_write = False
         self._stopping = False
         self._application_floor = 0
+        self._auto_floor = 0
         self._operation_status = None
         self.last_applied = None
         self.last_recovery = 0.0
@@ -131,8 +132,17 @@ class ManagedAdapter:
             if spec != self.command:
                 self.number += 1
                 fields = ("role", "operation_id", "video_generation", "seek_generation", "media_phase",
-                          "media_pid", "media_entry_id")
+                          "media_pid", "media_entry_id", "auto_media", "auto_paused", "auto_release")
                 previous = self.command or {}
+                # The writer coalesces desired commands. A release may refer to
+                # a newer revision than the last one delivered to the sender.
+                if spec.get("auto_release") is None and any(
+                    previous.get(field) != spec.get(field) for field in (
+                        "role", "auto_media", "auto_phone_device", "auto_release",
+                        "video_generation", "seek_generation", "media_pid", "media_entry_id",
+                    )
+                ):
+                    self._auto_floor = self.number
                 if any(previous.get(field) != spec.get(field) for field in fields):
                     self._application_floor = self.number
                     self._operation_status = None
@@ -240,6 +250,8 @@ class ManagedAdapter:
                     self._pending_write = False
                     payload = dict(spec, n=number, mpv_socket=self._mpv_socket,
                                    output_epoch=self._output_epoch)
+                    if spec.get("auto_release") is not None:
+                        payload["auto_release_floor"] = self._auto_floor
                     if self._ddp_destinations is not None:
                         payload["ddp_destinations"] = self._ddp_destinations
                     if spec["role"] == "none":
@@ -254,11 +266,14 @@ class ManagedAdapter:
                             self.status = {"n": number, "role_phase": "idle", "effective_role": "none"}
                         self.changed.notify_all()
             except (OSError, RuntimeError, ValueError) as exc:
+                release_fault = None
                 with self.changed:
                     self._software_fault = str(exc)
                     if process is not self._retiring or self.number == number:
                         self.status = {"n": self.number, "role_phase": "fault",
                                        "effective_role": "none", "reason": str(exc)}
+                        if (self.command or {}).get("auto_release") is not None:
+                            release_fault = self.number
                     self.changed.notify_all()
                 if process is not None:
                     try:
@@ -267,6 +282,8 @@ class ManagedAdapter:
                         _log.exception("Could not reap failed managed sender")
                     else:
                         self._forget_sender(process)
+                if release_fault is not None:
+                    self._notify_auto_release(release_fault)
 
     @staticmethod
     def _write(process, payload):
@@ -322,6 +339,12 @@ class ManagedAdapter:
                                              ("n", "operation_id", "frame_seq", "submitted_ms", "effective_role")
                                              if key in msg}
                     self.changed.notify_all()
+                    release = (self.command or {}).get("auto_release")
+                    release_finished = release is not None and (phase == "fault" or (
+                        phase == "applied" and msg.get("auto_release_completed") == release
+                    ))
+                if release_finished:
+                    self._notify_auto_release(msg["n"])
                 if msg.get("node_submissions"):
                     from .engine_adapter import _record_ddp_submissions
 
@@ -329,6 +352,7 @@ class ManagedAdapter:
         finally:
             if hasattr(process.stdout, "close"):
                 process.stdout.close()
+            release_fault = None
             with self.changed:
                 if (process is self.sender and process is not self._retiring
                         and self.status.get("role_phase") not in ("idle", "fault")
@@ -336,7 +360,16 @@ class ManagedAdapter:
                     self._software_fault = "lighting sender closed"
                     self.status = {"n": self.number, "role_phase": "fault",
                                    "effective_role": "none", "reason": self._software_fault}
+                    if (self.command or {}).get("auto_release") is not None:
+                        release_fault = self.number
                     self.changed.notify_all()
+            if release_fault is not None:
+                self._notify_auto_release(release_fault)
+
+    def _notify_auto_release(self, number):
+        from .engine_adapter import _reconcile_auto_release
+
+        _reconcile_auto_release(self, number)
 
     def _forget_sender(self, process):
         if process.stdin:
