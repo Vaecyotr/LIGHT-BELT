@@ -35,7 +35,8 @@ def compositor(root, width, height):
     log = runtime / "weston.log"
     child = subprocess.Popen([
         "weston", "--no-config", "--backend=headless-backend.so", "--use-gl",
-        "--shell=kiosk-shell.so", f"--width={width}", f"--height={height}",
+        *(["--shell=desktop-shell.so", "--debug"] if width == 800 else ["--shell=kiosk-shell.so"]),
+        f"--width={width}", f"--height={height}",
         f"--socket={socket.name}", f"--log={log}", "--idle-time=0",
     ], env={**os.environ, **env, "LIBGL_ALWAYS_SOFTWARE": "1"})
     try:
@@ -66,6 +67,12 @@ def generate_media(root):
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-i", str(first), "-map", "0:v", "-c", "copy", str(silent),
     ], check=True, timeout=10)
+    cover = root / "covered.mp3"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(tone), "-f", "lavfi", "-i",
+        "color=red:s=128x128:d=0.1", "-frames:v", "1", "-c:v", "mjpeg",
+        "-disposition:v", "attached_pic", str(cover),
+    ], check=True, timeout=10)
     disappearing = root / "disappearing.mp4"
     shutil.copyfile(first, disappearing)
     damaged = root / "damaged.mp4"
@@ -73,7 +80,7 @@ def generate_media(root):
     return {
         name: {"show_id": name, "media_path": str(media), "duration_ms": 20_000, **extras}
         for name, media, extras in (
-            ("first", first, {}), ("external", silent, {"audio_path": str(tone)}), ("audio-only", tone, {}),
+            ("first", first, {}), ("external", silent, {"audio_path": str(tone)}), ("audio-only", tone, {}), ("covered", cover, {}),
             ("silent", silent, {}), ("damaged", damaged, {}),
             ("missing", root / "missing.mp4", {}), ("disappearing", disappearing, {}),
         )
@@ -149,63 +156,55 @@ def stop_during_replacement(endpoint, pid):
     wait_for(lambda: all(t.name != "mpv-events" for t in threading.enumerate()), "cancelled observer remains")
 
 
-def exercise_lighting_during_stop(root, endpoint, adapter):
+def exercise_lighting_during_stop(receiver, endpoint, adapter):
     from light_engine.outputs.ddp_output import DDP_HEADER_LEN
 
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
-        receiver.bind(("127.0.0.1", 0))
-        receiver.settimeout(0.2)
-        source = Path("/work/config")
-        config = yaml.safe_load((source / "profiles/rk3588-host-service.yaml").read_text(encoding="utf-8"))
-        config["outputs"]["ddp"]["port"] = receiver.getsockname()[1]
-        config["system"]["audio"]["source"]["kind"] = "disabled"
-        profile = root / "config/profiles/loopback.yaml"
-        profile.parent.mkdir(parents=True)
-        for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
-            shutil.copyfile(source / name, profile.parent.parent / name)
-        profile.write_text(yaml.safe_dump(config), encoding="utf-8")
+    def find_frame(check):
+        try:
+            packet = receiver.recv(4096)
+        except TimeoutError:
+            return False
+        payload = packet[DDP_HEADER_LEN:]
+        return bool(payload) and check(payload)
 
-        def find_frame(check):
-            try:
-                packet = receiver.recv(4096)
-            except TimeoutError:
-                return False
-            payload = packet[DDP_HEADER_LEN:]
-            return bool(payload) and check(payload)
+    def red(payload):
+        return payload[0] > 0 and not any(payload[1:3])
 
-        def red(payload):
-            return payload[0] > 0 and not any(payload[1:3])
-
-        preferences = host._preferences
-        target = {"target_id": "strip_32", "effect_type": "static", "color": [1, 0, 0]}
-        preferences.set_intent("manual", preferences.token, targets={"strip_32": target})
-        with patch.object(adapter, "_profile", str(profile)), patch.object(
-            host, "_publish_wled_destinations", lambda _: adapter.set_ddp_destinations({1: "127.0.0.1"}),
-        ):
-            assert host._reconcile_lighting(playing=True, wait=True) is None, adapter.status
-            wait_for(lambda: find_frame(red), "manual light did not emit red DDP before Stop")
-            sender = adapter.sender
-            with patch.object(host._mpv, "stop", side_effect=host.MpvUnavailableError("injected IPC loss")):
-                assert host.playback_stop()[1] is None
-            assert host.program_mpv_pid() is None and not Path(endpoint).exists()
-            assert adapter.sender is sender and sender.poll() is None
-            receiver.setblocking(False)
-            try:
-                while receiver.recv(4096):
-                    pass
-            except BlockingIOError:
-                pass
-            receiver.settimeout(0.2)
-            wait_for(lambda: find_frame(red), "independent light stopped emitting red DDP")
-            preferences.set_intent("off", preferences.token)
-            assert host._reconcile_lighting() is None
-            wait_for(lambda: find_frame(lambda payload: not any(payload)), "sender did not emit a safe black DDP frame")
-            wait_for(lambda: sender.poll() is not None, "sender remained alive after Off")
-        preferences.set_intent("follow", preferences.token)
+    # 清掉前面播放阶段积压的帧，避免把旧画面当成手动灯光的输出。
+    receiver.setblocking(False)
+    try:
+        while receiver.recv(4096):
+            pass
+    except BlockingIOError:
+        pass
+    receiver.settimeout(0.2)
+    preferences = host._preferences
+    target = {"target_id": "strip_32", "effect_type": "static", "color": [1, 0, 0]}
+    preferences.set_intent("manual", preferences.token, targets={"strip_32": target})
+    assert host._reconcile_lighting(playing=True, wait=True) is None, adapter.status
+    wait_for(lambda: find_frame(red), "manual light did not emit red DDP before Stop")
+    sender = adapter.sender
+    with patch.object(host._mpv, "stop", side_effect=host.MpvUnavailableError("injected IPC loss")):
+        assert host.playback_stop()[1] is None
+    assert host.program_mpv_pid() is None and not Path(endpoint).exists()
+    assert adapter.sender is sender and sender.poll() is None
+    receiver.setblocking(False)
+    try:
+        while receiver.recv(4096):
+            pass
+    except BlockingIOError:
+        pass
+    receiver.settimeout(0.2)
+    wait_for(lambda: find_frame(red), "independent light stopped emitting red DDP")
+    preferences.set_intent("off", preferences.token)
+    assert host._reconcile_lighting() is None
+    wait_for(lambda: find_frame(lambda payload: not any(payload)), "sender did not emit a safe black DDP frame")
+    wait_for(lambda: sender.poll() is not None, "sender remained alive after Off")
+    preferences.set_intent("follow", preferences.token)
     print("DDP_MANUAL_SURVIVES_MPV_STOP_FAULT; EXPLICIT_OFF_SENDS_BLACK")
 
 
-def exercise(root, endpoint, shows, adapter):
+def exercise(root, endpoint, shows, adapter, receiver):
     backend = LinuxBluezBackend(
         bus=object(), router=PulseAudioRouter(), sink="rt5616",
         program_pid=host.program_mpv_pid, require_program_pid=True,
@@ -227,11 +226,49 @@ def exercise(root, endpoint, shows, adapter):
         return rms
 
     assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE", "no graphical session"
-    assert host.playback_play("audio-only", None)[1] == "MPV_UNAVAILABLE", "no black curtain"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+        stale.bind(endpoint)
+    invoke_play("covered")
+    audio_pid = host.program_mpv_pid()
+    assert inspect(endpoint, "vo-configured") is False
+    print("HEADLESS_AUDIO_RMS", hear_program(), flush=True)
+    assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE"
+    assert host.program_mpv_pid() == audio_pid
+    assert inspect(endpoint, "idle-active") is False
+    assert host.playback_pause()[1] is None
+    assert host.playback_reset()[1] is None
+    assert inspect(endpoint, "pause") is False
+    assert host.playback_resume()[1] is None
+    hear_program()
     with compositor(root, 800, 600):
-        host._ensure_mpv()
+        host.observe_media(probe_program_audio=audio_facts)
+        assert host.program_mpv_pid() == audio_pid
+        assert inspect(endpoint, "idle-active") is False
+        assert host.playback_stop()[1] is None
+        assert_idle(endpoint, audio_pid)
+        host.observe_media(probe_program_audio=audio_facts)
         assert runtime_health.check_mpv(endpoint)["mpv_ready"]
         assert inspect(endpoint, "idle-active") is True
+        invoke_play("covered")
+        hear_program()
+        assert runtime_health.check_mpv(endpoint)["mpv_ready"]
+        subprocess.run(["weston-screenshooter"], cwd=root, check=True, timeout=8,
+                       env={**os.environ, "XDG_RUNTIME_DIR": str(root / "wayland-800"),
+                            "WAYLAND_DISPLAY": "probe-wayland"})
+        curtain, = root.glob("wayland-screenshot*.png")
+        rgb = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(curtain), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ], timeout=10)
+        assert len(rgb) == 800 * 600 * 3 and max(rgb) < 10, max(rgb)
+        print("ALBUM_ART_BLACK_CURTAIN", max(rgb), flush=True)
+        idle_pid = host.program_mpv_pid()
+        host._close_mpv_observer()
+        host.MpvClient(endpoint).stop()
+        wait_for(lambda: host.get_playback_state()["playback_state"] == "stopped",
+                 "watchdog did not reclaim the idle player")
+        assert_idle(endpoint, idle_pid)
+        assert host.program_mpv_pid() == idle_pid
+        print("WATCHDOG_IDLE_PLAYER_RETAINED", flush=True)
         invoke_play("first")
         pid = host.program_mpv_pid()
         screenshot = root / "active.png"
@@ -300,14 +337,15 @@ show:
       effect: {mode: fixed, id: static}
       color: {mode: solid, color: [1, 0, 0]}
 """, encoding="utf-8")
-        profile = "/work/config/profiles/rk3588-host-service.yaml"
+        profile = host.ENGINE_PROFILE_PATH
         shown = dict(shows["first"], show_id="retirement", show_yaml=str(retirement_show))
 
         def refuse_retirement(process):
             process.wait(timeout=3)
             raise OSError("injected asynchronous sender retirement failure")
 
-        with patch.dict(shows, {"retirement": shown}), patch.object(adapter, "_profile", profile), \
+        host._shows.append(shown)
+        with patch.object(adapter, "_profile", profile), \
                 patch.object(host, "ENGINE_PROFILE_PATH", profile):
             invoke_play("retirement")
             hear_program()
@@ -324,7 +362,7 @@ show:
         stop_during_replacement(endpoint, pid)
         invoke_play("first")
         assert host.audio_set(0.43, True, 0)[1] is None
-        exercise_lighting_during_stop(root, endpoint, adapter)
+        exercise_lighting_during_stop(receiver, endpoint, adapter)
         invoke_play("first")
         before = host._mpv_proc
         assert before.pid != pid
@@ -397,20 +435,33 @@ def main():
         root = Path(directory)
         endpoint = str(root / "mpv.sock")
         shows = generate_media(root)
-        adapter = ManagedAdapter("unused", endpoint)
+        from light_engine.config import Config
+        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(0.2)
+        layout = Config(config.WLED_TEMPLATE_PROFILE).to_dict()
+        layout["outputs"]["ddp"]["port"] = receiver.getsockname()[1]
+        for node in layout["layout"]["digital_nodes"]:
+            node.update(enabled=node["node_id"] == 1, host=f"127.0.0.{node['node_id']}")
+        profile = root / "loopback.yaml"
+        profile.write_text(yaml.safe_dump(layout), encoding="utf-8")
+        host.ENGINE_PROFILE_PATH = str(profile)
+        adapter = ManagedAdapter(str(profile), endpoint)
         host._preferences = ControlPreferences(root / "preferences.json")
         host._real_adapter = adapter
         host.MANAGED_PULSE_AUDIO = True
         host.ENGINE_ADAPTER = "real"
-        host._enabled_wled_devices = lambda: []
-        host._find_show = shows.get
-        with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
-                patch.object(config, "wayland_session_environment", lambda: None):
-            try:
-                host._start_natural_end_watchdog()
-                exercise(root, endpoint, shows, adapter)
-            finally:
-                host.shutdown()
+        host.VIDEO_DETECT_ENABLED = True
+        _, _, host._devices = host._load_layout_vocab()
+        host._shows = list(shows.values())
+        config.MPV_SOCKET_PATH = endpoint
+        os.environ.update(MPV_GPU_CONTEXT="wayland", XDG_RUNTIME_DIR=str(root))
+        try:
+            host._start_natural_end_watchdog()
+            exercise(root, endpoint, shows, adapter, receiver)
+        finally:
+            receiver.close()
+            host.shutdown()
 
 
 if __name__ == "__main__":

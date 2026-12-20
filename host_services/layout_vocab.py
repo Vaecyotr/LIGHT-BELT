@@ -1,10 +1,3 @@
-"""Derive target_id and device_id vocabularies from a light_engine Layout.
-
-Functions here are pure: they take a Layout and return plain Python objects.
-They are intentionally independent of host_services config so they can be
-unit-tested with a fixture Layout without touching real file paths.
-"""
-
 from __future__ import annotations
 
 from light_engine.mapping import Layout
@@ -13,8 +6,6 @@ STARRY_SKY_TARGET_ID = "starry_sky"
 WLED_DEVICE_TYPE = "wled_board"
 CUSTOM_UDP_V3_DEVICE_TYPE = "custom_esp32_udp_v3"
 
-# Chinese display names for known target IDs.
-# Targets not listed here fall back to their logical ID (safe for future strips).
 TARGET_DISPLAY_NAMES: dict[str, str] = {
     "all":        "全部灯带",
     "strip_11":   "屏幕上方",
@@ -56,25 +47,25 @@ def derive_capabilities_targets(layout: Layout) -> list[dict]:
     })
     return targets
 
+
 def derive_device_list(layout: Layout, device_type: str = WLED_DEVICE_TYPE) -> list[dict]:
     if not isinstance(device_type, str) or not device_type:
         raise ValueError("device_type must be a non-empty string")
     targets = {}
-    for mapping in (*getattr(layout, "digital_segments", ()), *getattr(layout, "digital_outputs", ())):
+    for mapping in (*layout.digital_segments, *layout.digital_outputs):
         targets.setdefault(mapping.node_id, set()).add(mapping.strip_id)
     devices = []
     for node in layout.digital_nodes:
-        enabled = getattr(node, "enabled", True)
         devices.append({
             "device_id": f"node_{node.node_id}",
             "device_type": device_type,
-            "enabled": enabled,
-            "host": node.host,            # ← 新增
+            "enabled": node.enabled,
+            "host": node.host,
             "_targets": sorted(targets.get(node.node_id, ())),
             "status": "offline",
             "last_output_ms": 0,
             "last_seen_ms": 0,
             "connection_confirmed": False,
-            "error_code": None if enabled else "MDNS_UNRESOLVED",
+            "error_code": None if node.enabled else "MDNS_UNRESOLVED",
         })
     return devices

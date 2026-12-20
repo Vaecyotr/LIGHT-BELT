@@ -18,6 +18,31 @@ from light_engine.models import (
 )
 
 
+def validate_number(values: Mapping[str, Any], key: str, lower: float, upper: float) -> None:
+    value = values.get(key)
+    if value is None:
+        return
+    if type(value) not in {int, float} or not math.isfinite(float(value)):
+        raise ValueError(f"{key} must be a finite number")
+    if not lower <= float(value) <= upper:
+        raise ValueError(f"{key} must be in [{lower}, {upper}]")
+
+
+def validate_color(values: Mapping[str, Any]) -> None:
+    color = values.get("color")
+    if color is None:
+        return
+    if not isinstance(color, (list, tuple)) or len(color) != 3:
+        raise ValueError("color must contain exactly 3 RGB channels")
+    if any(
+        type(channel) not in {int, float}
+        or not math.isfinite(float(channel))
+        or not 0.0 <= float(channel) <= 1.0
+        for channel in color
+    ):
+        raise ValueError("color channels must be finite numbers in [0, 1]")
+
+
 class BaseEffect(ABC):
     """Abstract base class for all lighting effects."""
 

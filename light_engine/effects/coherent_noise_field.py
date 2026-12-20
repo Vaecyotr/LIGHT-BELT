@@ -9,6 +9,8 @@ from typing import Any
 from light_engine.color import rgb_to_rgbcct
 from light_engine.effects.base import (
     BaseEffect,
+    validate_color,
+    validate_number,
     apply_common_intensity,
     runtime_float,
     runtime_motion_time,
@@ -19,46 +21,19 @@ from light_engine.motion import LocalPhase
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, ZoneOutput
 
 
-def _bounded_number(
-    values: Mapping[str, Any], key: str, lower: float, upper: float
-) -> None:
-    value = values.get(key)
-    if value is None:
-        return
-    if type(value) not in {int, float} or not math.isfinite(float(value)):
-        raise ValueError(f"{key} must be a finite number")
-    if not lower <= float(value) <= upper:
-        raise ValueError(f"{key} must be in [{lower}, {upper}]")
-
-
-def _validate_color(values: Mapping[str, Any]) -> None:
-    color = values.get("color")
-    if color is None:
-        return
-    if not isinstance(color, (list, tuple)) or len(color) != 3:
-        raise ValueError("color must contain exactly 3 RGB channels")
-    if any(
-        type(channel) not in {int, float}
-        or not math.isfinite(float(channel))
-        or not 0.0 <= float(channel) <= 1.0
-        for channel in color
-    ):
-        raise ValueError("color channels must be finite numbers in [0, 1]")
-
-
 def validate_coherent_noise_field_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
     """Validate the intentionally small authored field contract."""
 
-    _bounded_number(values, "feature_size_px", 0.01, 10000.0)
-    _bounded_number(values, "drift_rate", 0.0, 1000.0)
-    _bounded_number(values, "contrast", 0.0, 4.0)
-    _bounded_number(values, "floor_gain", 0.0, 1.0)
-    _bounded_number(values, "ceiling_gain", 0.0, 1.0)
+    validate_number(values, "feature_size_px", 0.01, 10000.0)
+    validate_number(values, "drift_rate", 0.0, 1000.0)
+    validate_number(values, "contrast", 0.0, 4.0)
+    validate_number(values, "floor_gain", 0.0, 1.0)
+    validate_number(values, "ceiling_gain", 0.0, 1.0)
     floor = float(values.get("floor_gain", 0.10))
     ceiling = float(values.get("ceiling_gain", 0.85))
     if ceiling < floor:
         raise ValueError("ceiling_gain must be >= floor_gain")
-    _validate_color(values)
+    validate_color(values)
     return dict(values)
 
 

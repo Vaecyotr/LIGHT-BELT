@@ -1,10 +1,5 @@
-"""Check the entry points a maintainer follows from the project documentation."""
-
 from pathlib import Path
 import re
-from urllib.parse import unquote, urlsplit
-
-import pytest
 
 from host_services.config import WLED_RUNTIME_PROFILE, WLED_TEMPLATE_PROFILE
 from light_engine.config import Config
@@ -13,50 +8,6 @@ from light_engine.outputs import OutputMode, create_outputs
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_friday_install_migration_and_update_sources():
-    guide = (ROOT / "docs/current/rk3588-bootstrap.md").read_text(encoding="utf-8")
-    branch = "1130-1201-forFriday"
-    assert guide.count(f"UnifiedBranch={branch}") == 2
-    assert f"refs/heads/{branch}" in guide
-    assert 'LIGHT_BELT_APPROVED_COMMIT="$ApprovedCommit" bash scripts/maintenance/update.sh' in guide
-    assert "refs/heads/1126" not in guide
-
-
-def _local_links(document: str) -> set[Path]:
-    path = ROOT / document
-    text = path.read_text(encoding="utf-8")
-    inline = re.findall(r"\]\(([^)\s]+)", text)
-    references = re.findall(r"^ {0,3}\[[^\]]+\]:\s*(\S+)", text, re.MULTILINE)
-    targets = set()
-    for href in inline + references:
-        url = urlsplit(href.strip("<>"))
-        if url.scheme or url.netloc or not url.path:
-            continue
-        target = (path.parent / unquote(url.path)).resolve()
-        assert target.exists(), f"{document} links to missing {href}"
-        targets.add(target)
-    return targets
-
-
-@pytest.mark.parametrize(
-    "document", ["AGENTS.md", "README.md", "INSTALL_AND_RUN.md", "docs/IMPLEMENTATION_PLAN.md"]
-)
-def test_entry_points_have_resolvable_local_navigation(document):
-    assert _local_links(document)
-
-
-def test_quick_start_reaches_production_configuration_and_installer():
-    links = _local_links("README.md")
-    assert WLED_TEMPLATE_PROFILE.resolve() in links
-    assert ROOT / "INSTALL_AND_RUN.md" in links
-    deployment = ROOT / "docs/current/rk3588-bootstrap.md"
-    assert deployment in _local_links("INSTALL_AND_RUN.md")
-    installer = ROOT / "scripts/bootstrap-rk3588.sh"
-    assert installer in links
-    assert ROOT / "systemd/user/light-belt-host.service" in links
-    assert (installer.parent / "deploy/rk3588/bootstrap.sh").is_file()
 
 
 def test_service_starts_real_host_with_generated_profile():

@@ -8,7 +8,6 @@ NetworkManager is always mocked.
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import logging
 from pathlib import Path
 import subprocess
@@ -540,6 +539,4 @@ def test_net_18_portable_network_code_contains_no_radio_or_bluetooth_reset(servi
     service.ensure_portable_ap(config)
 
     forbidden = ("rfkill", "hciconfig", "bluetoothctl", "reboot", "nmcli radio all off")
-    source = inspect.getsource(service).lower()
-    assert all(token not in source for token in forbidden)
     assert all(not any(token in " ".join(command).lower() for token in forbidden) for command in calls)

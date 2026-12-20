@@ -1,145 +1,40 @@
-"""Unit tests for host_services/layout_vocab.py.
-
-Builds a mock Layout (matching the dataclass interface) so no real file paths,
-Config validation, or hardware are needed.
-"""
-
-import pytest
-from types import SimpleNamespace
-
-from host_services.layout_vocab import (
-    STARRY_SKY_TARGET_ID,
-    derive_target_ids,
-    derive_capabilities_targets,
-    derive_device_list,
-)
+from host_services.config import WLED_TEMPLATE_PROFILE
+from host_services.layout_vocab import derive_capabilities_targets, derive_device_list, derive_target_ids
+from light_engine.config import Config
+from light_engine.mapping import Layout, ZoneDef
+from light_engine.mapping.physical import DigitalNodeMapping
 
 
-def _make_strip(strip_id: str):
-    return SimpleNamespace(id=strip_id)
+def test_production_targets_match_the_cabin_and_app_controls():
+    layout = Layout.from_config(Config(WLED_TEMPLATE_PROFILE))
+    targets = derive_capabilities_targets(layout)
+    names = {target["target_id"]: target["name"] for target in targets}
+    assert derive_target_ids(layout) == names.keys()
+    assert targets[0] == {"target_id": "all", "name": "全部灯带"}
+    assert targets[-1] == {"target_id": "starry_sky", "name": "星空灯", "supported_effects": ["twinkle"]}
+    assert names["strip_11"] == "屏幕上方"
+    assert names["strip_22"] == "地面边缘"
+    assert all(names.values())
+
+    devices = derive_device_list(layout)
+    assert {device["device_id"]: device["_targets"] for device in devices} == {
+        f"node_{index}": [f"strip_{strip}"]
+        for index, strip in enumerate((32, 41, 44, 12, 22, 31, 43, 11, 21), start=1)
+    }
+    for device in devices:
+        assert device["device_type"] == "wled_board"
+        assert device["status"] == "offline"
+        assert not device["connection_confirmed"]
 
 
-def _make_node(node_id: int):
-    return SimpleNamespace(node_id=node_id, host=None)
-
-
-def _make_layout(strip_ids=("strip_11", "strip_22"), node_ids=(1, 2)):
-    return SimpleNamespace(
-        strips=[_make_strip(sid) for sid in strip_ids],
-        digital_nodes=[_make_node(nid) for nid in node_ids],
+def test_unresolved_node_keeps_its_logical_target():
+    layout = Layout(
+        strips=[ZoneDef("strip_99", pixel_count=10)],
+        digital_nodes=[DigitalNodeMapping(5, "wled-strip-99.local", 4048, 10, enabled=False)],
     )
-
-
-@pytest.fixture(scope="module")
-def layout():
-    return _make_layout()
-
-
-# ── derive_target_ids ─────────────────────────────────────────────────────────
-
-def test_derive_target_ids_contains_strips(layout):
-    tids = derive_target_ids(layout)
-    assert "strip_11" in tids
-    assert "strip_22" in tids
-
-
-def test_derive_target_ids_contains_all(layout):
-    assert "all" in derive_target_ids(layout)
-
-
-def test_derive_target_ids_contains_starry_sky(layout):
-    assert STARRY_SKY_TARGET_ID in derive_target_ids(layout)
-
-
-def test_derive_target_ids_returns_frozenset(layout):
-    assert isinstance(derive_target_ids(layout), frozenset)
-
-
-def test_derive_target_ids_count(layout):
-    # 2 strips + "all" + "starry_sky"
-    assert len(derive_target_ids(layout)) == 4
-
-
-# ── derive_capabilities_targets ───────────────────────────────────────────────
-
-def test_derive_capabilities_targets_first_is_all(layout):
-    targets = derive_capabilities_targets(layout)
-    assert targets[0]["target_id"] == "all"
-
-
-def test_derive_capabilities_targets_last_is_starry_sky(layout):
-    targets = derive_capabilities_targets(layout)
-    assert targets[-1]["target_id"] == STARRY_SKY_TARGET_ID
-
-
-def test_derive_capabilities_targets_starry_sky_has_supported_effects(layout):
-    targets = derive_capabilities_targets(layout)
-    ss = next(t for t in targets if t["target_id"] == STARRY_SKY_TARGET_ID)
-    assert ss["supported_effects"] == ["twinkle"]
-
-
-def test_derive_capabilities_targets_strips_present(layout):
-    targets = derive_capabilities_targets(layout)
-    ids = {t["target_id"] for t in targets}
-    assert "strip_11" in ids
-    assert "strip_22" in ids
-
-
-def test_derive_capabilities_targets_each_has_name(layout):
-    for t in derive_capabilities_targets(layout):
-        assert "name" in t
-        assert t["name"]  # non-empty
-
-
-def test_derive_capabilities_targets_known_chinese_names(layout):
-    targets = {t["target_id"]: t["name"] for t in derive_capabilities_targets(layout)}
-    assert targets["all"] == "全部灯带"
-    assert targets["strip_11"] == "屏幕上方"
-    assert targets["strip_22"] == "地面边缘"
-    assert targets[STARRY_SKY_TARGET_ID] == "星空灯"
-
-
-def test_derive_capabilities_targets_unknown_strip_falls_back_to_id():
-    layout = _make_layout(strip_ids=("strip_99",), node_ids=(1,))
-    targets = {t["target_id"]: t["name"] for t in derive_capabilities_targets(layout)}
-    assert targets["strip_99"] == "strip_99"
-
-
-# ── derive_device_list ────────────────────────────────────────────────────────
-
-def test_derive_device_list_node_ids(layout):
-    devices = derive_device_list(layout)
-    device_ids = {d["device_id"] for d in devices}
-    assert "node_1" in device_ids
-    assert "node_2" in device_ids
-
-
-def test_derive_device_list_schema(layout):
-    for d in derive_device_list(layout):
-        assert d["device_type"] == "wled_board"
-        assert d["status"] == "offline"
-        assert d["connection_confirmed"] is False
-        assert "error_code" in d
-
-
-def test_derive_device_list_count(layout):
-    assert len(derive_device_list(layout)) == 2
-
-
-def test_derive_device_list_single_node():
-    layout = _make_layout(strip_ids=("strip_11",), node_ids=(5,))
-    devices = derive_device_list(layout)
-    assert len(devices) == 1
-    assert devices[0]["device_id"] == "node_5"
-
-
-def test_derive_device_list_marks_mdns_disabled_node_offline():
-    layout = _make_layout(strip_ids=("strip_11",), node_ids=(1,))
-    layout.digital_nodes[0].enabled = False
-
-    device = derive_device_list(layout)[0]
-
-    assert device["enabled"] is False
+    assert derive_capabilities_targets(layout)[1] == {"target_id": "strip_99", "name": "strip_99"}
+    device, = derive_device_list(layout)
+    assert device["device_id"] == "node_5"
+    assert not device["enabled"] and not device["connection_confirmed"]
     assert device["status"] == "offline"
-    assert device["connection_confirmed"] is False
     assert device["error_code"] == "MDNS_UNRESOLVED"

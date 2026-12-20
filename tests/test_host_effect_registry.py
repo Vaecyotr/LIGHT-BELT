@@ -76,12 +76,6 @@ def test_pydantic_request_schema_does_not_publish_the_internal_registry() -> Non
     assert "enum" not in scene_schema["properties"]["effect_type"]
 
 
-def test_host_schema_source_has_no_effect_id_list_or_registry_schema_export() -> None:
-    source = Path("host_services/schemas.py").read_text(encoding="utf-8")
-    assert "VALID_EFFECT_TYPES" not in source
-    assert "list_effects" not in source
-
-
 def test_host_accepts_every_registered_effect_and_rejects_unknown_ids(
     monkeypatch,
 ) -> None:

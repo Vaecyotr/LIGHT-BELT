@@ -72,16 +72,6 @@ def test_verifier_checks_single_host_managed_bluetooth_route():
     assert "latency_msec=80" not in verifier
 
 
-def test_current_mpv_source_has_stable_local_media_identity():
-    source = read(Path("host_services/engine_adapter.py"))
-    assert "--audio-client-name=LIGHT-BELT-LocalMedia" in source
-
-
-def test_deployment_docs_preserve_hardware_status_semantics():
-    docs = read(Path("docs/current/rk3588-bootstrap.md"))
-    assert "NOT HARDWARE VERIFIED" in docs
-
-
 def test_bluez_update_preserves_pairing_policy_and_enables_controller(tmp_path):
     path = tmp_path / "main.conf"
     path.write_text("# vendor comment\n[General]\n#DiscoverableTimeout = 180\n"

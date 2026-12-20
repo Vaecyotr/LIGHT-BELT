@@ -5,8 +5,6 @@
 
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
-# ────────────────── 枚举常量 ──────────────────
-
 VALID_WS_TYPES = {
     "session.connected", "runtime.state", "playback.progress",
     "device.status", "error.event", "heartbeat",
@@ -54,8 +52,6 @@ class AuthErrorResponse(BaseModel):
 class WsTicketRequest(BaseModel):
     subscribe: list[str] = Field(min_length=1)
 
-# ────────────────── Playback ──────────────────
-
 class PlayRequest(BaseModel):
     show_id: str = Field(min_length=1)
     start_position_ms: Optional[float] = Field(default=None, ge=0)
@@ -63,14 +59,10 @@ class PlayRequest(BaseModel):
 class SeekRequest(BaseModel):
     position_ms: float = Field(ge=0)
 
-# ────────────────── Shared primitives ──────────────────
-
 class RGB(BaseModel):
     r: int = Field(ge=0, le=255)
     g: int = Field(ge=0, le=255)
     b: int = Field(ge=0, le=255)
-
-# ────────────────── Lights ──────────────────
 
 class LightsSetRequest(BaseModel):
     target_id: str
@@ -78,8 +70,6 @@ class LightsSetRequest(BaseModel):
     color_temperature: Optional[int] = Field(default=None, ge=2700, le=6500)
     color: Optional[RGB] = None
     transition_ms: Optional[float] = Field(default=0, ge=0)
-
-# ────────────────── Effects ──────────────────
 
 class EffectCommonParams(BaseModel):
     color: Optional[RGB] = None
@@ -95,8 +85,6 @@ class EffectsSetRequest(BaseModel):
     effect_params: Optional[dict[str, Any]] = None
     transition_ms: Optional[float] = Field(default=0, ge=0)
 
-# ────────────────── Audio (V1.1) ──────────────────
-
 class AudioSetRequest(BaseModel):
     @field_validator("volume", mode="before")
     @classmethod
@@ -108,8 +96,6 @@ class AudioSetRequest(BaseModel):
     volume: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     muted: Optional[bool] = None
     transition_ms: Optional[float] = Field(default=0, ge=0)
-
-# ────────────────── Scenes (V1.1) ──────────────────
 
 class SceneAudio(BaseModel):
     volume: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -138,8 +124,6 @@ class SceneApplyRequest(BaseModel):
 
 class SceneDeleteRequest(BaseModel):
     scene_id: str = Field(min_length=1)
-
-# ────────────────── Brightness (V1.2) ──────────────────
 
 class BrightnessSetRequest(BaseModel):
     brightness_scale: float = Field(ge=0.0, le=1.0)

@@ -51,6 +51,9 @@ mpv process. It plays a generated 440 Hz stereo WAV and validates:
   IPC, Weston and PulseAudio. The probe checks preflight rejection, removal of
   a file between preflight and load, pause/seek, repeated replacement, stale
   events, selected embedded/external tracks, silent video and audio-only media.
+  The headless case checks PCM before and after pause, rejection of a video
+  replacement and continuity when a screen appears. A private Weston desktop
+  uses the screenshot protocol to verify a black window during album art playback.
   It reads the stopped player's clock and idle state on a separate connection
   and checks for removal of its PulseAudio sink-input. A sender stop exception
   and a lost mpv stop are injected at their command boundaries.

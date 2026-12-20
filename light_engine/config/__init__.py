@@ -57,7 +57,10 @@ def load_yaml(path: Path) -> dict:
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict):
+        raise ConfigError(str(path), "root", type(data).__name__, "mapping")
+    return data
 
 
 def validate_range(

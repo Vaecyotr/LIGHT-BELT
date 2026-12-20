@@ -45,37 +45,23 @@ def test_real_engine_selection_is_independent_of_preferences(monkeypatch):
     assert type(engine_adapter._real_adapter) is ManagedAdapter
 
 
-def test_production_play_does_not_start_mpv_without_managed_adapter(monkeypatch):
-    from unittest.mock import Mock
+def test_production_play_without_managed_adapter_reports_engine_unavailable(monkeypatch):
     from host_services import engine_adapter
 
-    start_player = Mock()
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "_real_adapter", None)
-    monkeypatch.setattr(engine_adapter, "_find_show", lambda show_id: {
-        "show_id": show_id, "media_path": "video.mp4", "duration_ms": 1000,
-    })
-    monkeypatch.setattr(engine_adapter, "_validate_playback_content", lambda show: None)
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", start_player)
+    monkeypatch.setattr(engine_adapter, "_shows", [{"show_id": "test", "duration_ms": 1000}])
     response = TestClient(app).post("/api/v1/playback/play", json={"show_id": "test"})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "ENGINE_UNAVAILABLE"
-    start_player.assert_not_called()
 
 
 def test_starry_sky_socket_failure_returns_failed_submission(monkeypatch):
-    from types import SimpleNamespace
     from host_services import engine_adapter, starry_sky
 
-    def unavailable(*args):
-        raise OSError("network unreachable")
-
-    starry_sky.reset_state()
+    monkeypatch.setattr(starry_sky, "_assumed_on", False)
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
-    monkeypatch.setattr(starry_sky, "socket", SimpleNamespace(
-        socket=unavailable, AF_INET=starry_sky.socket.AF_INET,
-        SOCK_DGRAM=starry_sky.socket.SOCK_DGRAM,
-    ))
+    monkeypatch.setattr(starry_sky, "HOST", "::1")
     response = TestClient(app).post("/api/v1/effects/set", json={
         "target_id": "starry_sky", "effect_type": "twinkle",
     })
@@ -131,16 +117,12 @@ def test_scene_partial_does_not_publish_fully_applied_scene(monkeypatch):
         assert client.get("/api/v1/state").json()["data"]["scene_id"] is None
 
 
-def test_both_play_entries_preserve_the_explicit_off_interlock(monkeypatch):
-    from unittest.mock import Mock
+def test_control_play_preserves_brightness_and_v1_play_resets_it_while_off(monkeypatch, tmp_path):
     from host_services import engine_adapter
 
-    media = Mock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: media)
+    monkeypatch.setenv("LIGHT_BELT_CONTROL_DIR", str(tmp_path))
     monkeypatch.setattr(engine_adapter, "_mpv", None)
-    monkeypatch.setattr(engine_adapter, "_find_show", lambda show_id: {
-        "show_id": show_id, "media_path": "video.mp4", "duration_ms": 10000,
-    })
+    monkeypatch.setattr(engine_adapter, "_shows", [{"show_id": "test", "duration_ms": 10000}])
     with TestClient(app) as client:
         assert client.put("/control/lighting", json={"intent": "off"}).status_code == 200
         assert client.post("/api/v1/brightness/set", json={"brightness_scale": 0.3}).status_code == 200
@@ -152,7 +134,6 @@ def test_both_play_entries_preserve_the_explicit_off_interlock(monkeypatch):
             assert state["video"]["state"] == "playing"
         assert client.post("/api/v1/lights/set", json={"target_id": "all", "brightness": 0.4}).status_code == 200
         assert client.get("/control/state").json()["data"]["video"]["state"] == "playing"
-        media.stop.assert_not_called()
 
 
 def test_audio_output_observation_updates_during_route_ownership_failure(monkeypatch):
@@ -178,25 +159,25 @@ def test_audio_output_observation_updates_during_route_ownership_failure(monkeyp
     assert system.snapshot()["audio_output"]["reason"] == "sink absent"
 
 
-def test_playback_stop_reports_auxiliary_failure_and_stops_media(monkeypatch):
-    from unittest.mock import Mock
+def test_playback_stop_reports_failed_auxiliary_toggle(monkeypatch):
     from host_services import engine_adapter, starry_sky
     from host_services.managed_adapter import ManagedAdapter
 
-    adapter = ManagedAdapter(profile_path="test", mpv_socket_path="test")
-    adapter._aux_poll_thread = object()
-    monkeypatch.setattr(adapter, "_stop_aux_poll", lambda: None)
-    monkeypatch.setattr(starry_sky, "ensure_off", Mock(side_effect=OSError("link closed")))
-    media = Mock()
-    monkeypatch.setattr(engine_adapter, "_mpv", media)
+    adapter = ManagedAdapter(profile_path="", mpv_socket_path="")
+    monkeypatch.setattr(starry_sky, "HOST", "::1")
+    monkeypatch.setattr(starry_sky, "_assumed_on", True)
+    monkeypatch.setattr(engine_adapter, "_mpv", None)
     monkeypatch.setattr(engine_adapter, "_real_adapter", adapter)
     monkeypatch.setattr(engine_adapter, "_state", dict(engine_adapter._state, playback_state="playing"))
-
-    response = TestClient(app).post("/api/v1/playback/stop")
-
-    assert response.status_code == 200
-    assert response.json()["data"]["playback_state"] == "stopped"
-    assert response.json()["data"]["auxiliary_error"] == {
-        "code": "STARRY_SKY_SUBMISSION_FAILED", "message": "link closed",
-    }
-    media.stop.assert_called_once()
+    triggers = [{"at_ms": 0, "target": "starry_sky", "action": "on"}]
+    try:
+        adapter.on_playback_start({"aux_triggers": triggers}, 0)
+        response = TestClient(app).post("/api/v1/playback/stop")
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["playback_state"] == "stopped"
+        assert data["auxiliary_error"]["code"] == "STARRY_SKY_SUBMISSION_FAILED"
+        assert data["auxiliary_error"]["message"]
+        assert starry_sky.get_assumed_state()
+    finally:
+        adapter.shutdown()

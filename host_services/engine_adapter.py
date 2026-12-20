@@ -1,13 +1,3 @@
-"""
-Engine Adapter —— 唯一和「下层」打交道的地方。
-
-Mock 模式（ENGINE_ADAPTER=mock，默认）：所有状态存在内存里，不依赖 mpv /
-light_engine / 硬件。
-
-生产模式（ENGINE_ADAPTER=real）：同样的内存状态 + 真实 light_engine 子进程
-（通过 _real_adapter）。测试永远跑 mock 模式，不受影响。
-"""
-
 import time
 import json
 import logging
@@ -26,7 +16,17 @@ from itertools import count
 from pathlib import Path
 from functools import wraps
 from typing import Any, Callable
+
+from yaml import YAMLError
+
+from light_engine.config import Config, ConfigError
 from light_engine.effects import get_effect_registration, list_effect_registrations
+from light_engine.mapping import Layout
+
+from .layout_vocab import (
+    CUSTOM_UDP_V3_DEVICE_TYPE, WLED_DEVICE_TYPE, derive_capabilities_targets,
+    derive_device_list, derive_target_ids,
+)
 from .runtime_health import WAYLAND_WINDOW_PROPERTIES, fullscreen_wayland_size
 from .wled_brightness import WledManagement
 from .config import (
@@ -38,11 +38,7 @@ from .config import (
 
 _log = logging.getLogger(__name__)
 
-WLED_DEVICE_TYPE = "wled_board"
-CUSTOM_UDP_V3_DEVICE_TYPE = "custom_esp32_udp_v3"
-
-
-# Keep diagnostics local to this request even when concurrent play calls overlap.
+# 并发播放请求各自持有错误提示。
 play_failure_hint = ContextVar("play_failure_hint", default=None)
 
 
@@ -61,44 +57,23 @@ def _device_type_from_outputs(enabled_outputs: list[str]) -> str:
     )
 
 
-# ══════════════════════════════════════════════
-# Layout vocabulary (derived at import time)
-# ══════════════════════════════════════════════
-
-def _load_layout_vocab():
-    """Return (valid_target_ids, capability_targets, devices) from ENGINE_PROFILE_PATH."""
-    try:
-        from pathlib import Path as _Path
-        from light_engine.config import Config as _Config
-        from light_engine.mapping import Layout
-        from .layout_vocab import derive_target_ids, derive_capabilities_targets, derive_device_list
-        profile_path = _Path(ENGINE_PROFILE_PATH)
-        if not profile_path.exists() and profile_path.resolve() == WLED_RUNTIME_PROFILE.resolve():
-            profile_path = WLED_TEMPLATE_PROFILE
-        config = _Config.get_instance(profile_path)
-        layout = Layout.from_config(config)
-        device_type = _device_type_from_outputs(config.get("outputs.enabled", []))
-        return (
-            derive_target_ids(layout),
-            derive_capabilities_targets(layout),
-            derive_device_list(layout, device_type=device_type),
-        )
-    except Exception as exc:
-        _log.warning(
-            "engine_adapter: failed to load layout vocab from %s: %s; using empty vocab",
-            ENGINE_PROFILE_PATH, exc,
-        )
-        return frozenset({"all"}), [{"target_id": "all", "name": "all"}], []
+def _load_layout_vocab(profile_path=None):
+    config = Config(Path(profile_path or ENGINE_PROFILE_PATH))
+    layout = Layout.from_config(config)
+    device_type = _device_type_from_outputs(config.get("outputs.enabled", []))
+    return (
+        derive_target_ids(layout),
+        derive_capabilities_targets(layout),
+        derive_device_list(layout, device_type=device_type),
+    )
 
 
 def _run_resolve_nodes(*, discover=True) -> None:
-    """在进程内跑 resolve_nodes.py，确保 profile 里的 IP 是最新的。"""
     if ENGINE_ADAPTER != "real":
         return
-    from pathlib import Path as _P
-    if _P(ENGINE_PROFILE_PATH).resolve() != WLED_RUNTIME_PROFILE.resolve():
+    if Path(ENGINE_PROFILE_PATH).resolve() != WLED_RUNTIME_PROFILE.resolve():
         return
-    script = _P(__file__).resolve().parent.parent / "scripts" / "runtime" / "resolve_nodes.py"
+    script = Path(__file__).resolve().parent.parent / "scripts" / "runtime" / "resolve_nodes.py"
     if not script.exists():
         raise RuntimeError(f"resolve_nodes.py not found at {script}")
     args = [sys.executable, str(script), "--template", str(WLED_TEMPLATE_PROFILE), "--out", ENGINE_PROFILE_PATH]
@@ -117,7 +92,7 @@ def _run_resolve_nodes(*, discover=True) -> None:
             raise RuntimeError(
                 f"resolve_nodes.py exited with {result.returncode}: {result.stderr or ''}".strip()
             )
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"resolve_nodes.py failed: {exc}") from exc
 
 
@@ -126,7 +101,11 @@ _capability_targets: list[dict]
 _devices: list[dict]
 _profile_refresh_lock = threading.RLock()
 _wled_profile_revision = 0
-_valid_target_ids, _capability_targets, _devices = _load_layout_vocab()
+# 启动时才生成运行配置，导入模块时只需要稳定的逻辑布局。
+_valid_target_ids, _capability_targets, _devices = _load_layout_vocab(
+    WLED_TEMPLATE_PROFILE if Path(ENGINE_PROFILE_PATH).resolve() == WLED_RUNTIME_PROFILE.resolve()
+    else ENGINE_PROFILE_PATH
+)
 
 
 def _refresh_wled_profile(*, reason: str, discover=True) -> set[str]:
@@ -143,8 +122,6 @@ def _refresh_wled_profile(*, reason: str, discover=True) -> set[str]:
         with _profile_refresh_lock:
             old_devices = {d["device_id"]: d for d in _devices}
             old_hosts = {d["device_id"]: d.get("host") for d in _devices}
-            from light_engine.config import Config as _Cfg
-            _Cfg.reset()
             new_ids, new_caps, new_devs = _load_layout_vocab()
             new_hosts = {d["device_id"]: d.get("host") for d in new_devs}
             new_enabled = {d["device_id"]: d.get("enabled", True) for d in new_devs}
@@ -183,9 +160,7 @@ def _refresh_wled_profile(*, reason: str, discover=True) -> set[str]:
     return changed
 
 
-# ══════════════════════════════════════════════
 # mpv IPC 客户端
-# ══════════════════════════════════════════════
 
 def _require_owned_mpv_peer(sock, expected_pid: int | None) -> None:
     if not hasattr(socket, "SO_PEERCRED"):
@@ -210,52 +185,43 @@ class MpvClient:
         self._socket_factory = socket_factory
         self.peer_pid = None
         self.display_session_id = None
+        self.headless = False
 
     _SEND_TIMEOUT_S = 2.0
 
     def _send(self, cmd: list) -> dict:
-        s = None
         try:
-            s = (
-                self._socket_factory()
-                if self._socket_factory is not None
-                else socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            )
-            s.settimeout(self._SEND_TIMEOUT_S)
-            s.connect(self._sock_path)
-            if self.peer_pid is not None and sys.platform.startswith("linux"):
-                _require_owned_mpv_peer(s, self.peer_pid)
-            # Each request uses a fresh connection, so its ID is unique there.
-            request_id = 1
-            msg = json.dumps({"command": cmd, "request_id": request_id}) + "\n"
-            s.sendall(msg.encode())
-            resp = b""
-            deadline = time.monotonic() + self._SEND_TIMEOUT_S
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise socket.timeout()
-                s.settimeout(remaining)
-                chunk = s.recv(4096)
-                if not chunk:
-                    return {"error": "mpv IPC connection closed before reply"}
-                resp += chunk
-                while b"\n" in resp:
-                    line, resp = resp.split(b"\n", 1)
-                    response = json.loads(line)
-                    if isinstance(response, dict) and response.get("request_id") == request_id:
-                        return response
+            stream = self._socket_factory() if self._socket_factory else socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            with closing(stream) as s:
+                s.settimeout(self._SEND_TIMEOUT_S)
+                s.connect(self._sock_path)
+                if self.peer_pid is not None and sys.platform.startswith("linux"):
+                    _require_owned_mpv_peer(s, self.peer_pid)
+                # 每条连接只发一个请求，编号仅在该连接内匹配。
+                request_id = 1
+                msg = json.dumps({"command": cmd, "request_id": request_id}) + "\n"
+                s.sendall(msg.encode())
+                resp = b""
+                deadline = time.monotonic() + self._SEND_TIMEOUT_S
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout()
+                    s.settimeout(remaining)
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        return {"error": "mpv IPC connection closed before reply"}
+                    resp += chunk
+                    while b"\n" in resp:
+                        line, resp = resp.split(b"\n", 1)
+                        response = json.loads(line)
+                        if isinstance(response, dict) and response.get("request_id") == request_id:
+                            return response
         except socket.timeout:
             _log.warning("mpv IPC timeout (%.1fs) for command: %s", self._SEND_TIMEOUT_S, cmd)
             return {"error": "timeout"}
-        except Exception as e:
-            return {"error": str(e)}
-        finally:
-            if s is not None:
-                try:
-                    s.close()
-                except Exception:
-                    pass
+        except (OSError, ValueError, MpvUnavailableError) as exc:
+            return {"error": str(exc)}
 
     def _command(self, cmd: list) -> dict:
         response = self._send(cmd)
@@ -287,10 +253,6 @@ class MpvClient:
         r = self._send(["get_property", "duration"])
         return r.get("data") or 0.0
 
-    def get_position(self) -> float:
-        r = self._send(["get_property", "time-pos"])
-        return r.get("data") or 0.0
-
     def set_volume(self, volume_0_1: float):
         self._command(["set_property", "volume", volume_0_1 * 100])
 
@@ -320,15 +282,6 @@ class MpvClient:
             reason = f"{reason}; embedded track restoration failed: {exc}"
         return f"external audio {path}: {reason}"
 
-    def get_idle_active(self) -> bool:
-        """Return True when mpv is idle (no file loaded / playback finished)."""
-        r = self._send(["get_property", "idle-active"])
-        return bool(r.get("data", False))
-
-
-# ══════════════════════════════════════════════
-# 内存状态 —— Postman 测试时状态会随操作变化
-# ══════════════════════════════════════════════
 
 _state = {
     "system_state": "running",
@@ -372,21 +325,6 @@ _scenes: dict[str, dict] = {}  # 启动时由下方 _scenes.update(_load_scenes(
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def _live_position_ms() -> int:
-    """Return live mpv position in ms; falls back to stored position if mpv unavailable or idle."""
-    if _mpv is None:
-        return _state["position_ms"]
-    try:
-        if _mpv.get_idle_active():
-            return _state["position_ms"]
-        pos = _mpv.get_position()
-        if pos <= 0:
-            return _state["position_ms"]
-        return int(pos * 1000)
-    except Exception:
-        return _state["position_ms"]
 
 
 def _publish_wled_destinations(devices) -> None:
@@ -486,9 +424,7 @@ def _record_ddp_submissions(report: dict) -> None:
         _devices = updated
 
 
-# ══════════════════════════════════════════════
 # Real adapter (None in mock mode)
-# ══════════════════════════════════════════════
 
 _real_adapter = None
 _preferences = None
@@ -550,7 +486,13 @@ def _detect_video_available() -> bool:
         _media_observation.update(graphical_session=False, compositor_output=False,
                                   physical_connection=drm)
         return False
-    if not wayland_display_socket(session):
+    try:
+        socket_ready = wayland_display_socket(session)
+    except OSError as exc:
+        _media_observation.update(graphical_session=True, compositor_output=None,
+                                  physical_connection=drm, session_error=str(exc))
+        return False
+    if not socket_ready:
         _media_observation.update(graphical_session=True, compositor_output=False,
                                   physical_connection=drm)
         return False
@@ -683,11 +625,13 @@ def observe_media(*, probe_program_audio=None) -> None:
         window_session = (generation, media, _display_session_id) if invalid_window else None
         persistent_window = window_session is not None and window_session == _degenerate_window_session
         _degenerate_window_session = window_session
-        if failure is None and graphical and not mpv_vo:
+        if failure is None and graphical and not mpv_vo and not (media.headless is True and not video):
             failure = "degenerate_video_window" if invalid_window else "video_output_unavailable"
         _media_observation.update(mpv_ipc=ipc, mpv_vo=mpv_vo, mpv_window=window, mpv_error=failure)
         _state.update(video_available=video and (not uses_wayland() or (graphical and mpv_vo)),
                       audio_available=digital_available or mic_available)
+        if _media_is_stopping():
+            return
         active = _state["playback_state"] in {"playing", "paused"}
         if active and _session_show and observer is not None and observer is _mpv_observer:
             if audio_epoch == observer.get("audio_epoch", 0):
@@ -709,12 +653,9 @@ def observe_media(*, probe_program_audio=None) -> None:
             _media_observation.update(mpv_ipc=ipc and _mpv is media, mpv_vo=False, mpv_error=failure)
             _state["video_available"] = False
             finalize = code, message
-        elif (_state["playback_state"] == "paused"
-              and failure in {"process_exited", "ipc_unavailable", "not_started"}):
-            finalize = "MPV_UNAVAILABLE", f"paused playback lost its mpv {failure}"
         elif not active and (media_operation is None or not media_operation.pending):
             retire_idle = _mpv_proc is not None and session_changed
-            restart_idle = graphical and (failure or retire_idle) and time.monotonic() >= _mpv_retry_at
+            restart_idle = graphical and (failure or retire_idle or media.headless is True) and time.monotonic() >= _mpv_retry_at
     if finalize is not None:
         _finalize_playback_error(generation, *finalize)
     elif retire_idle or restart_idle:
@@ -768,6 +709,7 @@ def _save_manual_targets(targets: dict[str, dict]) -> None:
             _preferences.save(targets=targets)
         else:
             _preferences.set_intent("manual", _preferences.token, targets=targets)
+        _cancel_light_reset()
 
 
 def _set_manual_target(target_id, effect_type, color, **parameters):
@@ -785,9 +727,7 @@ def _preference(key: str):
     return _state["brightness_scale" if key == "brightness" else key]
 
 
-# ══════════════════════════════════════════════
 # Status
-# ══════════════════════════════════════════════
 
 def get_status() -> dict:
     from .config import SERVICE_NAME, HOST_ID, API_VERSION, SERVICE_VERSION
@@ -801,9 +741,7 @@ def get_status() -> dict:
     }
 
 
-# ══════════════════════════════════════════════
 # State
-# ══════════════════════════════════════════════
 
 def get_state() -> dict:
     devices = _devices
@@ -816,18 +754,17 @@ def get_state() -> dict:
             "devices": safe_devices}
 
 
-# ══════════════════════════════════════════════
 # Brightness scale (V1.2)
-# ══════════════════════════════════════════════
 
 def get_brightness_scale() -> dict:
     return {"brightness_scale": _preference("brightness")}
 
 
 def brightness_scale_set(brightness_scale: float, transition_ms: float) -> tuple[dict, None]:
-    with _session_lock:
+    with _session_lock, _lighting_lock:
         if _preferences:
             _preferences.save(brightness=brightness_scale)
+            _cancel_light_reset(brightness_only=True)
         else:
             _state["brightness_scale"] = brightness_scale
         _reconcile_lighting()
@@ -840,16 +777,12 @@ def brightness_scale_set(brightness_scale: float, transition_ms: float) -> tuple
         }, None
 
 
-# ══════════════════════════════════════════════
 # Shows
-# ══════════════════════════════════════════════
 
 def get_shows() -> list[dict]:
     return [_filter_show_fields(s) for s in _load_shows()]
 
-# ══════════════════════════════════════════════
 # Capabilities
-# ══════════════════════════════════════════════
 
 def get_capabilities() -> dict:
     # Targets remain the existing layout-derived V1 discovery surface. Effects
@@ -860,9 +793,7 @@ def get_capabilities() -> dict:
     return capabilities(_capability_targets)
 
 
-# ══════════════════════════════════════════════
 # Playback
-# ══════════════════════════════════════════════
 
 _mpv: MpvClient | None = None
 _mpv_proc: subprocess.Popen | None = None
@@ -889,6 +820,17 @@ class _PlaybackOperation:
     kind: str
     resume: bool
     pending: bool = True
+    light_reset: dict | None = None
+
+
+def _cancel_light_reset(*, brightness_only=False):
+    # 即使用户重发相同的值，也应取消V1 playback/play 尚未提交的复位。
+    operation = _playback_operation
+    if operation and operation.light_reset:
+        if brightness_only:
+            operation.light_reset.pop("brightness", None)
+        else:
+            operation.light_reset = None
 
 
 class _PlaybackSuperseded(Exception):
@@ -992,7 +934,11 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
         )
         playback = ("playing" if playing or media_phase == "loading" or _will_resume_playback()
                     else _state["playback_state"])
-        intent = _preferences.data["intent"]
+        current_operation = _playback_operation
+        changes = {}
+        if current_operation and current_operation.light_reset and media_phase == "ready":
+            changes = current_operation.light_reset
+        intent = changes.get("intent", _preferences.data["intent"])
         after_end = "music" if phone else "none"
         role = intent
         auto_media = False
@@ -1041,7 +987,6 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
             if auto_release is not None:
                 spec["auto_release"] = auto_release
                 spec["auto_phone_device"] = previous.get("auto_phone_device")
-        current_operation = _playback_operation
         if current_operation is not None and current_operation.generation == _session_generation:
             spec["operation_id"] = current_operation.number
         pid = getattr(_mpv_proc, "pid", None)
@@ -1055,7 +1000,7 @@ def _sync_lighting(*, playing=False, start_ms=None, wait=False, reassert_off=Fal
             if type(deadline) in (int, float):
                 spec["seek_hold_until"] = deadline
         spec["target"] = _lighting_audio_target(spec)
-        scale = _preference("brightness")
+        scale = changes.get("brightness", _preference("brightness"))
         if scale == 0:
             spec["brightness_zero"] = True
         devices = _enabled_wled_devices()
@@ -1473,8 +1418,10 @@ def control_intent(intent, token):
         except OSError:
             if intent == "off":
                 _preferences.emergency_off()
+                _cancel_light_reset()
                 _reconcile_lighting()
             raise
+        _cancel_light_reset()
         _sync_lighting(reassert_off=intent == "off")
 
 
@@ -1733,19 +1680,6 @@ def _find_show(show_id: str) -> dict | None:
     return None
 
 
-def _media_probe_error(path: str, label: str) -> str | None:
-    from pathlib import Path
-    from .shows_loader import MediaProbeError, _probe_duration_ms
-
-    if not Path(path).is_file():
-        return f"missing {label}: {path}"
-    try:
-        _probe_duration_ms(path)
-    except MediaProbeError as exc:
-        return f"{label}: {exc}: {path}"
-    return None
-
-
 def _validate_playback_content(show: dict) -> str | None:
     media = show.get("media_path")
     show_yaml = show.get("show_yaml")
@@ -1753,16 +1687,21 @@ def _validate_playback_content(show: dict) -> str | None:
         return "no media or show YAML"
     if not media:
         return "YAML-only playback mode is not configured"
-    if error := _media_probe_error(media, "media"):
-        return error
+    from .shows_loader import MediaProbeError, probe_media
+    try:
+        _, show["_audio_only"] = probe_media(media)
+    except MediaProbeError as exc:
+        return f"media: {exc}: {media}"
     external = show.get("audio_path")
-    if external and (error := _media_probe_error(external, "external audio")):
-        show.update(audio_path=None, audio_selection_error=error)
+    if external:
+        try:
+            probe_media(external)
+        except MediaProbeError as exc:
+            show.update(audio_path=None, audio_selection_error=f"external audio: {exc}: {external}")
     if show_yaml:
         try:
-            from light_engine.config import Config
             from light_engine.cli import _load_show_for_config
-            definition, _ = _load_show_for_config(show_yaml, Config.get_instance(Path(ENGINE_PROFILE_PATH)))
+            definition, _ = _load_show_for_config(show_yaml, Config(Path(ENGINE_PROFILE_PATH)))
             show["_engine_duration_ms"] = int(definition.duration * 1000)
         except Exception as exc:
             return f"invalid show or target configuration: {exc}"
@@ -1867,7 +1806,7 @@ def _discard_mpv(sock: str) -> None:
     _unlink_unserved_socket(sock)
 
 
-def _ensure_mpv() -> MpvClient:
+def _ensure_mpv(*, audio_only=False) -> MpvClient:
     global _mpv, _mpv_proc, _audio_pending
     from .config import (MPV_SOCKET_PATH, MPV_DISPLAY, MPV_XAUTHORITY, WaylandSessionProbeError, uses_wayland,
                          wayland_display_socket, wayland_session_environment)
@@ -1876,6 +1815,12 @@ def _ensure_mpv() -> MpvClient:
     wayland = uses_wayland()
     session_env = None
 
+    headless = wayland and audio_only and not _detect_video_available()
+    if _mpv is not None and _mpv.headless != headless:
+        with _program_audio_lock:
+            _discard_mpv(sock)
+    if headless:
+        wayland = False
     previous_session = getattr(_mpv, "display_session_id", None)
     if wayland and ENGINE_ADAPTER == "real" and previous_session is not None:
         try:
@@ -1911,15 +1856,18 @@ def _ensure_mpv() -> MpvClient:
 
     if not os.path.exists(sock):
         try:
-            session_env = wayland_session_environment()
+            session_env = None if headless else wayland_session_environment()
         except WaylandSessionProbeError as exc:
             raise MpvUnavailableError(f"Cannot establish the pi GNOME Wayland session: {exc}") from exc
         wayland = session_env is not None
-        if uses_wayland() and not wayland:
+        if uses_wayland() and not wayland and not headless:
             raise MpvUnavailableError("Waiting for the pi GNOME Wayland session environment")
-        if wayland and not wayland_display_socket(session_env):
-            raise MpvUnavailableError("Waiting for the pi GNOME Wayland session environment")
-        if ENGINE_ADAPTER == "real" and wayland and not _detect_video_available():
+        try:
+            if wayland and not wayland_display_socket(session_env):
+                raise MpvUnavailableError("Waiting for the pi GNOME Wayland session environment")
+        except OSError as exc:
+            raise MpvUnavailableError(f"Cannot inspect Wayland socket: {exc}") from exc
+        if ENGINE_ADAPTER == "real" and wayland and not audio_only and not _detect_video_available():
             raise MpvUnavailableError("Waiting for a connected, configured display")
         _stop_owned_mpv()
         _mpv_proc = None
@@ -1937,10 +1885,14 @@ def _ensure_mpv() -> MpvClient:
         env = os.environ.copy()
         if session_env:
             env.update(session_env)
-        if not wayland:
+        if not wayland and not headless:
             env.setdefault("DISPLAY", MPV_DISPLAY)
             env.setdefault("XAUTHORITY", MPV_XAUTHORITY)
-        video_options = ["--vo=gpu", "--gpu-context=wayland"] if wayland else []
+        video_options = ["--no-video", "--force-window=no"] if headless else [
+            "--fullscreen", "--ontop", "--cursor-autohide=always", "--no-border", "--force-window=immediate",
+        ]
+        if wayland:
+            video_options.extend(["--vo=gpu", "--gpu-context=wayland"])
         from pathlib import Path as _Path
         _input_conf = str(
             _Path(__file__).resolve().parent.parent / "config" / "mpv-kiosk-input.conf"
@@ -1949,17 +1901,14 @@ def _ensure_mpv() -> MpvClient:
             _mpv_proc = subprocess.Popen(
                 ["mpv", f"--input-ipc-server={sock}", "--idle=yes",
                  "--keep-open=no", "--no-terminal",
-                 "--no-config",
+                 "--no-config", "--audio-display=no",
                  # Track-list ff-index identifies the exact stream decoded by the analysis reader.
                  "--demuxer=lavf",
                  "--audio-client-name=LIGHT-BELT-LocalMedia",
                  *(["--audio-device=null/", "--audio-fallback-to-null=yes",
                     "--pulse-allow-suspended=yes"] if MANAGED_PULSE_AUDIO else []),
-                 *(["--mute=yes"] if _preferences or MANAGED_PULSE_AUDIO else []), "--fullscreen",
-                 "--ontop",
-                 "--cursor-autohide=always",
-                 "--input-default-bindings=no",
-                 "--no-border", "--force-window=immediate", "--no-osc",
+                 *(["--mute=yes"] if _preferences or MANAGED_PULSE_AUDIO else []),
+                 "--input-default-bindings=no", "--no-osc",
                  f"--input-conf={_input_conf}", *video_options],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 env=env,
@@ -1984,6 +1933,7 @@ def _ensure_mpv() -> MpvClient:
     with _program_audio_lock:
         if _mpv is None:
             _mpv = MpvClient(sock)
+            _mpv.headless = headless
             _audio_pending = True
             if session_env is not None:
                 _mpv.display_session_id = session_env.get("XDG_SESSION_ID")
@@ -2151,6 +2101,7 @@ def _abort_play(operation, code, reason, mpv, *, clean_aux):
     global _session_show, _media_loading_generation
     with _session_lock, _lighting_lock:
         _require_playback_operation(operation)
+        operation.light_reset = None
         _session_show = None
         _media_loading_generation = None
         _close_mpv_observer()
@@ -2189,6 +2140,11 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
             return None, "CONTENT_NOT_READY"
     if start_ms is not None and start_ms > show["duration_ms"]:
         return None, "INVALID_ARGUMENT"
+    if ENGINE_ADAPTER == "real" and _mpv is not None and not show.get("_audio_only"):
+        from .config import uses_wayland
+        if uses_wayland() and not _detect_video_available():
+            play_failure_hint.set("No configured display detected. Connect the display and enable it in GNOME.")
+            return None, "MPV_UNAVAILABLE"
 
     with _session_lock, _lighting_lock:
         if _playback_operation is not None and request < _playback_operation.number:
@@ -2198,8 +2154,12 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
         _session_show = show
         _set_media_state(operation, phase="loading", playback_state="stopped", show_id=None,
                          position_ms=0, duration_ms=0)
-        previous_token = _preferences.token if _preferences is not None else None
-        previous_brightness = _preference("brightness")
+        if not preserve_controls and _preferences is not None:
+            operation.light_reset = {}
+            if _preferences.data["intent"] == "manual":
+                operation.light_reset.update(intent="follow", targets={})
+            if _preferences.data["brightness"] != BRIGHTNESS_SCALE_DEFAULT:
+                operation.light_reset["brightness"] = BRIGHTNESS_SCALE_DEFAULT
     _reconcile_lighting(playing=True, start_ms=start_ms)
     mpv = None
     clean_aux = False
@@ -2208,18 +2168,9 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
         try:
             if _real_adapter is not None:
                 auxiliary_error = _playback_call(operation, _stop_adapter_playback, _real_adapter)
-            with _lighting_lock:
-                _require_playback_operation(operation)
-                if not preserve_controls and _preferences and _preferences.token == previous_token:
-                    if _preferences.data["intent"] == "manual":
-                        _preferences.set_intent("follow", previous_token, targets={})
-                    if _preferences.data["brightness"] == previous_brightness != BRIGHTNESS_SCALE_DEFAULT:
-                        _preferences.save(brightness=BRIGHTNESS_SCALE_DEFAULT)
-                elif not preserve_controls and _preferences is None:
-                    _state["brightness_scale"] = BRIGHTNESS_SCALE_DEFAULT
-
             if show.get("media_path"):
-                mpv = _playback_call(operation, _ensure_mpv)
+                mpv = (_playback_call(operation, _ensure_mpv, audio_only=True)
+                       if show.get("_audio_only") else _playback_call(operation, _ensure_mpv))
                 _prepare_loaded_player(operation, mpv, show, start_ms)
             elif _mpv is not None:
                 _playback_call(operation, _stop_program_media, _mpv)
@@ -2234,7 +2185,17 @@ def playback_play(show_id: str, start_ms: float | None, *, preserve_controls=Fal
                 _playback_call(operation, _real_adapter.on_playback_start, show, start_ms)
             if mpv is not None and ENGINE_ADAPTER == "real":
                 _playback_call(operation, mpv.resume)
-            result = _set_media_state(operation, playback_state="playing")
+            with _session_lock, _lighting_lock:
+                _require_playback_operation(operation)
+                changes = operation.light_reset or {}
+                if "intent" in changes:
+                    _preferences.set_intent(expected=_preferences.token, **changes)
+                elif changes:
+                    _preferences.save(**changes)
+                elif not preserve_controls and _preferences is None:
+                    _state["brightness_scale"] = BRIGHTNESS_SCALE_DEFAULT
+                operation.light_reset = None
+                result = _set_media_state(operation, playback_state="playing")
             if auxiliary_error:
                 result["auxiliary_error"] = auxiliary_error
             return result, None
@@ -2472,9 +2433,7 @@ def playback_reset() -> tuple[dict | None, str | None]:
 
 
 
-# ══════════════════════════════════════════════
 # Lights
-# ══════════════════════════════════════════════
 
 @_serialized_session
 def lights_set(target_id: str, brightness: float | None,
@@ -2512,9 +2471,7 @@ def lights_set(target_id: str, brightness: float | None,
     return data, None
 
 
-# ══════════════════════════════════════════════
 # Effects
-# ══════════════════════════════════════════════
 
 def _validate_effect_request(
     target_id: str,
@@ -2606,9 +2563,7 @@ def effects_set(target_id: str, effect_type: str,
     return data, None
 
 
-# ══════════════════════════════════════════════
 # Audio (V1.1)
-# ══════════════════════════════════════════════
 
 def get_audio() -> dict:
     with _program_audio_lock:
@@ -2701,9 +2656,7 @@ def audio_set(volume: float | None, muted: bool | None,
         return data, error
 
 
-# ══════════════════════════════════════════════
 # Scenes (V1.1)
-# ══════════════════════════════════════════════
 
 def _load_scenes() -> dict[str, dict]:
     try:
@@ -2913,9 +2866,7 @@ def scene_delete(scene_id: str) -> tuple[dict | None, str | None]:
     return {"scene_id": scene_id, "deleted": True}, None
 
 
-# ══════════════════════════════════════════════
 # WebSocket 状态快照（供 ws.py 推送）
-# ══════════════════════════════════════════════
 
 def get_playback_state() -> dict:
     """Return the latest observed media position and user preferences."""
@@ -2961,17 +2912,10 @@ def get_playback_progress_snapshot() -> dict:
     return _playback_data()
 
 
-# ══════════════════════════════════════════════
-# 自然结束看门狗
-# ══════════════════════════════════════════════
-#
-# 节目自己播到结尾时没有人调 /playback/stop：mpv 变 idle、light_engine 停止
-# 推 DDP，节点在 if.live.timeout 之后回落到本地状态（默认琥珀色）→ 灯全黄。
-# 这个线程负责补上那次收尾。仅在 real 模式启动，mock 模式（测试）不受影响。
-
+# 播放事件连接丢失时，空闲或 IPC 超时可能是暂态。已退出的子进程则无法自行恢复。
 _WATCHDOG_INTERVAL_S = 1.0
-_WATCHDOG_IDLE_STREAK = 3      # 连续 3 次读到 idle 才认定结束，躲开加载中的空窗
-_WATCHDOG_CRASH_STREAK = 5     # 连续 5 次进程已死/IPC 不可达才判定 mpv 崩溃
+_WATCHDOG_IDLE_STREAK = 3
+_WATCHDOG_IPC_FAILURES = 5
 _watchdog_thread: threading.Thread | None = None
 _watchdog_stop = threading.Event()
 
@@ -3057,7 +3001,6 @@ def _finalize_playback_error(generation: int, code: str, message: str) -> None:
 
 def _natural_end_watchdog() -> None:
     streak = 0
-    dead_streak = 0
     ipc_streak = 0
     last_generation = None
     while not _watchdog_stop.wait(_WATCHDOG_INTERVAL_S):
@@ -3070,51 +3013,35 @@ def _natural_end_watchdog() -> None:
                 observer = _mpv_observer
                 disconnected = observer is not None and observer.get("disconnected")
                 state = _state["playback_state"]
-                active = (state == "playing" or (state == "paused" and disconnected)) and (
-                    bool(_state["duration_ms"]) and _media_loading_generation != generation
-                    and not _media_is_stopping())
+                active = (state in {"playing", "paused"} and _media_loading_generation != generation
+                          and not _media_is_stopping())
             if adapter is not None:
                 try:
                     adapter.recover_sender()
                 except (OSError, RuntimeError) as exc:
                     _log.warning("Lighting sender recovery failed: %s", exc)
             if generation != last_generation:
-                streak = dead_streak = ipc_streak = 0
+                streak = ipc_streak = 0
                 last_generation = generation
-            # 只管「我们以为在播、且确实有媒体」的情况。
-            # duration_ms == 0 的占位节目本来就没有 mpv 参与，跳过。
             if not active:
                 streak = 0
-                dead_streak = 0
                 ipc_streak = 0
                 continue
 
-            # mpv 子进程已经退出（被 kill / 崩溃）——不用等 IPC 超时，直接判定。
             if proc is not None and proc.poll() is not None:
-                dead_streak += 1
-                if dead_streak >= _WATCHDOG_CRASH_STREAK:
-                    _log.error(
-                        "watchdog: mpv process dead (exit %s) while state='playing'; "
-                        "finalizing as crash",
-                        proc.returncode,
-                    )
-                    dead_streak = 0
-                    ipc_streak = 0
-                    _finalize_playback_error(generation, "MPV_EXITED", f"mpv exited with code {proc.returncode}")
+                _log.error("mpv exited with code %s during playback", proc.returncode)
+                _finalize_playback_error(generation, "MPV_EXITED", f"mpv exited with code {proc.returncode}")
                 continue
-            dead_streak = 0
 
             if mpv is None:
                 streak = 0
                 continue
 
-            # 直接调用 _send 而不是 get_idle_active()，因为后者把 IPC 失败
-            # 和「IPC 成功但 idle=False」都折叠成同一个 False，无法区分
-            # 「mpv 半死不活/超时」和「mpv 正常在播」。
+            # IPC 失败不等于播放器空闲。
             r = mpv._send(["get_property", "idle-active"])
             if r.get("error") != "success":
                 ipc_streak += 1
-                if ipc_streak >= _WATCHDOG_CRASH_STREAK:
+                if ipc_streak >= _WATCHDOG_IPC_FAILURES:
                     _log.error(
                         "watchdog: mpv IPC unreachable %d times (%s); finalizing as crash",
                         ipc_streak, r.get("error"),
@@ -3136,10 +3063,9 @@ def _natural_end_watchdog() -> None:
             streak = 0
             _log.info("watchdog: reclaiming idle mpv session")
             _finalize_natural_end(generation)
-        except Exception as exc:                        # noqa: BLE001
-            _log.debug("watchdog: %s: %s", type(exc).__name__, exc)
+        except Exception:
+            _log.exception("Playback watchdog observation failed")
             streak = 0
-            dead_streak = 0
             ipc_streak = 0
 
 def _start_natural_end_watchdog() -> None:
@@ -3218,9 +3144,7 @@ def _ensure_mpv_at_startup() -> None:
         _log.warning("engine_adapter: mpv not available at startup: %s (will retry on first play)", exc)
 
 
-# ══════════════════════════════════════════════
 # 延迟重新 resolve —— 补开机时节点还没 ready 的时序缝隙
-# ══════════════════════════════════════════════
 
 def _deferred_re_resolve() -> None:
     """Keep discovering address changes for the complete Host lifetime."""
@@ -3230,7 +3154,7 @@ def _deferred_re_resolve() -> None:
     while not _watchdog_stop.wait(delay):
         try:
             _refresh_wled_profile(reason="WLED discovery")
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, ConfigError, YAMLError) as exc:
             _log.warning("WLED discovery failed: %s", exc)
             delay = min(delay * 2, 30)
         else:
@@ -3271,8 +3195,6 @@ def startup() -> None:
         return
     _watchdog_stop.clear()
     _refresh_wled_profile(reason="Host startup layout", discover=False)
-    from light_engine.config import Config
-    Config(ENGINE_PROFILE_PATH)
     _init_real_adapter()
     if _real_adapter is None:
         return

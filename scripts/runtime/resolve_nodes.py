@@ -94,7 +94,16 @@ def resolve_profile(
     addresses = [None] * len(resolution_requests)
     if discover:
         with ThreadPoolExecutor(max_workers=min(32, len(resolution_requests))) as executor:
-            addresses = list(executor.map(lambda item: resolve_avahi(item[2], runner), resolution_requests))
+            queries = [executor.submit(resolve_avahi, name, runner) for _, _, name in resolution_requests]
+            timeouts = 0
+            for index, query in enumerate(queries):
+                try:
+                    addresses[index] = query.result()
+                except subprocess.TimeoutExpired:
+                    timeouts += 1
+                    if timeouts == len(queries):
+                        raise
+                    log(f"{resolution_requests[index][2]}: Avahi query timed out")
 
     address_counts = Counter(address for address in addresses if address is not None)
     disabled = 0

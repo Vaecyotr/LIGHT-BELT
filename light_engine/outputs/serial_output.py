@@ -118,10 +118,7 @@ class SerialOutputV2(LightOutput):
 
     def close(self) -> None:
         if self._owns_transport and self._transport is not None:
-            try:
-                self._transport.close()  # type: ignore[attr-defined]
-            except Exception:
-                pass
+            self._close_transport(self._transport)
         self._transport = None
         self._owns_transport = False
         self._open = False

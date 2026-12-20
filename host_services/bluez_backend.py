@@ -107,25 +107,15 @@ class LinuxBluezBackend:
         if self._started:
             return
         self._closing = False
+        from dbus_next import BusType, Message, Variant
+        from dbus_next.aio import MessageBus
+        from dbus_next.errors import DBusError
+        from dbus_next.service import ServiceInterface, method
+
         if self.bus is None:
-            try:
-                from dbus_next import BusType
-                from dbus_next.aio import MessageBus
-            except ImportError as exc:
-                raise BackendUnavailable(
-                    "dbus-next is required for Linux BlueZ control"
-                ) from exc
             self.bus = await asyncio.wait_for(
                 MessageBus(bus_type=BusType.SYSTEM).connect(), timeout=4,
             )
-        try:
-            from dbus_next import Message, Variant
-            from dbus_next.errors import DBusError
-            from dbus_next.service import ServiceInterface, method
-        except ImportError as exc:
-            raise BackendUnavailable(
-                "dbus-next is required for Linux BlueZ control"
-            ) from exc
         self._dbus = (Message, Variant, DBusError)
         self._callbacks = callbacks
         backend = self
@@ -1358,10 +1348,6 @@ class LinuxBluezBackend:
         if address:
             return str(address).upper()
         return path.rsplit("/", 1)[-1].replace("dev_", "").replace("_", ":").upper()
-
-    def _device_path_for_operation(self, operation_id):
-        device_id = operation_id.split(":", 1)[-1]
-        return self._device_path(device_id)
 
     def _device_snapshot(self):
         transports = []

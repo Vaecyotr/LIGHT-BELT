@@ -20,7 +20,7 @@
 | 正在传输 | 匹配本地接收 profile 的 `MediaTransport1` 实际观察。`pending` 表示已开始流式传输、尚未 Acquire，`active` 表示已 Acquire | 当前 Host `activity=transmitting` 只标记 `active`。现行候选判据还要求已连接且有 PA source，并考虑 AVRCP 明确暂停/停止。若第二条链路只出现 `pending`，须在现场核对 PA 可取得的信号及接班。 |
 | 获选及出声 | Host 只有一条自有 `module-loopback`。读回模块、source、sink-input 和目标 sink 后发布 `speaker.status` 和 PCM 目标 | 空闲时为零，能验证的获选播放最多一台。`routed` 是软件读回，定向 PCM 证明该流信号，真实扬声器、自然静音及手机音量为零须独立核查。节目复声继续用阶段 01 的 PA 实际图判据。 |
 
-[引入方案和 H2](../../AUDIO_SYSTEM_UPGRADE_PLAN.md) · [正式接口](../reference/host-control-api.md) · [Bluetooth BR/EDR Baseband §8.6](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html) · [BlueZ 5.64 MediaTransport](https://github.com/bluez/bluez/blob/5.64/doc/media-api.txt)
+[正式接口](../reference/host-control-api.md) · [Bluetooth BR/EDR Baseband §8.6](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html) · [BlueZ 5.64 MediaTransport](https://github.com/bluez/bluez/blob/5.64/doc/media-api.txt)
 
 准入集合在一次有效、未超额的连接观察后建立。BlueZ owner 代际、所选 adapter 变化、后端重建或观测到掉电均使集合失效。超额时基于旧集合判断会误踢真实用户，若等待实际连接数回落会延迟新手机获选。连接数仍报告当次真实观察，断开命令返回后由后续快照确认。`Connected` 状态和连接 API 的受理回执均不能证明单条 HCI 链路的建立顺序。
 

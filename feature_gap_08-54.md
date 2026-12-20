@@ -161,7 +161,7 @@
 ### 32. 全频音量脉冲
 
 - **原始需求** 根据音频整体能量实时改变灯光亮度，形成随音量起伏的脉冲。
-- **交付与待验** audio_pulse 使用整体音频能量。用固定输入测响应与延迟。attack/release 单位问题见[研发状态](docs/IMPLEMENTATION_PLAN.md)。
+- **交付与待验** audio_pulse 使用整体音频能量。用固定输入测响应与延迟。audio_pulse 和 bass_pulse 的 attack/release 元数据标注为秒，但 AttackReleaseEnvelope 按系数乘时间步计算，值越大响应越快，直至饱和。修正单位时须核对既有节目。
 - **代码与测试证据** [实现](light_engine/effects/audio_pulse.py) · [验证用例](tests/test_effects.py)。
 
 ### 33. 低频鼓点脉冲

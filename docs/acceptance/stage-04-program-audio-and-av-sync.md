@@ -25,7 +25,7 @@
 | `auto`，节目内嵌轨、其他容器、或不能证明文件索引与 mpv 选轨对应 | `program_pcm` 由当前 mpv PID、媒体代际、AO `audio_epoch`、选轨、PA cookie、流代际与目标 sink 共同授权。定向采集启动前及首个数据块再次核对 PA。 | 采集的是选定播放流，包括它的静音和音量效果。偏移、重采样、声道转换由实际播放链负责。数字输出不可用时节目仍可按视频和基础 Show 运行。 |
 | `auto`，切换、无音轨、未知选轨、预热或失流 | 无可证目标时输入等待。已绑定但尚无足量新样本时为 preparing。退出或端点不符为故障，普通断续按现有新鲜度失效。 | 只见选轨不能证明有 PCM。视频独立取色。数字故障不会自动转到麦克风或总混音，用户可明确选择麦克风。 |
 
-阶段 02 的 PA 排他路由继续决定播放权。程序静音由保存的用户 mute 与临时 route gate 共同决定。对文件来源，声音为零时依然可以随节目内容显光。对实时 PCM，零样本是合法观察，保留该源与安静状态。APP、Show 作者和传统离线分析仍使用原接口。 [原音频方案的来源合同](../../AUDIO_SYSTEM_UPGRADE_PLAN.md) · [H3 定向 PCM](../current/rk3588-unified-acceptance.md#h3--定向-pcm-与节目音频恢复) · [ColorSource 语义](../reference/color-source.md)
+阶段 02 的 PA 排他路由继续决定播放权。程序静音由保存的用户 mute 与临时 route gate 共同决定。对文件来源，声音为零时依然可以随节目内容显光。对实时 PCM，零样本是合法观察，保留该源与安静状态。APP、Show 作者和传统离线分析仍使用原接口。 [H3 定向 PCM](../current/rk3588-unified-acceptance.md#h3--定向-pcm-与节目音频恢复) · [ColorSource 语义](../reference/color-source.md)
 
 ## 时间基准和消费者
 

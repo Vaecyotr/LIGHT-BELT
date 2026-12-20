@@ -305,3 +305,37 @@ def test_long_running_discovery_updates_devices_without_restarting_playback(monk
     assert len(waits) == 11
     assert engine_adapter._valid_target_ids == {"strip_11"}
     assert events == []  # Discovery must not invoke any active playback operation.
+
+
+def test_invalid_refresh_preserves_installed_routes_until_recovery(tmp_path, monkeypatch):
+    import yaml
+    from light_engine.config import Config
+
+    host = engine_adapter
+    path = tmp_path / "profile.yaml"
+    data = Config(host.WLED_TEMPLATE_PROFILE).to_dict()
+    node = data["layout"]["digital_nodes"][0]
+    node["host"] = "127.0.0.1"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setattr(host, "ENGINE_ADAPTER", "real")
+    monkeypatch.setattr(host, "ENGINE_PROFILE_PATH", str(path))
+    monkeypatch.setattr(host, "_real_adapter", None)
+    monkeypatch.setattr(host, "_wled_management", wled_brightness.WledManagement(1))
+    for field in ("_devices", "_valid_target_ids", "_capability_targets", "_wled_profile_revision"):
+        monkeypatch.setattr(host, field, getattr(host, field))
+    host._refresh_wled_profile(reason="initial")
+    installed = host._devices
+    assert installed[0]["host"] == "127.0.0.1"
+    path.write_text("layout: [", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        host._refresh_wled_profile(reason="invalid")
+    from light_engine.config import ConfigError
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ConfigError, match="mapping"):
+        host._refresh_wled_profile(reason="invalid root")
+    assert host._devices == installed
+    assert "strip_32" in host._valid_target_ids
+    node["host"] = "127.0.0.2"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert host._refresh_wled_profile(reason="recovered") == {installed[0]["device_id"]}
+    assert host._devices[0]["host"] == "127.0.0.2"

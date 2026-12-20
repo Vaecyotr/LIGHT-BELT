@@ -84,29 +84,6 @@ PyAV 16.1.0 作为项目锁定依赖安装。Ubuntu 22.04 aarch64、CPython 3.11
 
 平台依据为 [mpv 0.34.1 IPC 属性](https://github.com/mpv-player/mpv/blob/v0.34.1/DOCS/man/input.rst)、[PyAV 16.1.0 发行文件](https://pypi.org/project/av/16.1.0/#files) 和 [Ubuntu Jammy mpv arm64 包](https://packages.ubuntu.com/jammy/arm64/mpv)。
 
-## 复跑入口
-
-在 `source` 根目录使用 Windows 仓库解释器。实际执行日志与命令输出随证据包提供。
-
-```powershell
-$env:PYTHONUTF8='1'
-$env:LIGHT_BELT_BASH='A:\Git\Git\bin\bash.exe'
-.\.python\Scripts\python.exe -m pytest -q --suite fast --basetemp tmp/pytest-color-fast-delivery
-.\.python\Scripts\python.exe -m pytest -q --suite full --tb=short --basetemp tmp/pytest-color-delivery --inventory-json=tmp/video-color-fix/delivery-inventory.json
-.\.python\Scripts\python.exe tmp/video-color-fix/reader-evidence/measure_reader.py tmp/video-color-fix/reader-delivery
-.\.python\Scripts\python.exe tmp/video-color-fix/wire_probe.py --out tmp/video-color-fix/wire-rerun
-.\.python\Scripts\python.exe tmp/video-color-fix/summarize_wire.py tmp/video-color-fix/wire-rerun
-.\.python\Scripts\python.exe tmp/video-color-fix/programs/verify_delivery.py
-git diff --check
-git diff --stat
-```
-
-Jammy 已有项目 Python 3.11 环境时，使用同一 `wire_probe.py`，传入 `--mpv /usr/bin/mpv`。它使用生产 MediaObserver 的 Unix socket 通道。完整 Host 运行使用隔离测试机执行 `unshare --mount --net --fork /bin/bash tmp/video-color-fix/run-host-jammy.sh tmp/video-color-fix/host-full-rerun`。环境需支持 Weston、测试 PCM、iproute2、完整项目依赖及 /work 挂载点。脚本在私有命名空间启用回环并使用虚拟音频，DDP 局部故障也限制在该命名空间。
-
-目标 NanoPC 已安装环境可复用同一 `wire_probe.py` 进行软件时序核验。目标侧用已授权现场验收另采集 RK3588 CPU/RSS、真实屏幕帧和灯带。Windows 使用命名管道桥接测试 mpv，其余路径与当前生产 Engine 相同。
-
-配对性能实验使用 `wire_probe.py --benchmark` 对相同片段分别执行。基线运行将 `LB_VIDEO_PROBE_CODE_ROOT` 指向从证据包 `programs/baseline-code.zip` 解出的源码，修复版清除此变量。过程串行并记录相同的实际 UDP、耗时和资源指标。
-
 ## 执行结果与改动范围
 
 | 实际检查 | 退出码 | 结果 | 证据 |
@@ -127,5 +104,3 @@ Jammy 已有项目 Python 3.11 环境时，使用同一 `wire_probe.py`，传入
 完整测试的 1 条警告来自 Starlette 的 TestClient 依赖弃用提示。历史颜色基线文件保留。历史比较对明确变化的 12 条视频 Cue 和两组颜色差分改用行为断言，保留有限值、帧数、预热、像素出现及消失合同，其余贡献继续精确比较。
 
 独立审阅复现了 Legacy Chase 与显式视频 ColorSource 同时配置时的双重衰减。真实 ShowRuntime 回归覆盖了普通落色和同时间重绘，经修正后权重 0.5 的纯蓝通道由 0.25 恢复为 0.5。补充审阅核对了最终 Reader 的续解与随机寻址、10 Hz 网格、选轨代次、Jammy 音频负预卷、历史断言及实际回环记录，未发现新增交付阻塞项。
-
-主要修改覆盖 Host 媒体参数、`light_engine/media`、`managed.py`、`show/compositor.py`、分析与映射、Ambient/Fusion/Chase、项目依赖与锁定安装、专项回归和重放工具。相对基线的 `git diff --stat` 为 **28 个已跟踪文件，481 行新增，287 行删除**。新增 Reader、测试、报告和继承的候选交付文件均列于证据包 `source/git-status.txt`。源工作树的原有改动继续独立保留，专项以未提交检出及独立证据包交付。

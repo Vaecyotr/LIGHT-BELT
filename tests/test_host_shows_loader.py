@@ -1,18 +1,11 @@
-"""Unit tests for host_services/shows_loader.py.
-
-Uses tmp_path for filesystem; ffprobe is monkeypatched to avoid subprocess.
-"""
-
+import subprocess
 import json
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from host_services.shows_loader import load_shows
 
-
-# ── helpers ───────────────────────────────────────────────────────────────────
 
 def _make_show_dir(assets: Path, name: str, media: str | None = None, yaml_name: str | None = None):
     d = assets / name
@@ -23,19 +16,6 @@ def _make_show_dir(assets: Path, name: str, media: str | None = None, yaml_name:
         (d / yaml_name).write_text("schema_version: 2\n")
     return d
 
-
-def _no_ffprobe(*_args, **_kwargs):
-    return 0
-
-
-# Patch ffprobe away in all tests unless explicitly testing duration.
-@pytest.fixture(autouse=True)
-def patch_ffprobe():
-    with patch("host_services.shows_loader._probe_duration_ms", return_value=0):
-        yield
-
-
-# ── basic discovery ───────────────────────────────────────────────────────────
 
 def test_discovers_show_with_media_and_yaml(tmp_path):
     assets = tmp_path / "assets"
@@ -121,8 +101,6 @@ def test_multiple_yaml_uses_first_alphabetically(tmp_path):
     assert "a.yaml" in shows[0]["show_yaml"]
 
 
-# ── manifest overlay ──────────────────────────────────────────────────────────
-
 def test_manifest_overlay_overrides_name(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
@@ -191,24 +169,11 @@ def test_legacy_array_manifest_is_accepted(tmp_path):
     assert any(s["show_id"] == "legacy-show" for s in shows)
 
 
-# ── duration via ffprobe ──────────────────────────────────────────────────────
-
-def test_duration_from_ffprobe(tmp_path):
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    _make_show_dir(assets, "demo", media="demo.mp4")
-
-    with patch("host_services.shows_loader._probe_duration_ms", return_value=305000):
-        shows = load_shows(assets_dir=assets)
-    assert shows[0]["duration_ms"] == 305000
-
-
 def test_duration_zero_when_ffprobe_fails(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
     _make_show_dir(assets, "demo", media="demo.mp4")
 
-    # _probe_duration_ms already patched to 0 by autouse fixture
     shows = load_shows(assets_dir=assets)
     assert shows[0]["duration_ms"] == 0
 
@@ -217,8 +182,6 @@ def test_missing_assets_dir_returns_empty(tmp_path):
     shows = load_shows(assets_dir=tmp_path / "nonexistent")
     assert shows == []
 
-
-# ── dual-media (Feature 2) ────────────────────────────────────────────────────
 
 def test_dual_media_video_and_audio(tmp_path):
     """Folder with mp4 + mp3: media_path is video, audio_path is audio."""
@@ -265,19 +228,15 @@ def test_audio_only_no_audio_path(tmp_path):
 
 
 def test_dual_media_duration_uses_video(tmp_path):
-    """When both video and audio are present, duration_ms comes from the video file."""
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    d = assets / "dual"
-    d.mkdir()
-    (d / "video.mp4").write_text("fake")
-    (d / "audio.mp3").write_text("fake")
-
-    with patch("host_services.shows_loader._probe_duration_ms") as mock_probe:
-        mock_probe.side_effect = lambda path: 120000 if path.endswith(".mp4") else 90000
-        shows = load_shows(assets_dir=assets)
-
-    assert shows[0]["duration_ms"] == 120000
+    folder = tmp_path / "dual"
+    folder.mkdir()
+    for name, source in [("video.mp4", "color=black:s=32x32:r=10:d=1.2"),
+                         ("audio.wav", "sine=frequency=440:duration=2")]:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", source,
+                        str(folder / name)], check=True)
+    shows = load_shows(assets_dir=tmp_path, manifest_path=tmp_path / "no-overlay.json")
+    assert shows[0]["duration_ms"] == 1200
+    assert Path(shows[0]["audio_path"]) == folder / "audio.wav"
 
 
 def test_product_catalog_excludes_retired_demo_and_rejects_it_before_playback(tmp_path, monkeypatch):

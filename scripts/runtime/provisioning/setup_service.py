@@ -38,9 +38,7 @@ from typing import Mapping
 
 from flask import Flask, jsonify, request as flask_request
 
-# ════════════════════════════════════════════════
 # 配置
-# ════════════════════════════════════════════════
 
 HOTSPOT_SSID = "LIGHT-BELT_Setup"       # 手机搜到的热点名
 HOTSPOT_PASSWORD = "12345678"            # 必须 8~63 字符；留空会退回开放热点
@@ -133,9 +131,7 @@ def _validate_portable_config(config: NetworkConfig) -> None:
     if address.ip in {address.network.network_address, address.network.broadcast_address}:
         raise ValueError("LIGHT_BELT_CABIN_AP_IPV4_CIDR must use a usable gateway address")
 
-# ════════════════════════════════════════════════
 # 日志
-# ════════════════════════════════════════════════
 
 logging.basicConfig(
     level=logging.INFO,
@@ -144,9 +140,7 @@ logging.basicConfig(
 )
 _log = logging.getLogger("wifi-setup")
 
-# ════════════════════════════════════════════════
 # nmcli 封装
-# ════════════════════════════════════════════════
 
 def _run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
     """Run a command and return result; never raises on non-zero exit."""
@@ -432,9 +426,7 @@ def wifi_saved_connections() -> list[str]:
     return results
 
 
-# ════════════════════════════════════════════════
 # SoftAP 热点（用 nmcli，不装 hostapd/dnsmasq）
-# ════════════════════════════════════════════════
 
 _hotspot_active = False
 
@@ -508,9 +500,7 @@ def hotspot_stop():
     _hotspot_active = False
 
 
-# ════════════════════════════════════════════════
 # mDNS 广播
-# ════════════════════════════════════════════════
 
 _mdns_info = None
 _mdns_zc = None
@@ -557,9 +547,7 @@ def mdns_unregister():
     _mdns_ip = None
 
 
-# ════════════════════════════════════════════════
 # 后台切换（修订 1）
-# ════════════════════════════════════════════════
 
 _switching = False
 _switch_state: dict = {
@@ -593,9 +581,7 @@ def _do_switch(ssid: str, password: str):
         _switching = False
 
 
-# ════════════════════════════════════════════════
 # 看门狗（修订 3）
-# ════════════════════════════════════════════════
 
 def _watchdog(config: NetworkConfig | None = None):
     """掉线自动重连；连不上自动重开热点；IP 变化重新广播 mDNS。"""
@@ -648,9 +634,7 @@ def _watchdog(config: NetworkConfig | None = None):
             _log.error("看门狗异常: %s", exc)
 
 
-# ════════════════════════════════════════════════
 # Flask HTTP API
-# ════════════════════════════════════════════════
 
 app = Flask(__name__)
 # Suppress Flask's default request logs in production
@@ -760,9 +744,7 @@ def api_hotspot():
     return jsonify({"code": 0, "data": {"ssid": HOTSPOT_SSID, "status": "starting"}})
 
 
-# ════════════════════════════════════════════════
 # 主入口
-# ════════════════════════════════════════════════
 
 def _try_saved_wifi() -> tuple[bool, str | None]:
     """Try connecting with saved WiFi profiles. Returns (success, ip)."""

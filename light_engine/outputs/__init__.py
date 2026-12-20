@@ -127,6 +127,14 @@ class LightOutput(ABC):
         """Close/shutdown the output device."""
         ...
 
+    def _close_transport(self, transport: Any) -> None:
+        try:
+            transport.close()
+        except Exception as exc:
+            self._health.healthy = False
+            self._health.last_error = str(exc)
+            logger.error("%s close failed: %s", type(self).__name__, exc)
+
     def health(self) -> OutputHealth:
         """Return current health status."""
         return self._health
@@ -327,8 +335,8 @@ def health_summary(outputs: dict[str, LightOutput]) -> dict[str, Any]:
 
 def close_all(outputs: dict[str, LightOutput]) -> None:
     """Close all outputs."""
-    for output in outputs.values():
+    for name, output in outputs.items():
         try:
             output.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("output %s close failed: %s", name, exc)

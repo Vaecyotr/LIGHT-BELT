@@ -1,124 +1,62 @@
-"""Unit tests for host_services/starry_sky.py.
-
-Socket is monkeypatched so no real UDP is sent.
-"""
-
 import socket
+
 import pytest
-from unittest.mock import MagicMock, patch, call
 
-import host_services.starry_sky as ss
+from host_services import starry_sky as ss
+from host_services.managed_adapter import ManagedAdapter
 
 
-@pytest.fixture(autouse=True)
-def reset_state():
+@pytest.fixture
+def receiver(monkeypatch):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(2)
+        host, port = sock.getsockname()
+        monkeypatch.setattr(ss, "HOST", host)
+        monkeypatch.setattr(ss, "PORT", port)
+        monkeypatch.setattr(ss, "_assumed_on", False)
+        yield sock
+
+
+def test_toggle_only_on_state_changes(receiver):
+    assert not ss.ensure_off()
+    for submit, wanted in [(ss.ensure_on, True), (ss.ensure_off, False)]:
+        assert submit()
+        assert receiver.recv(64) == b"toggle"
+        assert ss.get_assumed_state() is wanted
+        assert not submit()
     ss.reset_state()
-    yield
-    ss.reset_state()
+    assert not ss.get_assumed_state()
+    receiver.setblocking(False)
+    with pytest.raises(BlockingIOError):
+        receiver.recv(64)
 
 
-def _make_mock_socket():
-    """Return a mock that behaves as a socket context manager."""
-    sock = MagicMock()
-    sock.__enter__ = MagicMock(return_value=sock)
-    sock.__exit__ = MagicMock(return_value=False)
-    return sock
+def test_failed_toggle_can_be_submitted_again(receiver, monkeypatch):
+    for submit, wanted in [(ss.ensure_on, True), (ss.ensure_off, False)]:
+        with monkeypatch.context() as invalid:
+            invalid.setattr(ss, "HOST", "::1")
+            with pytest.raises(OSError):
+                submit()
+        assert ss.get_assumed_state() is not wanted
+        assert submit()
+        assert receiver.recv(64) == b"toggle"
 
 
-# ── ensure_on ────────────────────────────────────────────────────────────────
-
-def test_ensure_on_sends_toggle_when_off():
-    mock_sock = _make_mock_socket()
-    with patch("host_services.starry_sky.socket.socket", return_value=mock_sock):
-        ss.ensure_on()
-    mock_sock.sendto.assert_called_once_with(b"toggle", (ss.HOST, ss.PORT))
-    assert ss.get_assumed_state() is True
-
-
-def test_ensure_on_no_send_when_already_on():
-    ss._assumed_on = True
-    with patch("host_services.starry_sky.socket.socket") as mock_cls:
-        ss.ensure_on()
-    mock_cls.assert_not_called()
-    assert ss.get_assumed_state() is True
-
-
-def test_ensure_on_idempotent_twice():
-    mock_sock = _make_mock_socket()
-    with patch("host_services.starry_sky.socket.socket", return_value=mock_sock):
-        ss.ensure_on()
-        ss.ensure_on()
-    assert mock_sock.sendto.call_count == 1
-
-
-# ── ensure_off ───────────────────────────────────────────────────────────────
-
-def test_ensure_off_sends_toggle_when_on():
-    ss._assumed_on = True
-    mock_sock = _make_mock_socket()
-    with patch("host_services.starry_sky.socket.socket", return_value=mock_sock):
-        ss.ensure_off()
-    mock_sock.sendto.assert_called_once_with(b"toggle", (ss.HOST, ss.PORT))
-    assert ss.get_assumed_state() is False
-
-
-def test_ensure_off_no_send_when_already_off():
-    with patch("host_services.starry_sky.socket.socket") as mock_cls:
-        ss.ensure_off()
-    mock_cls.assert_not_called()
-    assert ss.get_assumed_state() is False
-
-
-# ── failure handling ──────────────────────────────────────────────────────────
-
-def test_ensure_on_failure_does_not_flip_state():
-    mock_sock = _make_mock_socket()
-    mock_sock.sendto.side_effect = OSError("network unreachable")
-    with patch("host_services.starry_sky.socket.socket", return_value=mock_sock):
-        with pytest.raises(OSError, match="network unreachable"):
-            ss.ensure_on()
-    assert ss.get_assumed_state() is False
-
-
-def test_ensure_off_failure_does_not_flip_state():
-    ss._assumed_on = True
-    mock_sock = _make_mock_socket()
-    mock_sock.sendto.side_effect = OSError("network unreachable")
-    with patch("host_services.starry_sky.socket.socket", return_value=mock_sock):
-        with pytest.raises(OSError, match="network unreachable"):
-            ss.ensure_off()
-    assert ss.get_assumed_state() is True
-
-
-# ── reset_state ───────────────────────────────────────────────────────────────
-
-def test_reset_state_clears_on_flag():
-    ss._assumed_on = True
-    ss.reset_state()
-    assert ss.get_assumed_state() is False
-
-
-def test_program_poll_uses_latest_action_at_seek_position(monkeypatch):
-    from types import SimpleNamespace
+def test_program_poll_uses_latest_action_at_seek_position(receiver, monkeypatch):
     from host_services import engine_adapter
-    from host_services.managed_adapter import ManagedAdapter
 
-    positions = iter((0.25, 0.26, 0.35))
-    calls = []
-    player = SimpleNamespace(_send=lambda command: {"error": "success", "data": next(positions)})
-    monkeypatch.setattr(engine_adapter, "_mpv", player)
-    monkeypatch.setattr(ss, "ensure_on", lambda: calls.append(True))
-    monkeypatch.setattr(ss, "ensure_off", lambda: calls.append(False))
-
-    class Stop:
-        polls = 0
-
-        def is_set(self):
-            return self.polls == 3
-
-        def wait(self, seconds):
-            self.polls += 1
-
-    adapter = ManagedAdapter(profile_path="fixture", mpv_socket_path="fixture")
-    adapter._aux_poll_loop([(100, False), (200, True), (300, False)], 0, Stop())
-    assert calls == [True, False]
+    monkeypatch.setattr(engine_adapter, "_mpv", None)
+    adapter = ManagedAdapter(profile_path="", mpv_socket_path="")
+    triggers = [{"at_ms": at, "target": "starry_sky", "action": action}
+                for at, action in [(100, "off"), (200, "on"), (300, "off")]]
+    try:
+        adapter.on_playback_start({"aux_triggers": triggers}, 250)
+        assert receiver.recv(64) == b"toggle"
+        assert ss.get_assumed_state()
+        adapter.on_playback_start({"aux_triggers": triggers}, 350)
+        assert receiver.recv(64) == b"toggle"
+        assert not ss.get_assumed_state()
+    finally:
+        adapter.on_playback_stop()
+        adapter.shutdown()

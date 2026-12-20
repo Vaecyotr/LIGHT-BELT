@@ -987,7 +987,7 @@ def serve(config, commands, report):
     applied_routes = -1
     software_fault = True
     watchdog_stack = None
-    scheduled = time.monotonic()
+    scheduled = time.perf_counter()
 
     def apply_routes(policy):
         nonlocal applied_routes
@@ -1066,9 +1066,10 @@ def serve(config, commands, report):
                                            route_revision=policy.revision, node_submissions=submissions))
                             last_report, last_report_at = identity, now
             scheduled += period
-            if now > scheduled:
-                scheduled += floor((now-scheduled)/period)*period
-            stop.wait(max(0, scheduled-time.monotonic()))
+            remaining = scheduled - time.perf_counter()
+            if remaining < 0:
+                scheduled += floor(-remaining / period) * period
+            stop.wait(max(0, remaining))
     except Exception as exc:
         failures.append(str(exc))
         if isinstance(exc, FrameFeedTimeout):

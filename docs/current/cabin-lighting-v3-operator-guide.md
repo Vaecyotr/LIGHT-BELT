@@ -329,11 +329,3 @@ deadline error before rerunning the show.
 
 `session_key_dupes` normally increases during the two redundant KEY copies;
 it must not accompany repeated generation resets or multiple physical commits.
-
-## Retained legacy material
-
-The repository keeps V1/V2 plans, historical acceptance reports, layout
-fragments, and protocol notes under `docs/history/` because they explain the
-development path. They are not current production instructions and must not be
-copied into the cabin profile. Use `docs/README.md` to distinguish current,
-reference, acceptance, and historical material.

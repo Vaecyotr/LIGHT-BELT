@@ -67,15 +67,6 @@ def uses_wayland() -> bool:
             or bool(os.environ.get("WAYLAND_DISPLAY")))
 
 
-def wayland_display_available() -> bool:
-    display = os.environ.get("WAYLAND_DISPLAY")
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not display or not runtime:
-        return False
-    path = _pl.Path(display)
-    return (path if path.is_absolute() else _pl.Path(runtime) / path).is_socket()
-
-
 class WaylandSessionProbeError(RuntimeError):
     """The current graphical session could not be established from logind."""
 

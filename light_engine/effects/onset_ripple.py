@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import hashlib
 import random
 from collections.abc import Mapping
@@ -12,19 +11,11 @@ from typing import Any
 
 import numpy as np
 
-from light_engine.effects.base import BaseEffect, runtime_float, runtime_motion_interval, runtime_rgb
+from light_engine.effects.base import (
+    BaseEffect, runtime_float, runtime_motion_interval, runtime_rgb, validate_color, validate_number,
+)
 from light_engine.motion import LocalPhase
 from light_engine.models import AudioFeatures, AudioInputFrame, DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
-
-
-def _bounded(values: Mapping[str, Any], key: str, lower: float, upper: float) -> None:
-    value = values.get(key)
-    if value is None:
-        return
-    if type(value) not in {int, float} or not math.isfinite(float(value)):
-        raise ValueError(f"{key} must be a finite number")
-    if not lower <= float(value) <= upper:
-        raise ValueError(f"{key} must be in [{lower}, {upper}]")
 
 
 def validate_onset_ripple_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -35,8 +26,8 @@ def validate_onset_ripple_params(values: Mapping[str, Any]) -> Mapping[str, Any]
         ("decay_seconds", 0.01, 60.0),
         ("floor_gain", 0.0, 1.0),
     ):
-        _bounded(values, key, lower, upper)
-    _validate_color(values)
+        validate_number(values, key, lower, upper)
+    validate_color(values)
     event_origin = values.get("event_origin")
     if event_origin is not None and event_origin not in {"fixed", "random"}:
         raise ValueError("event_origin must be 'fixed' or 'random'")
@@ -47,21 +38,6 @@ def validate_onset_ripple_params(values: Mapping[str, Any]) -> Mapping[str, Any]
     if wrap is not None and type(wrap) is not bool:
         raise ValueError("wrap must be a boolean")
     return dict(values)
-
-
-def _validate_color(values: Mapping[str, Any]) -> None:
-    color = values.get("color")
-    if color is None:
-        return
-    if not isinstance(color, (list, tuple)) or len(color) != 3:
-        raise ValueError("color must contain exactly 3 RGB channels")
-    if any(
-        type(channel) not in {int, float}
-        or not math.isfinite(float(channel))
-        or not 0.0 <= float(channel) <= 1.0
-        for channel in color
-    ):
-        raise ValueError("color channels must be finite numbers in [0, 1]")
 
 
 _WAVE_DTYPE = np.dtype([

@@ -286,6 +286,11 @@ curl.exe -sS -X PUT "$HostUrl/control/speaker" `
   availability are runtime observations. A transmitting phone waits for a
   confirmed output before Host opens its speaker route. Inspect `audio_output`
   for the sink, active port and reason.
+- Both play endpoints allow audio-only files without a Wayland session or a connected
+  display. Embedded cover art does not count as video. With a display, audio uses
+  a fullscreen black window. Connecting a screen during headless audio leaves the
+  current track running. Standby restores the curtain when playback becomes idle.
+  A video request without a display cannot replace a playing audio track.
 - The `display` fields describe the graphical session, compositor output,
   physical connection, mpv IPC and configured fullscreen video output.
   A failed session or compositor probe yields `null` for the affected field.

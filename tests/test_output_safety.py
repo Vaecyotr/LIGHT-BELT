@@ -11,7 +11,7 @@ from light_engine.mapping.physical import (
     PhysicalFrame,
 )
 from light_engine.models import RGBCCTColor
-from light_engine.outputs import OutputMode, create_outputs, open_all, send_all
+from light_engine.outputs import OutputMode, close_all, create_outputs, open_all, send_all
 from light_engine.outputs.rs485_v2 import FRAME_LENGTH, RS485v2Packet
 from light_engine.outputs.serial_output import SerialOutputV2
 from light_engine.outputs.udp_output import UdpOutputV2
@@ -183,3 +183,21 @@ def test_production_send_failure_is_reraised_and_never_falls_back(
     assert output.health().healthy is False
     assert output.get_memory_bytes() == b""
     assert "production output rs485_v2 failed: serial write failed" in caplog.text
+
+
+def test_transport_close_failure_is_visible(caplog):
+    from io import BytesIO
+
+    with BytesIO() as transport, transport.getbuffer():
+        output = SerialOutputV2(transport=transport)
+        other = UdpOutputV2(mode=OutputMode.PRODUCTION)
+        outputs = {"serial": output, "udp": other}
+        open_all(outputs)
+        output._owns_transport = True
+        close_all(outputs)
+        assert not transport.closed
+        assert not output.is_open() and not other.is_open()
+        assert other.health().healthy
+        assert not output.health().healthy
+        assert output.health().last_error in caplog.text
+    assert transport.closed

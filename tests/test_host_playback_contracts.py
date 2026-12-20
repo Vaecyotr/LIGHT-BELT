@@ -266,16 +266,20 @@ def test_real_yaml_only_is_rejected_before_replacing_session(monkeypatch):
     assert host._state['playback_state'] == 'playing'
 
 
-def test_content_validation_accepts_video_only_and_rejects_invalid_yaml(monkeypatch, tmp_path):
-    from host_services import shows_loader
-    media = tmp_path / 'movie.mp4'
-    media.write_bytes(b'fixture')
-    monkeypatch.setattr(shows_loader, '_probe_duration_ms', lambda _: 1000)
-    assert host._validate_playback_content({'media_path': str(media)}) is None
-    bad_yaml = tmp_path / 'bad.yaml'
-    bad_yaml.write_text('schema_version: [', encoding='utf-8')
-    assert 'invalid show' in host._validate_playback_content({
-        'media_path': str(media), 'show_yaml': str(bad_yaml)})
+@pytest.fixture
+def video_file(tmp_path):
+    media = tmp_path / "video.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=32x32:r=10:d=1", str(media)], check=True)
+    return media
+
+
+def test_content_validation_accepts_video_only_and_rejects_invalid_yaml(video_file, tmp_path):
+    show = {"media_path": str(video_file)}
+    assert host._validate_playback_content(show) is None
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("schema_version: [", encoding="utf-8")
+    assert "invalid show" in host._validate_playback_content(dict(show, show_yaml=str(bad_yaml)))
 
 
 def test_media_is_stopped_when_post_load_command_fails(monkeypatch):
@@ -348,24 +352,60 @@ def test_active_session_does_not_recreate_missing_mpv(monkeypatch):
     ensure.assert_not_called()
 
 
-def test_start_resume_rejection_reports_mpv_error_and_stops_outputs(monkeypatch):
-    monkeypatch.setattr(host, 'ENGINE_ADAPTER', 'real')
-    monkeypatch.setattr(host, '_find_show', lambda _: {'duration_ms': 1000, 'media_path': 'movie.mp4'})
-    monkeypatch.setattr(host, '_validate_playback_content', lambda _: None)
-    monkeypatch.setattr(host, '_refresh_wled_profile', lambda **_: None)
-    real = MagicMock()
-    monkeypatch.setattr(host, '_real_adapter', real)
-    mpv = MagicMock()
-    mpv.resume.side_effect = host.MpvUnavailableError('resume rejected')
-    monkeypatch.setattr(host, '_ensure_mpv', lambda: mpv)
-    ready = MagicMock()
-    ready.wait.return_value = True
-    observer = {'loaded': ready, 'load_error': None, 'stop': MagicMock(), 'socket': MagicMock()}
-    monkeypatch.setattr(host, '_start_mpv_observer', lambda *_: setattr(host, '_mpv_observer', observer))
-    data, error = host.playback_play('show', None)
-    assert data is None and error == 'MPV_UNAVAILABLE'
-    assert real.on_playback_stop.call_count == 2
-    mpv.stop.assert_called_once()
+def test_failed_v1_play_preserves_manual_lights_on_disk(monkeypatch, tmp_path, video_file):
+    import yaml
+    from light_engine.config import Config
+
+    from host_services import config
+    from host_services.control_preferences import ControlPreferences
+    from host_services.managed_adapter import ManagedAdapter
+    from host_services.wled_brightness import WledManagement
+
+    endpoint = str(tmp_path / "mpv.sock")
+    monkeypatch.setenv("MPV_GPU_CONTEXT", "wayland")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "MPV_SOCKET_PATH", endpoint)
+    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    receiver.bind(("127.0.0.1", 0))
+    receiver.settimeout(10)
+    address, port = receiver.getsockname()
+    profile = Config(host.WLED_TEMPLATE_PROFILE).to_dict()
+    profile["outputs"]["ddp"]["port"] = port
+    path = tmp_path / "profile.yaml"
+    path.write_text(yaml.safe_dump(profile), encoding="utf-8")
+    adapter = ManagedAdapter(str(path), endpoint)
+    from host_services.layout_vocab import derive_device_list
+    from light_engine.mapping import Layout
+
+    devices = [dict(device, host=address) for device in derive_device_list(
+        Layout.from_config(Config(path)), device_type=host.WLED_DEVICE_TYPE
+    ) if device["device_id"] == "node_8"]
+    prefs = ControlPreferences(tmp_path)
+    show = {"show_id": "track", "duration_ms": 1000, "media_path": str(video_file)}
+    for key, value in {
+        "ENGINE_ADAPTER": "real", "_real_adapter": adapter, "_preferences": prefs,
+        "_mpv": None, "_mpv_proc": None, "_mpv_observer": None, "_devices": devices, "_audio_system": None,
+        "_wled_management": WledManagement(1), "_valid_target_ids": {"strip_11"},
+        "_shows": [show], "_state": dict(host._state), "_session_show": None,
+        "_playback_operation": None, "_session_generation": 0, "_media_output_phase": None,
+    }.items():
+        monkeypatch.setattr(host, key, value)
+    host._set_manual_target("strip_11", "static", [1.0, 0.0, 0.0])
+    prefs.save(brightness=0.23)
+    initial = prefs.data.copy()
+    try:
+        assert host.playback_play("track", None) == (None, "MPV_UNAVAILABLE")
+        assert ControlPreferences(tmp_path).data == prefs.data == initial
+        assert adapter.wait_applied((adapter.number, None, "manual"))
+        packet = receiver.recv(256)
+        assert len(packet) == 40
+        assert all(red > 0 and green == blue == 0 for red, green, blue in zip(
+            packet[10::3], packet[11::3], packet[12::3]
+        ))
+        assert host.get_playback_state()["playback_state"] == "stopped"
+    finally:
+        receiver.close()
+        adapter.shutdown()
 
 
 def test_real_start_waits_for_seek_before_starting_engine(monkeypatch):
@@ -624,16 +664,13 @@ def test_scene_audio_failure_does_not_report_scene_applied(monkeypatch):
     assert host._state['scene_id'] != 'scene'
 
 
-def test_invalid_external_audio_does_not_block_valid_video(monkeypatch, tmp_path):
-    from host_services import shows_loader
-    video = tmp_path / "valid.mp4"
-    video.touch()
-    monkeypatch.setattr(shows_loader, "_probe_duration_ms", lambda path: 1000 if path == str(video) else 0)
-    show = {"media_path": str(video), "audio_path": str(tmp_path / "missing.flac")}
+def test_invalid_external_audio_does_not_block_valid_video(video_file, tmp_path):
+    show = {"media_path": str(video_file), "audio_path": str(tmp_path / "missing.flac")}
 
     assert host._validate_playback_content(show) is None
     assert show["audio_path"] is None
     assert "missing.flac" in show["audio_selection_error"]
+    assert "not a local file" in show["audio_selection_error"]
 
 
 def test_mpv_restores_embedded_track_when_external_selection_is_not_confirmed(monkeypatch):

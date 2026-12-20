@@ -107,15 +107,16 @@ def fixtures(root):
     }
 
 
-def local_profile(root, port):
-    source = Path("/work/config")
+def local_profile(root, port, destinations):
+    source = config.WLED_TEMPLATE_PROFILE.parent.parent
     profile = root / "config/profiles/loopback.yaml"
     profile.parent.mkdir(parents=True)
     data = yaml.safe_load((source / "profiles/rk3588-host-service.yaml").read_text())
     data["outputs"]["ddp"]["port"] = port
     data["system"]["audio"]["source"]["kind"] = "disabled"
     for node in data["layout"]["digital_nodes"]:
-        node["port"] = port
+        node.update(port=port, enabled=node["node_id"] in destinations,
+                    host=f"127.0.0.{node['node_id']}")
     for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
         shutil.copyfile(source / name, profile.parent.parent / name)
     profile.write_text(yaml.safe_dump(data))
@@ -522,7 +523,7 @@ def main():
             address, port = udp.getsockname()
             udp.setblocking(False)
             sockets[name], destinations[node] = udp, address
-        profile = local_profile(root, port)
+        profile = local_profile(root, port, {} if FAULT == "output" else destinations)
         layout = yaml.safe_load(profile.read_text(encoding="utf-8"))["layout"]
         pixels = {strip["id"]: strip["pixel_count"] for strip in layout["strips"]}
         channels = {output["node_id"]: pixels[output["strip_id"]] * 3
@@ -535,10 +536,8 @@ def main():
         host.MANAGED_PULSE_AUDIO = True
         host.ENGINE_ADAPTER = "real"
         host.ENGINE_PROFILE_PATH = str(profile)
-        host._enabled_wled_devices = lambda: []
-        host._find_show = shows.get
-        if FAULT == "output":
-            destinations.clear()
+        _, _, host._devices = host._load_layout_vocab()
+        host._shows = list(shows.values())
         shim = root / "parec"
         shim.write_text(f'#!/bin/sh\n[ ! -e "{root}/disable-capture" ] || exit 1\nexec /usr/bin/parec "$@"\n')
         shim.chmod(0o700)
@@ -557,7 +556,6 @@ def main():
             return target
 
         with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
-                patch.object(host, "_publish_wled_destinations", lambda _: adapter.set_ddp_destinations(destinations)), \
                 patch.object(host, "_lighting_audio_target", wrong_source if FAULT in {"source", "stale"} else choose), \
                 patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), compositor(root, 800, 600):
             try:

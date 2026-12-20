@@ -41,14 +41,15 @@ class MediaProbeError(Exception):
     """A media file's duration could not be obtained by ffprobe."""
 
 
-def _probe_duration_ms(media_path: str) -> int:
-    """Return a positive container duration, without claiming media decode."""
+def probe_media(media_path: str) -> tuple[int, bool]:
+    if not Path(media_path).is_file():
+        raise MediaProbeError("not a local file")
     try:
         result = subprocess.run(
             [
                 "ffprobe", "-v", "quiet",
                 "-print_format", "json",
-                "-show_entries", "format=duration",
+                "-show_entries", "format=duration:stream=codec_type:stream_disposition=attached_pic",
                 media_path,
             ],
             capture_output=True,
@@ -65,12 +66,17 @@ def _probe_duration_ms(media_path: str) -> int:
     if result.returncode != 0:
         raise MediaProbeError(f"ffprobe could not probe media (exit {result.returncode})")
     try:
-        duration_ms = int(float(json.loads(result.stdout)["format"]["duration"]) * 1000)
+        info = json.loads(result.stdout)
+        duration_ms = int(float(info["format"]["duration"]) * 1000)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise MediaProbeError("ffprobe returned no usable duration") from exc
     if duration_ms <= 0:
         raise MediaProbeError("ffprobe returned no usable duration")
-    return duration_ms
+    streams = info.get("streams", [])
+    audio = any(stream.get("codec_type") == "audio" for stream in streams)
+    video = any(stream.get("codec_type") == "video" and not stream.get("disposition", {}).get("attached_pic")
+                for stream in streams)
+    return duration_ms, audio and not video
 
 
 def _discover_assets(assets_dir: Path) -> dict[str, dict]:
@@ -134,7 +140,7 @@ def _discover_assets(assets_dir: Path) -> dict[str, dict]:
         duration_ms = 0
         if media_path:
             try:
-                duration_ms = _probe_duration_ms(media_path)
+                duration_ms, _ = probe_media(media_path)
             except MediaProbeError as exc:
                 _log.warning("shows_loader: %s: %s: %s", show_id, exc, media_path)
 

@@ -10,22 +10,14 @@ from typing import Any
 
 from light_engine.effects.base import (
     BaseEffect,
+    validate_color,
+    validate_number,
     runtime_float,
     runtime_int,
     runtime_motion_interval,
     runtime_rgb,
 )
 from light_engine.models import DigitalStrip, EffectContext, PixelFrame, RGBCCTColor, ZoneOutput
-
-
-def _validate_number(values: Mapping[str, Any], key: str, lower: float, upper: float) -> None:
-    value = values.get(key)
-    if value is None:
-        return
-    if type(value) not in {int, float} or not math.isfinite(float(value)):
-        raise ValueError(f"{key} must be a finite number")
-    if not lower <= float(value) <= upper:
-        raise ValueError(f"{key} must be in [{lower}, {upper}]")
 
 
 def validate_heat_fire_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -35,27 +27,12 @@ def validate_heat_fire_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
         ("spark_strength", 0.0, 1.0),
         ("diffusion", 0.0, 1.0),
     ):
-        _validate_number(values, key, lower, upper)
+        validate_number(values, key, lower, upper)
     zone = values.get("spark_zone_px")
     if zone is not None and (type(zone) is not int or not 1 <= zone <= 10000):
         raise ValueError("spark_zone_px must be an integer in [1, 10000]")
-    _validate_color(values)
+    validate_color(values)
     return dict(values)
-
-
-def _validate_color(values: Mapping[str, Any]) -> None:
-    color = values.get("color")
-    if color is None:
-        return
-    if not isinstance(color, (list, tuple)) or len(color) != 3:
-        raise ValueError("color must contain exactly 3 RGB channels")
-    if any(
-        type(channel) not in {int, float}
-        or not math.isfinite(float(channel))
-        or not 0.0 <= float(channel) <= 1.0
-        for channel in color
-    ):
-        raise ValueError("color channels must be finite numbers in [0, 1]")
 
 
 class HeatFireEffect(BaseEffect):

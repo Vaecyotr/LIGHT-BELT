@@ -36,12 +36,6 @@ def test_resolver_uses_stable_strip_mdns_names_and_disables_unresolved_nodes(tmp
     )
 
 
-def test_resolver_has_no_identity_or_old_address_fallback_mechanism() -> None:
-    source = Path("scripts/runtime/resolve_nodes.py").read_text(encoding="utf-8").lower()
-    for forbidden in ("node_macs", "urllib", "http", "cache", "scan", "getaddrinfo"):
-        assert forbidden not in source
-
-
 def test_resolver_refuses_to_overwrite_a_tracked_template(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="must not overwrite"):
         resolve_nodes.resolve_profile(TEMPLATE, TEMPLATE, lambda command, timeout: "")

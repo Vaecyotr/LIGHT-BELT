@@ -1,8 +1,5 @@
 # Install and Run
 
-This file contains only the current LIGHT-BELT workflow. Historical campaign
-commands are archived under `docs/history/campaigns/`.
-
 ## Windows setup
 
 Run commands from the repository root. Use only the bundled interpreter:

@@ -10,6 +10,8 @@ from typing import Any
 from light_engine.color import evaluate_rgb_linear_timeline
 from light_engine.effects.base import (
     BaseEffect,
+    validate_color,
+    validate_number,
     apply_common_intensity,
     runtime_float,
     runtime_motion_interval,
@@ -25,48 +27,17 @@ from light_engine.motion import LocalPhase
 _BLACK = (0.0, 0.0, 0.0)
 
 
-def _finite_number(
-    values: Mapping[str, Any],
-    key: str,
-    *,
-    minimum: float,
-    maximum: float,
-) -> None:
-    value = values.get(key)
-    if value is None:
-        return
-    if type(value) not in {int, float} or not math.isfinite(float(value)):
-        raise ValueError(f"{key} must be a finite number")
-    if not minimum <= float(value) <= maximum:
-        raise ValueError(f"{key} must be in [{minimum}, {maximum}]")
-
-
-def _validate_color(values: Mapping[str, Any]) -> None:
-    color = values.get("color")
-    if color is None:
-        return
-    if not isinstance(color, (list, tuple)) or len(color) != 3:
-        raise ValueError("color must contain exactly 3 RGB channels")
-    if any(
-        type(channel) not in {int, float}
-        or not math.isfinite(float(channel))
-        or not 0.0 <= float(channel) <= 1.0
-        for channel in color
-    ):
-        raise ValueError("color channels must be finite numbers in [0, 1]")
-
-
 def validate_history_stream_params(values: Mapping[str, Any]) -> Mapping[str, Any]:
     """Validate the small authored contract of the native history primitive."""
 
-    _finite_number(values, "steps_per_second", minimum=0.001, maximum=1000.0)
+    validate_number(values, "steps_per_second", 0.001, 1000.0)
     direction = values.get("direction")
     if direction is not None and direction not in {"forward", "reverse"}:
         raise ValueError("direction must be 'forward' or 'reverse'")
     source = values.get("sample_gain_source")
     if source is not None:
         validate_scalar_source(source, field_name="sample_gain_source")
-    _validate_color(values)
+    validate_color(values)
     return dict(values)
 
 

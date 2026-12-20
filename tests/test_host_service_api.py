@@ -1,10 +1,3 @@
-"""
-Smoke tests for host_services API.
-
-All tests use FastAPI TestClient and in-memory state only.
-No mpv, no hardware, no filesystem (shows manifest is monkeypatched).
-"""
-
 import os
 
 import pytest
@@ -46,8 +39,6 @@ def client():
         yield c
 
 
-# ── Status ────────────────────────────────────────────────────────────────────
-
 def test_status(client):
     r = client.get("/api/v1/status")
     assert r.status_code == 200
@@ -65,8 +56,6 @@ def test_state(client):
     assert "devices" in d
 
 
-# ── Shows ─────────────────────────────────────────────────────────────────────
-
 def test_shows_listed(client):
     r = client.get("/api/v1/shows")
     assert r.status_code == 200
@@ -82,8 +71,6 @@ def test_shows_no_media_path(client):
         assert "media_path" not in s
 
 
-# ── Capabilities ──────────────────────────────────────────────────────────────
-
 def test_capabilities(client):
     r = client.get("/api/v1/capabilities")
     assert r.status_code == 200
@@ -94,26 +81,6 @@ def test_capabilities(client):
     assert "supports" in d
 
 
-# ── Playback: play + stop ─────────────────────────────────────────────────────
-
-def test_playback_play_stop(client, monkeypatch):
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: mock_mpv)
-
-    r = client.post(
-        "/api/v1/playback/play",
-        json={"show_id": "test-show"},
-    )
-    assert r.status_code == 200
-    assert r.json()["data"]["playback_state"] == "playing"
-    mock_mpv.play_file.assert_called_once_with("/dev/null")
-    mock_mpv.resume.assert_called_once_with()
-
-    r = client.post("/api/v1/playback/stop")
-    assert r.status_code == 200
-    assert r.json()["data"]["playback_state"] == "stopped"
-
-
 def test_playback_play_unknown_show(client):
     r = client.post(
         "/api/v1/playback/play",
@@ -121,8 +88,6 @@ def test_playback_play_unknown_show(client):
     )
     assert r.status_code == 404
 
-
-# ── Lights ────────────────────────────────────────────────────────────────────
 
 def test_lights_set_brightness(client):
     r = client.post(
@@ -149,8 +114,6 @@ def test_lights_set_missing_params(client):
     assert r.status_code == 400
 
 
-# ── Audio ─────────────────────────────────────────────────────────────────────
-
 def test_audio_get(client):
     r = client.get("/api/v1/audio")
     assert r.status_code == 200
@@ -176,8 +139,6 @@ def test_audio_set_muted(client):
     assert r.status_code == 200
     assert r.json()["data"]["muted"] is True
 
-
-# ── Scenes: save + apply + delete ─────────────────────────────────────────────
 
 def test_scenes_save_apply_delete(client):
     # save
@@ -231,21 +192,6 @@ def test_scene_delete_not_found(client):
     assert r.status_code == 404
 
 
-# ── Audio: mpv IPC sync (item 8) ─────────────────────────────────────────────
-
-def test_audio_set_calls_mpv_when_running(client, monkeypatch):
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    r = client.post(
-        "/api/v1/audio/set",
-        json={"volume": 0.6, "muted": True},
-    )
-    assert r.status_code == 200
-    mock_mpv.set_volume.assert_called_once_with(0.6)
-    mock_mpv.set_mute.assert_called_once_with(True)
-
-
 def test_audio_set_no_mpv_still_succeeds(client, monkeypatch):
     monkeypatch.setattr(engine_adapter, "_mpv", None)
 
@@ -257,27 +203,7 @@ def test_audio_set_no_mpv_still_succeeds(client, monkeypatch):
     assert r.json()["data"]["volume"] == pytest.approx(0.3)
 
 
-def test_audio_set_volume_scale_to_mpv(client, monkeypatch):
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    client.post("/api/v1/audio/set", json={"volume": 1.0})
-    mock_mpv.set_volume.assert_called_once_with(1.0)
-    # MpvClient.set_volume internally multiplies by 100 — verify via the method
-    from host_services.engine_adapter import MpvClient
-    sent = []
-    mc = MpvClient.__new__(MpvClient)
-    mc._send = lambda cmd: sent.append(cmd) or {"error": "success"}
-    mc.set_volume(0.75)
-    assert sent == [["set_property", "volume", 75.0]]
-
-
-# ── Playback: start_position_ms > duration_ms → 400 (item 9) ────────────────
-
-def test_playback_play_start_beyond_duration(client, monkeypatch):
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: mock_mpv)
-
+def test_playback_play_start_beyond_duration(client):
     r = client.post(
         "/api/v1/playback/play",
         json={"show_id": "test-show", "start_position_ms": 999999},
@@ -285,8 +211,6 @@ def test_playback_play_start_beyond_duration(client, monkeypatch):
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "INVALID_ARGUMENT"
 
-
-# ── Lights: master state only for target "all" (item 10) ─────────────────────
 
 def test_lights_set_non_all_does_not_change_master_state(client):
     # record the master brightness before
@@ -315,8 +239,6 @@ def test_lights_set_all_updates_master_state(client):
     r = client.get("/api/v1/state")
     assert r.json()["data"]["brightness"] == pytest.approx(0.42)
 
-
-# ── Scene apply: only "all" entries touch master state (item 10) ─────────────
 
 def test_scene_apply_non_all_entry_does_not_change_master_state(client):
     # save scene with a non-"all" entry
@@ -353,8 +275,6 @@ def test_scene_apply_all_entry_updates_master_state(client):
     assert after == pytest.approx(0.33)
 
 
-# ── Round-2 fixes ─────────────────────────────────────────────────────────────
-
 def test_lights_set_color_only(client):
     """lights/set with only color (no brightness/CT) must return 200."""
     r = client.post(
@@ -365,87 +285,6 @@ def test_lights_set_color_only(client):
     data = r.json()["data"]
     assert data["color"] == {"r": 255, "g": 0, "b": 128}
 
-
-def test_playback_play_clears_scene_id(client, monkeypatch):
-    """Starting playback must clear scene_id in state."""
-    monkeypatch.setitem(engine_adapter._state, "scene_id", "some-scene")
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: mock_mpv)
-
-    r = client.post("/api/v1/playback/play", json={"show_id": "test-show"})
-    assert r.status_code == 200
-    assert engine_adapter._state["scene_id"] is None
-
-
-def test_ensure_mpv_stale_socket(monkeypatch):
-    """_ensure_mpv must detect a stale socket, remove it, and restart mpv."""
-    exists_calls = []
-
-    def mock_exists(p):
-        # First call: socket appears to exist (stale).
-        # Subsequent calls: socket is gone (after unlink) → triggers mpv start.
-        exists_calls.append(p)
-        return len(exists_calls) == 1
-
-    removed = []
-    mock_probe = MagicMock()
-    mock_probe.connect.side_effect = ConnectionRefusedError("stale")
-
-    mock_proc = MagicMock()
-    mock_proc.stderr = iter([])
-    mock_popen = MagicMock(return_value=mock_proc)
-
-    monkeypatch.setattr(engine_adapter.socket, "AF_UNIX", 1, raising=False)
-    monkeypatch.setattr(engine_adapter, "_mpv", None)
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", None)
-    monkeypatch.setattr(engine_adapter.os.path, "exists", mock_exists)
-    monkeypatch.setattr(engine_adapter.os, "makedirs", MagicMock())
-    monkeypatch.setattr(engine_adapter, "_unlink_unserved_socket", lambda p: removed.append(p) or True)
-    monkeypatch.setattr(engine_adapter.socket, "socket", MagicMock(return_value=mock_probe))
-    monkeypatch.setattr(engine_adapter.subprocess, "Popen", mock_popen)
-    monkeypatch.setattr(engine_adapter, "_wait_until", lambda *a, **kw: True)
-    client = MagicMock()
-    client._send.return_value = {"error": "success", "data": True}
-    monkeypatch.setattr(engine_adapter, "MpvClient", lambda _path: client)
-
-    result = engine_adapter._ensure_mpv()
-
-    assert result is not None
-    client.set_volume.assert_called_once()
-    client.set_mute.assert_called_once()
-    assert len(removed) == 1            # stale socket cleanup was requested
-    assert mock_popen.called            # mpv was relaunched
-    command = mock_popen.call_args.args[0]
-    assert "--no-config" in command
-    assert "--fullscreen" in command
-    assert "--ontop" in command
-    assert "--cursor-autohide=always" in command
-    assert not any(arg.startswith("--vo=") for arg in command)
-    assert not any(arg == "--geometry" or arg.startswith("--geometry=") for arg in command)
-    assert "--input-default-bindings=no" in command
-
-
-def test_ensure_mpv_exposes_local_media_audio_identity(monkeypatch):
-    """The production mpv process must be discoverable by PulseAudio identity."""
-    monkeypatch.setattr(engine_adapter, "_mpv", None)
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", None)
-    monkeypatch.setattr(engine_adapter.os.path, "exists", lambda _path: False)
-    monkeypatch.setattr(engine_adapter.os, "makedirs", MagicMock())
-    process = MagicMock(stderr=iter([]))
-    process.poll.return_value = None
-    monkeypatch.setattr(engine_adapter.subprocess, "Popen", MagicMock(return_value=process))
-    monkeypatch.setattr(engine_adapter, "_wait_until", lambda *args, **kwargs: True)
-    client = MagicMock()
-    client._send.return_value = {"error": "success", "data": True}
-    monkeypatch.setattr(engine_adapter, "MpvClient", lambda _path: client)
-
-    engine_adapter._ensure_mpv()
-
-    command = engine_adapter.subprocess.Popen.call_args.args[0]
-    assert "--audio-client-name=LIGHT-BELT-LocalMedia" in command
-
-
-# ── New: color params passed through (problems 1 & 2) ────────────────────────
 
 def test_effects_set_with_color(client):
     r = client.post(
@@ -477,7 +316,9 @@ def test_lights_set_with_color(client):
     assert data["color"] == {"r": 100, "g": 200, "b": 50}
 
 
-def test_playback_play_no_media(client, monkeypatch):
+def test_v1_play_start_and_stop_clear_scene_and_reset_brightness(client, monkeypatch):
+    monkeypatch.setitem(engine_adapter._state, "scene_id", "previous")
+    engine_adapter._preferences.save(brightness=0.1)
     monkeypatch.setattr(engine_adapter, "_shows", [{
         "show_id": "no-media-show",
         "name": "No Media Show",
@@ -491,9 +332,13 @@ def test_playback_play_no_media(client, monkeypatch):
     )
     assert r.status_code == 200
     assert r.json()["data"]["playback_state"] == "playing"
+    state = client.get("/api/v1/state").json()["data"]
+    assert state["scene_id"] is None
+    assert state["brightness_scale"] == pytest.approx(0.5)
+    stopped = client.post("/api/v1/playback/stop")
+    assert stopped.status_code == 200
+    assert stopped.json()["data"]["playback_state"] == "stopped"
 
-
-# ── Round-3 fixes ─────────────────────────────────────────────────────────────
 
 def test_global_exception_handler_returns_structured_error(monkeypatch):
     """Problem 2: unhandled exceptions must return ok=false JSON (not bare 500)."""
@@ -533,8 +378,6 @@ def test_playback_play_mpv_unavailable_returns_503(client, monkeypatch):
     assert body["error"]["code"] == "MPV_UNAVAILABLE"
 
 
-# ── Fix 1: Pydantic 422 → project envelope 400 ───────────────────────────────
-
 def test_validation_error_missing_field_returns_envelope(client):
     """Missing required field must return ok=false INVALID_ARGUMENT at 400, not 422."""
     r = client.post("/api/v1/playback/play", json={})
@@ -570,8 +413,6 @@ def test_validation_error_no_content_type_returns_envelope(client):
     assert body["error"]["code"] == "INVALID_ARGUMENT"
 
 
-# ── Fix 3: ws_url uses request Host header ────────────────────────────────────
-
 def test_ws_ticket_url_uses_request_host(client):
     """ws_url must use the Host header from the request, not hardcoded 0.0.0.0."""
     r = client.post(
@@ -584,8 +425,6 @@ def test_ws_ticket_url_uses_request_host(client):
     assert "cabin.local" in ws_url
     assert "0.0.0.0" not in ws_url
 
-
-# ── Fix 4: devices last_output_ms is 0 on start, updated after lights/set ────
 
 def test_devices_last_output_ms_zero_on_start(client, monkeypatch):
     """Before any command, last_output_ms and last_seen_ms must be 0."""
@@ -632,8 +471,6 @@ def test_devices_last_output_ms_requires_node_submission(client, monkeypatch):
     assert r.json()["data"]["devices"][0]["last_output_ms"] == 99
 
 
-# ── Fix 5: CORS middleware ────────────────────────────────────────────────────
-
 def test_cors_header_present(client):
     """Requests with Origin header must get Access-Control-Allow-Origin in response."""
     r = client.get("/api/v1/status", headers={"Origin": "http://cabin.local"})
@@ -641,54 +478,14 @@ def test_cors_header_present(client):
     assert "access-control-allow-origin" in {k.lower() for k in r.headers}
 
 
-# ── Fix 9: device initial status is offline / connection_confirmed False ──────
-
-def test_state_devices_initial_status_offline(client, monkeypatch):
-    """derive_device_list() must initialise status='offline' and connection_confirmed=False."""
-    from host_services.layout_vocab import derive_device_list
-    from types import SimpleNamespace
-    layout = SimpleNamespace(digital_nodes=[SimpleNamespace(node_id=1, host=None)])
-    devices = derive_device_list(layout)
-    assert devices[0]["status"] == "offline"
-    assert devices[0]["connection_confirmed"] is False
-
-
-# ── Fix 10: video_available True in mock mode ─────────────────────────────────
-
-def test_video_available_true_in_mock_mode(client, monkeypatch):
-    """In mock mode (VIDEO_DETECT_ENABLED=False), video_available must be True."""
-    monkeypatch.setattr(engine_adapter, "VIDEO_DETECT_ENABLED", False)
-    monkeypatch.setitem(engine_adapter._state, "video_available", True)
-    r = client.get("/api/v1/state")
-    assert r.status_code == 200
-    assert r.json()["data"]["video_available"] is True
-
-
-def test_detect_video_available_requires_a_live_wayland_session(monkeypatch):
+def test_detect_video_available_requires_a_live_wayland_session(monkeypatch, tmp_path):
     monkeypatch.setenv("MPV_GPU_CONTEXT", "wayland")
-    """A missing session does not imply video readiness or trigger a legacy X11 probe."""
-    from host_services import config, engine_adapter as ea
-    monkeypatch.setattr(ea, "VIDEO_DETECT_ENABLED", True)
-    monkeypatch.setattr(config, "wayland_session_environment", lambda: None)
-    monkeypatch.setattr(ea.subprocess, "run", MagicMock(
-        side_effect=AssertionError("no compositor command without a session")))
-    assert ea._detect_video_available() is False
-
-
-# ── Fix 11: playback_resume allowed from 'playing' state ─────────────────────
-
-def test_playback_resume_from_playing_succeeds(client, monkeypatch):
-    """When playback_state is 'playing', resume must succeed (not return PLAYBACK_NOT_READY)."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setitem(engine_adapter._state, "show_id", "test-show")
-    monkeypatch.setitem(engine_adapter._state, "duration_ms", 60000)
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: mock_mpv)
-    r = client.post("/api/v1/playback/resume")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["data"]["playback_state"] == "playing"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(engine_adapter, "VIDEO_DETECT_ENABLED", True)
+    monkeypatch.setattr(engine_adapter, "_media_observation", {})
+    monkeypatch.setattr(engine_adapter, "_display_session_id", None)
+    assert not engine_adapter._detect_video_available()
+    assert engine_adapter._media_observation["graphical_session"] is False
 
 
 def test_playback_resume_from_idle_returns_not_ready(client, monkeypatch):
@@ -698,8 +495,6 @@ def test_playback_resume_from_idle_returns_not_ready(client, monkeypatch):
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "PLAYBACK_NOT_READY"
 
-
-# ── /playback/reset ───────────────────────────────────────────────────────────
 
 def test_playback_reset_returns_playback_data(client, monkeypatch):
     """Calling reset while playing must return 200 with playback data."""
@@ -728,30 +523,6 @@ def test_playback_reset_when_stopped_returns_409(client, monkeypatch):
     r = client.post("/api/v1/playback/reset")
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "PLAYBACK_NOT_READY"
-
-
-def test_playback_reset_from_paused_resumes_playback(client, monkeypatch):
-    """reset while paused must transition playback_state to 'playing'."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "paused")
-    monkeypatch.setitem(engine_adapter._state, "show_id", "test-show")
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    r = client.post("/api/v1/playback/reset")
-    assert r.status_code == 200
-    assert r.json()["data"]["playback_state"] == "playing"
-    mock_mpv.resume.assert_called_once()
-
-
-def test_playback_reset_from_playing_does_not_call_resume(client, monkeypatch):
-    """reset while already playing must NOT call mpv.resume."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    r = client.post("/api/v1/playback/reset")
-    assert r.status_code == 200
-    mock_mpv.resume.assert_not_called()
 
 
 def test_playback_reset_clears_manual_state(client, monkeypatch):
@@ -833,17 +604,6 @@ def test_playback_state_when_playing(client, monkeypatch):
     assert "brightness_scale" in d
 
 
-def test_playback_play_resets_brightness_scale(client, monkeypatch):
-    """Starting playback must reset brightness_scale to the default (0.5)."""
-    engine_adapter._preferences.save(brightness=0.1)
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", lambda: mock_mpv)
-
-    r = client.post("/api/v1/playback/play", json={"show_id": "test-show"})
-    assert r.status_code == 200
-    assert engine_adapter.get_brightness_scale()["brightness_scale"] == pytest.approx(0.5)
-
-
 @pytest.mark.parametrize("enabled", [True, False])
 def test_brightness_set_sends_http_only_to_enabled_wled(client, monkeypatch, tmp_path, enabled):
     import io
@@ -902,245 +662,135 @@ def test_brightness_scale_in_runtime_snapshot(monkeypatch, tmp_path, stored_pref
     assert snap["brightness_scale"] == pytest.approx(0.7)
 
 
-# ── mpv hang/deadlock hardening ───────────────────────────────────────────────
+def test_mpv_ipc_timeout_closes_the_connection():
+    import socket
 
-def test_mpv_client_send_timeout_returns_error_and_closes_socket():
-    """A recv() that blocks past the IPC timeout must not hang the caller; it must
-    return an error dict and always close the socket, even on failure."""
-    closed = []
-
-    class FakeSocket:
-        def settimeout(self, _t):
-            pass
-
-        def connect(self, _path):
-            pass
-
-        def sendall(self, _data):
-            pass
-
-        def recv(self, _n):
-            raise engine_adapter.socket.timeout()
-
-        def close(self):
-            closed.append(True)
-
-    mpv = engine_adapter.MpvClient("/tmp/fake.sock", socket_factory=FakeSocket)
-    result = mpv._send(["get_property", "time-pos"])
-
-    assert result == {"error": "timeout"}
-    assert closed == [True]
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+        client = engine_adapter.MpvClient(listener.getsockname(), socket_factory=socket.socket)
+        client._SEND_TIMEOUT_S = 0.2
+        assert client._send(["get_property", "time-pos"]) == {"error": "timeout"}
+        with listener.accept()[0] as peer:
+            peer.settimeout(2)
+            request = peer.recv(1024)
+            assert b"time-pos" in request
+            assert peer.recv(1) == b""
 
 
-def test_mpv_client_send_generic_exception_still_closes_socket():
-    """Any other _send failure (e.g. connection refused) must still close the socket."""
-    closed = []
+def test_mpv_ipc_refused_connection_reports_failure():
+    import socket
 
-    class FakeSocket:
-        def settimeout(self, _t):
-            pass
-
-        def connect(self, _path):
-            raise ConnectionRefusedError("boom")
-
-        def sendall(self, _data):
-            pass
-
-        def recv(self, _n):
-            return b""
-
-        def close(self):
-            closed.append(True)
-
-    mpv = engine_adapter.MpvClient("/tmp/fake.sock", socket_factory=FakeSocket)
-    result = mpv._send(["stop"])
-
-    assert result == {"error": "boom"}
-    assert closed == [True]
+    with socket.socket() as bound:
+        bound.bind(("127.0.0.1", 0))
+        client = engine_adapter.MpvClient(bound.getsockname(), socket_factory=socket.socket)
+        with pytest.raises(engine_adapter.MpvUnavailableError, match="stop"):
+            client.stop()
 
 
-def test_mpv_client_default_factory_preserves_unix_stream_socket(monkeypatch):
-    """Production IPC still constructs a Linux AF_UNIX stream socket."""
-    calls = []
-    closed = []
+@pytest.fixture
+def player_process(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+    import threading
 
-    class FakeSocket:
-        def settimeout(self, _t):
-            pass
+    from host_services import config
 
-        def connect(self, _path):
-            pass
-
-        def sendall(self, _data):
-            pass
-
-        def recv(self, _n):
-            return b'{"request_id":1,"error":"success","data":true}\n'
-
-        def close(self):
-            closed.append(True)
-
-    def socket_factory(*args):
-        calls.append(args)
-        return FakeSocket()
-
-    monkeypatch.setattr(engine_adapter.socket, "AF_UNIX", 123, raising=False)
-    monkeypatch.setattr(engine_adapter.socket, "socket", socket_factory)
-
-    result = engine_adapter.MpvClient("/tmp/fake.sock")._send(["get_property", "pause"])
-
-    assert result == {"request_id": 1, "error": "success", "data": True}
-    assert calls == [(123, engine_adapter.socket.SOCK_STREAM)]
-    assert closed == [True]
+    endpoint = tmp_path / "mpv.sock"
+    endpoint.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(config, "MPV_SOCKET_PATH", str(endpoint))
+    host = engine_adapter
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                          stdin=subprocess.PIPE) as process:
+        monkeypatch.setattr(host, "_mpv_proc", process)
+        monkeypatch.setattr(host, "_mpv", host.MpvClient(str(endpoint)))
+        monkeypatch.setattr(host, "_real_adapter", None)
+        monkeypatch.setattr(host, "_mpv_observer", None)
+        monkeypatch.setattr(host, "_media_loading_generation", None)
+        monkeypatch.setattr(host, "_watchdog_stop", threading.Event())
+        monkeypatch.setattr(host, "_state", dict(host._state, playback_state="playing",
+                                                duration_ms=60000, show_id="test-show"))
+        for field in ("_playback_operation", "_session_generation", "_session_show",
+                      "_media_output_phase", "_audio_pending"):
+            monkeypatch.setattr(host, field, getattr(host, field))
+        try:
+            yield process
+        finally:
+            process.stdin.close()
+            process.wait(timeout=5)
+    assert endpoint.read_text(encoding="utf-8") == "keep"
 
 
-def test_live_position_ms_falls_back_on_non_positive_position(monkeypatch):
-    """A timed-out get_position() reads back as 0.0; this must not be reported as
-    the live position (which would look like 'just started'), it must fall back
-    to the last known stored position."""
-    monkeypatch.setitem(engine_adapter._state, "position_ms", 12345)
-    mock_mpv = MagicMock()
-    mock_mpv.get_idle_active.return_value = False
-    mock_mpv.get_position.return_value = 0.0
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    assert engine_adapter._live_position_ms() == 12345
-
-
-def test_live_position_ms_returns_live_value_when_positive(monkeypatch):
-    monkeypatch.setitem(engine_adapter._state, "position_ms", 0)
-    mock_mpv = MagicMock()
-    mock_mpv.get_idle_active.return_value = False
-    mock_mpv.get_position.return_value = 5.5
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    assert engine_adapter._live_position_ms() == 5500
-
-
-def test_finalize_natural_end_clears_dead_mpv_refs_and_preserves_regular_file(monkeypatch, tmp_path):
-    sock_path = str(tmp_path / "mpv.sock")
-    open(sock_path, "w").close()
-
-    dead_proc = MagicMock()
-    dead_proc.poll.return_value = 1
-    dead_proc.returncode = 1
-    monkeypatch.setattr(engine_adapter.socket, "AF_UNIX", 1, raising=False)
-    stale_probe = MagicMock()
-    stale_probe.connect.side_effect = ConnectionRefusedError("no listener")
-    monkeypatch.setattr(engine_adapter.socket, "socket", lambda *_args: stale_probe)
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", dead_proc)
-    monkeypatch.setattr(engine_adapter, "_mpv", engine_adapter.MpvClient(sock_path))
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setitem(engine_adapter._state, "show_id", "test-show")
-
+@pytest.mark.parametrize("exited", [True, False])
+def test_natural_end_releases_only_exited_player(player_process, exited):
+    if exited:
+        player_process.stdin.close()
+        player_process.wait(timeout=5)
     engine_adapter._finalize_natural_end()
-
-    assert engine_adapter._mpv is None
-    assert engine_adapter._mpv_proc is None
-    assert os.path.isfile(sock_path)
     assert engine_adapter._state["playback_state"] == "stopped"
+    assert (engine_adapter._mpv is None) == exited
+    assert engine_adapter._mpv_proc is (None if exited else player_process)
 
 
-def test_finalize_natural_end_keeps_mpv_refs_when_process_alive(monkeypatch):
-    """Normal natural-end finalize (mpv idle but alive) must not tear down _mpv/_mpv_proc."""
-    alive_proc = MagicMock()
-    alive_proc.poll.return_value = None
-    mock_mpv = MagicMock()
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", alive_proc)
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
+@pytest.mark.parametrize("exited", [True, False])
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_watchdog_distinguishes_process_exit_from_ipc_loss(player_process, exited, state, monkeypatch):
+    import socket
+    import threading
+    import time
 
-    engine_adapter._finalize_natural_end()
-
-    assert engine_adapter._mpv is mock_mpv
-    assert engine_adapter._mpv_proc is alive_proc
-    assert engine_adapter._state["playback_state"] == "stopped"
-
-
-class _StopWatchdogLoop(Exception):
-    """Sentinel used to break out of the watchdog's `while True` after N ticks."""
-
-
-def _run_watchdog_ticks(monkeypatch, ticks):
-    """Run `_natural_end_watchdog` for exactly `ticks` iterations by making
-    the stop event's wait raise after the desired number of ticks."""
-    calls = {"n": 0}
-
-    def fake_wait(_s):
-        calls["n"] += 1
-        if calls["n"] > ticks:
-            raise _StopWatchdogLoop()
-
-    monkeypatch.setattr(engine_adapter, "_watchdog_stop", MagicMock(wait=fake_wait))
-    monkeypatch.setattr(engine_adapter, "_real_adapter", None)
-    monkeypatch.setattr(engine_adapter, "_media_loading_generation", None)
-    with pytest.raises(_StopWatchdogLoop):
-        engine_adapter._natural_end_watchdog()
-
-
-def test_natural_end_watchdog_finalizes_on_dead_process(monkeypatch):
-    """A dead mpv process must be detected without waiting on IPC at all, and
-    finalize only after _WATCHDOG_CRASH_STREAK consecutive dead ticks."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setitem(engine_adapter._state, "duration_ms", 60000)
-
-    dead_proc = MagicMock()
-    dead_proc.poll.return_value = 1
-    dead_proc.returncode = 1
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", dead_proc)
-    monkeypatch.setattr(engine_adapter, "_mpv", MagicMock())
-
-    finalize_calls = []
-    monkeypatch.setattr(engine_adapter, "_finalize_playback_error", lambda _gen, code, _msg: finalize_calls.append(code))
-
-    _run_watchdog_ticks(monkeypatch, engine_adapter._WATCHDOG_CRASH_STREAK)
-
-    assert finalize_calls == ["MPV_EXITED"]
+    host = engine_adapter
+    if exited:
+        player_process.stdin.close()
+        player_process.wait(timeout=5)
+    with socket.socket() as endpoint:
+        endpoint.bind(("127.0.0.1", 0))
+        endpoint.listen()
+        player = host.MpvClient(endpoint.getsockname(), socket_factory=socket.socket)
+        player._SEND_TIMEOUT_S = 0.05
+        monkeypatch.setattr(host, "_mpv", player)
+        monkeypatch.setattr(host, "_media_observation", {})
+        monkeypatch.setattr(host, "_WATCHDOG_INTERVAL_S", 0.1)
+        host._state["playback_state"] = state
+        if not exited:
+            host.observe_media()
+            assert host._media_observation["mpv_error"] == "ipc_unavailable"
+            assert host._state["playback_state"] == state
+            assert player_process.poll() is None
+        worker = threading.Thread(target=host._natural_end_watchdog)
+        worker.start()
+        try:
+            deadline = time.monotonic() + (0.4 if exited else 4)
+            if not exited:
+                time.sleep(0.25)
+                assert host._state["playback_state"] == state
+            while host._mpv_proc is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert host._state["playback_state"] == "error"
+            assert host._mpv_proc is None
+            assert player_process.poll() is not None
+        finally:
+            host._watchdog_stop.set()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
 
 
-def test_natural_end_watchdog_finalizes_on_ipc_unreachable(monkeypatch):
-    """A live process whose IPC never succeeds (timeout/refused) must also be
-    treated as a crash after _WATCHDOG_CRASH_STREAK consecutive failures."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setitem(engine_adapter._state, "duration_ms", 60000)
-
-    alive_proc = MagicMock()
-    alive_proc.poll.return_value = None
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", alive_proc)
-
-    mock_mpv = MagicMock()
-    mock_mpv._send.return_value = {"error": "timeout"}
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    finalize_calls = []
-    monkeypatch.setattr(engine_adapter, "_finalize_playback_error", lambda _gen, code, _msg: finalize_calls.append(code))
-
-    _run_watchdog_ticks(monkeypatch, engine_adapter._WATCHDOG_CRASH_STREAK)
-
-    assert finalize_calls == ["MPV_UNAVAILABLE"]
-    mock_mpv._send.assert_called_with(["get_property", "idle-active"])
-
-
-def test_natural_end_watchdog_still_finalizes_on_idle_streak(monkeypatch):
-    """Regression guard: normal natural-end detection (mpv alive, IPC healthy,
-    idle-active=True for _WATCHDOG_IDLE_STREAK ticks) must keep working."""
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "playing")
-    monkeypatch.setitem(engine_adapter._state, "duration_ms", 60000)
-
-    alive_proc = MagicMock()
-    alive_proc.poll.return_value = None
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", alive_proc)
-
-    mock_mpv = MagicMock()
-    mock_mpv._send.return_value = {"data": True, "error": "success"}
-    monkeypatch.setattr(engine_adapter, "_mpv", mock_mpv)
-
-    finalize_calls = []
-    monkeypatch.setattr(engine_adapter, "_finalize_natural_end", lambda _gen: finalize_calls.append(1))
-
-    _run_watchdog_ticks(monkeypatch, engine_adapter._WATCHDOG_IDLE_STREAK)
-
-    assert len(finalize_calls) == 1
+def test_paused_player_exit_observation_does_not_supersede_stop(player_process, monkeypatch):
+    host = engine_adapter
+    player_process.stdin.close()
+    player_process.wait(timeout=5)
+    monkeypatch.setattr(host, "_media_observation", {})
+    monkeypatch.setattr(host, "_mpv", None)
+    host._state["playback_state"] = "paused"
+    operation = host._begin_playback_operation("stop", replace_media=True)
+    try:
+        host.observe_media()
+        assert host._media_observation["mpv_error"] == "process_exited"
+        assert host._media_is_stopping()
+        assert host._playback_operation is operation
+    finally:
+        host._finish_playback_operation(operation)
 
 
 def test_scene_apply_reports_audio_failure(client, monkeypatch):

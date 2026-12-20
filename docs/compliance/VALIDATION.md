@@ -46,39 +46,3 @@ Final inventory: **39** uv records (including platform/Python alternatives), **7
 Local `pyserial` lacks a copied license file in its installed metadata; its exact upstream 3.5 BSD original is separately retained under `licenses/pyserial-3.5-BSD-3-Clause.txt`. `light-engine` has no grant recorded in installed metadata. The actual copyright owner/customer license remains R6. The local FastAPI version 0.141.1 differs from locked 0.139.2; this is further evidence that this venv is not the final image SBOM.
 
 Primary-source retrieval used public official URLs through Firecrawl. Successful license/source retrievals returned HTTP 200; the initially attempted GNU GCC exception `.txt` URL returned 404 and was replaced by the pinned GCC repository's `COPYING.RUNTIME`. Text-extraction identities, rather than unverified raw Git bytes, are labeled in source records. No private repository source or media was uploaded. The WLED worker's denied socket download, initial tool-schema error and successful fallback are recorded in WLED_PROVENANCE.md.
-
-## Modified files and ownership
-
-Existing tracked source modified by this audit: **only** `light_engine/effects/coherent_noise.py`, a comment-only change (**5 insertions, 4 deletions**) identifying the public-domain SplitMix64 finalizer. The worker independently compared code with comment lines removed and found no executable difference from audit HEAD.
-
-New authored/prepared files:
-
-- `THIRD_PARTY_NOTICES.md` and `SOURCE_AVAILABILITY.md`.
-- `scripts/compliance/generate_distribution_materials.py` and `tests/test_distribution_materials.py`.
-- `kiosk/public/THIRD_PARTY_NOTICES.txt`; an identical file is present in current ignored `kiosk/dist/THIRD_PARTY_NOTICES.txt` without rebuilding JavaScript. Existing JS/CSS/HTML are unchanged.
-- `docs/compliance/`: plan, open risks, target-evidence guide, WLED comparison, this validation record, governance note, source indexes, original license texts, generated inventory/notices/license copies and artifact identity manifest.
-
-All pre-existing dirty/staged files were preserved. `git diff --cached --shortstat` remains **81 files changed, 856 insertions(+), 348 deletions(-)**, the same staged summary recorded at the start. Newly authored files are intentionally unstaged. The full working-tree `git diff --stat` below includes the user's pre-existing unstaged changes and excludes all untracked audit files:
-
-```text
- AGENTS.md                                 | 11 ++++-
- docs/current/rk3588-bootstrap.md          | 64 ++++++++++++++++++++++++++---
- host_services/engine_adapter.py           |  3 +-
- light_engine/effects/coherent_noise.py    |  9 +++--
- scripts/deploy/rk3588/bootstrap.sh        | 22 +++++-----
- scripts/deploy/rk3588/install-services.sh | 31 ++++++++++++--
- scripts/deploy/rk3588/setup-system.sh     |  4 +-
- scripts/deploy/rk3588/verify-install.sh   | 67 ++++++++++++++++++++++++++++++-
- tests/test_host_service_api.py            | 17 ++++++++
- 9 files changed, 202 insertions(+), 26 deletions(-)
-```
-
-`git diff --stat HEAD` (all pre-existing tracked work plus the single audit comment change): **84 files changed, 1038 insertions(+), 354 deletions(-)**. The original generated Windows snapshot and its hash manifest remain in Git at `178cd5b`. The generator now writes to `artifacts/runs/distribution-materials/` by default. Target release evidence is collected using [TARGET_EVIDENCE.md](TARGET_EVIDENCE.md).
-
-The obsolete generated `.python` notice directory was created during this task. Before removing it, the owner checked its exact resolved absolute path under `docs/compliance/generated/LICENSES/`, rejected reparse points, and verified its expected 69-file count. No user media, cache, environment or prior file was removed.
-
-## Delegation and review evidence
-
-Used direct, non-overlapping read-only workstreams: `engineer` / GPT-6.1 Sol high for WLED history/expression analysis; `worker` / GPT-6 Luna high for runtime dependencies; `worker` / GPT-6 Luna high for firmware/media. Reused runtime worker for its bounded inventory tool. Independent `reviewer` / GPT-6.1 Sol high checked license boundaries, source-offer status and generated identities; no supervisor was needed. Agent elapsed/usage were not measured, so no cost-optimum claim is made.
-
-Review led to two supported document corrections: add certifi/MPL covered-file obligations; condition WLED source duties on actual version/dependency terms. Source-providing requirements and unresolved target facts remain explicit. No whole-application open-source grant was added.

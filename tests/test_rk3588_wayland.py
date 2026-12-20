@@ -21,7 +21,6 @@ def test_mpv_uses_native_wayland_and_immediate_black_window(monkeypatch, tmp_pat
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("XAUTHORITY", raising=False)
-    monkeypatch.setattr(config, "wayland_display_available", lambda: True)
     monkeypatch.setattr(config, "wayland_session_environment", lambda: {
         "XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1",
         "XDG_RUNTIME_DIR": str(tmp_path),
@@ -140,7 +139,7 @@ def test_live_wayland_session_without_connected_display_stays_waiting(monkeypatc
 def test_nonexistent_wayland_socket_is_not_a_display(monkeypatch, tmp_path):
     monkeypatch.setenv("WAYLAND_DISPLAY", "missing-wayland-socket")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    assert config.wayland_display_available() is False
+    assert config.wayland_display_socket() is False
 
 
 def test_failed_session_probe_reports_unknown_and_keeps_idle_session_identity(monkeypatch, tmp_path):
@@ -229,23 +228,6 @@ def test_degenerate_window_retires_current_player_without_replaying(monkeypatch,
     assert engine_adapter._state["playback_state"] == "error"
     assert engine_adapter._session_show is None
     player.play_file.assert_not_called()
-
-
-def test_paused_mpv_ipc_loss_is_reported_without_replaying(monkeypatch):
-    player = MagicMock()
-    player._send.return_value = {"error": "timeout"}
-    monkeypatch.setattr(engine_adapter, "_mpv", player)
-    monkeypatch.setattr(engine_adapter, "_mpv_proc", None)
-    monkeypatch.setattr(engine_adapter, "_detect_video_available", lambda: True)
-    monkeypatch.setitem(engine_adapter._state, "playback_state", "paused")
-    failures = []
-    monkeypatch.setattr(engine_adapter, "_finalize_playback_error",
-                        lambda generation, code, message: failures.append((code, message)))
-
-    engine_adapter.observe_media()
-
-    assert failures and failures[0][0] == "MPV_UNAVAILABLE"
-    assert "ipc_unavailable" in failures[0][1]
 
 
 @pytest.mark.parametrize("playback", ["playing", "paused"])
@@ -478,7 +460,7 @@ with socket.socket(socket.AF_UNIX if use_unix else socket.AF_INET, socket.SOCK_S
     try:
         if answer:
             player = engine_adapter._ensure_mpv()
-            assert player.get_idle_active()
+            assert player._command(["get_property", "idle-active"])["data"] is True
             engine_adapter.shutdown()
             remove_unserved.assert_called_once_with(config.MPV_SOCKET_PATH)
         else:

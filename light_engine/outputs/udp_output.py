@@ -127,10 +127,7 @@ class UdpOutputV2(LightOutput):
 
     def close(self) -> None:
         if self._owns_socket and self._socket is not None:
-            try:
-                self._socket.close()  # type: ignore[attr-defined]
-            except Exception:
-                pass
+            self._close_transport(self._socket)
         self._socket = self._injected_socket
         self._owns_socket = False
         self._open = False

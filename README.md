@@ -13,8 +13,7 @@ Independent ESP32 controllers running WLED receive RGB24 over DDP.
 
 - [Install and run](INSTALL_AND_RUN.md) covers Windows development and offline
   validation. See the [test layers](tests/README.md) before choosing a suite.
-- [Development status](docs/IMPLEMENTATION_PLAN.md) separates implemented
-  behavior, open verification and research proposals.
+- [Documentation](docs/README.md) links to operating guides and API references.
 - [Product requirements 8–54](feature_gap_08-54.md) records delivery scope.
   [Project instructions](AGENTS.md) cover changes to this repository.
 
@@ -46,8 +45,9 @@ The web Kiosk has retired. GNOME session setup and local mpv controls remain.
 The [Show loader](host_services/shows_loader.py) discovers direct program
 folders in `assets/` and applies an optional `data/shows_manifest.json`
 overlay. Supply the media files separately. A playable media file need
-not have a Show. Automatic multi-effect composition for arbitrary media
-remains a research direction.
+not have a Show. Under Follow, media without a Show and routed phone audio
+can drive [Auto Atmosphere](light_engine/auto_atmosphere.py). Authored Shows
+keep their own timeline, including silent lighting intervals.
 
 - [Original Energy Wakeup](assets/energy-wakeup/energy-wakeup.yaml) is the
   protected source. Follow the [candidate selection procedure](docs/acceptance/energy-wakeup-redesign.md)

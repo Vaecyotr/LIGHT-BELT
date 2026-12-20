@@ -4,9 +4,7 @@ Status: active investigation; a corrected 5 V level-shifter baseline is being
 retested before the 30 FPS physical-output gate; updated 2026-07-17.
 
 All physical conclusions in this document are **NOT HARDWARE VERIFIED** unless
-the specific observation is recorded below. This document is an evidence
-ledger, not a replacement for `docs/IMPLEMENTATION_PLAN.md` or the hardware
-acceptance checklist.
+the specific observation is recorded below.
 
 ## Goal and fixed test identity
 
