@@ -882,6 +882,14 @@ Response 字段解释：
 - `NO_ACTIVE_SHOW`（实时模式下无法恢复节目引擎）
 - `INTERNAL_ERROR`
 
+### GET /api/v1/peripherals/{device_id}/power
+
+单独读取照明灯带（`illumination`）或振子（`vibrator`）的控制输出，成功返回 `data.on` 布尔值。设备不属于灯效目标。
+
+### PUT /api/v1/peripherals/{device_id}/power
+
+请求体为 `{"on":true}` 或 `{"on":false}`。成功时返回确认后的输出。控制超时只读回一次，通信失败时不得把未知状态显示为关闭。详见[独立设备 APP 接口](../current/peripherals-app-api.md)。
+
 ### POST /api/v1/lights/set
 
 用途：设置目标灯光的亮度、色温和过渡时间。

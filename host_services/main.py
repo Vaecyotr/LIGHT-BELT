@@ -19,13 +19,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from .config import HOST, PORT, ENABLE_TLS, TLS_CERTFILE, TLS_KEYFILE, MPV_DISPLAY, MPV_XAUTHORITY
-from .config import STATE_PUBLISH_INTERVAL_SECONDS
+from .config import PERIPHERALS, STATE_PUBLISH_INTERVAL_SECONDS
 
 _log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
     try:
+        application.state.peripheral_locks = {name: asyncio.Lock() for name in PERIPHERALS}
         await _disable_dpms()
         await _start_runtime()
         _start_uplink(application)
@@ -139,7 +140,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
 from .routers import auth, status, state, shows, capabilities
 from .routers import playback, lights, effects, audio, scenes, brightness
 from . import ws
-from .routers import control
+from .routers import control, peripherals
 
 app.include_router(control.router)
 app.include_router(control.tablet)
@@ -151,6 +152,7 @@ app.include_router(shows.router)
 app.include_router(capabilities.router)
 app.include_router(playback.router)
 app.include_router(lights.router)
+app.include_router(peripherals.router)
 app.include_router(effects.router)
 app.include_router(audio.router)
 app.include_router(scenes.router)

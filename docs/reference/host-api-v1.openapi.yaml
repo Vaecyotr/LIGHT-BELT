@@ -538,6 +538,73 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "500":
           $ref: "#/components/responses/ErrorResponse"
+  /peripherals/{device_id}/power:
+    get:
+      tags: [Peripherals]
+      summary: 查询输出
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: {type: string, enum: [illumination, vibrator]}
+      responses:
+        "200":
+          description: ESP32 确认的当前输出
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PeripheralPower"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [Peripherals]
+      summary: 设置输出
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: {type: string, enum: [illumination, vibrator]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PeripheralPower"
+      responses:
+        "200":
+          description: ESP32 确认的当前输出
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PeripheralPower"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /lights/set:
     post:
       tags: [Lights]
@@ -910,6 +977,12 @@ components:
               details:
                 field: target_id
   schemas:
+    PeripheralPower:
+      type: object
+      additionalProperties: false
+      required: ["on"]
+      properties:
+        "on": {type: boolean}
     EmptyObject:
       type: object
       additionalProperties: false

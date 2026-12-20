@@ -75,14 +75,12 @@ _FORBIDDEN_INTERNAL_TERMS = (
 
 
 def _documented_operations() -> dict[str, set[str]]:
-    return {
-        path: {method.lower()}
-        for method, path in re.findall(
-            r"^### (GET|POST) (/api/v1/[^\s]+)",
-            _MARKDOWN.read_text(encoding="utf-8"),
-            re.M,
-        )
-    }
+    operations = {}
+    for method, path in re.findall(
+        r"^### (GET|POST|PUT) (/api/v1/[^\s]+)", _MARKDOWN.read_text(encoding="utf-8"), re.M
+    ):
+        operations.setdefault(path, set()).add(method.lower())
+    return operations
 
 
 def _openapi_refs(value):
@@ -112,14 +110,16 @@ def test_documented_rest_paths_match_openapi_and_runtime_routes() -> None:
         f"/api/v1{path}": set(operations)
         for path, operations in document["paths"].items()
     }
-    runtime_operations = {
-        endpoint.path: {method.lower() for method in endpoint.methods if method != "HEAD"}
-        for route in app.routes
-        for endpoint in getattr(getattr(route, "original_router", None), "routes", ())
-        if endpoint.path.startswith("/api/v1/")
-    }
+    runtime_operations = {}
+    for route in app.routes:
+        for endpoint in getattr(getattr(route, "original_router", None), "routes", ()):
+            if endpoint.path.startswith("/api/v1/"):
+                runtime_operations.setdefault(endpoint.path, set()).update(
+                    method.lower() for method in endpoint.methods if method != "HEAD"
+                )
+    assert runtime_operations["/api/v1/peripherals/{device_id}/power"] == {"get", "put"}
 
-    expected = _REST_PATHS | _TABLET_PATHS
+    expected = _REST_PATHS | _TABLET_PATHS | {"/api/v1/peripherals/{device_id}/power"}
     assert set(markdown_operations) == expected
     assert set(openapi_operations) == expected
     assert set(runtime_operations) == expected

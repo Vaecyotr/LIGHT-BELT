@@ -207,6 +207,21 @@ bootstrap 会：
 
 但不会盲目修改 bootloader。若内核仍显示 `00`，应由厂家镜像/bootloader 固化 `CN` 后再验收。
 
+## 独立照明灯带与振子
+
+在 pi 的 `~/.config/light-belt/host.env` 中按设备设置地址。以下为文档示例，请替换为现场各自的 IP 和端口，避免与 WLED、星空灯或另一台外设共用同一目标。
+
+```ini
+LIGHT_BELT_ILLUMINATION_IP=192.0.2.10
+LIGHT_BELT_ILLUMINATION_PORT=80
+LIGHT_BELT_VIBRATOR_IP=192.0.2.11
+LIGHT_BELT_VIBRATOR_PORT=80
+```
+
+每台需要一对配置，端口范围 1–65535。未装设备可省略对应两行。两个有效地址的 IP 和端口都相同时，两台均报配置冲突，Host 不向该地址发送请求。无需修改 WLED 配置。维护窗口内以 pi 执行 `systemctl --user restart light-belt-host.service` 使修改生效，重启会中断当前 Host 服务。逐台按 [APP 接口](peripherals-app-api.md) 先 GET 再开关，核对控制对象与现场接线。若地址填反，Host 无法识别接错的负载。
+
+503 先检查变量，502 检查连接及[设备 HTTP 协议](peripherals-esp32-http.md)，504 检查网络与响应耗时。恢复通信后重新查询。关闭全部灯效不会关闭这些外设。
+
 ## 重复执行
 
 apt、服务安装、Bluetooth cleanup、runtime 生成和 GNOME 设置按幂等思路设计；重复安装不会创建重复服务或路由配置。

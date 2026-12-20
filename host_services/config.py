@@ -9,6 +9,14 @@ import os
 HOST = "0.0.0.0"
 PORT = 8443
 
+PERIPHERALS = ("illumination", "vibrator")
+
+
+def peripheral_address(device_id):
+    prefix = f"LIGHT_BELT_{device_id.upper()}"
+    return os.getenv(f"{prefix}_IP", ""), os.getenv(f"{prefix}_PORT", "")
+
+
 # ── WebSocket ──
 WS_TICKET_EXPIRE_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 5
