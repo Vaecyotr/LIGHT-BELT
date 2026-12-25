@@ -31,7 +31,7 @@ layout:
     - {id: strip_11, type: digital, pixel_count: 10, video_zone: top, direction: forward}
     - {id: strip_12, type: digital, pixel_count: 98, video_zone: top, direction: forward}
     - {id: strip_21, type: digital, pixel_count: 10, video_zone: bottom, direction: forward}
-    - {id: strip_22, type: digital, pixel_count: 94, video_zone: bottom, direction: forward}
+    - {id: strip_22, type: digital, pixel_count: 77, video_zone: bottom, direction: forward}
   digital_nodes:
     - {node_id: 1, host: wled-strip-32.local, port: 4048}
     - {node_id: 2, host: wled-strip-41.local, port: 4048}
