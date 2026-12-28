@@ -225,7 +225,6 @@ def exercise(root, endpoint, shows, adapter, receiver):
         assert rms > 50, rms
         return rms
 
-    assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE", "no graphical session"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
         stale.bind(endpoint)
     invoke_play("covered")
@@ -247,8 +246,28 @@ def exercise(root, endpoint, shows, adapter, receiver):
     assert host.playback_resume()[1] is None
     print("RECOVERED_PAUSED_AUDIO", saved, hear_program(), flush=True)
     audio_pid = host.program_mpv_pid()
-    assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE"
-    assert host.program_mpv_pid() == audio_pid
+    invoke_play("first")
+    assert host.program_mpv_pid() != audio_pid
+    assert inspect(endpoint, "current-vo") == "null"
+    print("HEADLESS_VIDEO_RMS", hear_program(), flush=True)
+    assert host.get_state()["video_available"] is True
+    assert not host.get_status()["display"]["mpv_vo"]
+    invoke_play("silent")
+    start = inspect(endpoint, "time-pos")
+    wait_for(lambda: inspect(endpoint, "time-pos") > start + 0.2, "silent video clock stalled")
+    assert host.playback_pause()[1] is None
+    assert host.playback_seek(4500)[1] is None
+    old = host._mpv_proc
+    old.kill()
+    old.wait(timeout=3)
+    wait_for(lambda: host.program_mpv_pid() not in (old.pid, None)
+             and host._media_output_phase == (host._session_generation, "ready")
+             and not host._playback_operation.pending, "paused video recovery failed")
+    assert inspect(endpoint, "current-vo") == "null"
+    assert inspect(endpoint, "pause") is True
+    assert abs(inspect(endpoint, "time-pos") - 4.5) < 0.3
+    invoke_play("covered")
+    audio_pid = host.program_mpv_pid()
     assert inspect(endpoint, "idle-active") is False
     assert host.playback_pause()[1] is None
     assert host.playback_reset()[1] is None

@@ -10,7 +10,6 @@ import stat
 import struct
 import subprocess
 import threading
-from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -38,12 +37,13 @@ from .config import (
 
 _log = logging.getLogger(__name__)
 
-# 并发播放请求各自持有错误提示。
-play_failure_hint = ContextVar("play_failure_hint", default=None)
-
 
 class MpvUnavailableError(RuntimeError):
     """Raised when mpv cannot be started or an IPC command cannot be confirmed."""
+
+
+class _DisplayUnavailable(MpvUnavailableError):
+    pass
 
 
 def _device_type_from_outputs(enabled_outputs: list[str]) -> str:
@@ -186,6 +186,7 @@ class MpvClient:
         self.peer_pid = None
         self.display_session_id = None
         self.headless = False
+        self.video_disabled = False
 
     _SEND_TIMEOUT_S = 2.0
 
@@ -560,13 +561,13 @@ def _mpv_wayland_size(media: MpvClient) -> tuple[int, int] | None:
 
 def observe_media(*, probe_program_audio=None) -> None:
     """Collect media and graphical facts outside REST and WS request paths."""
-    from .config import uses_wayland
-
     global _degenerate_window_session
-    # 纯音频期间不轮询桌面会话。登录管理器超时会拖住同一任务里的音路确认。
-    audio_only = bool((_session_show or {}).get("_audio_only")) or _standalone()
-    graphical = False if audio_only else _detect_video_available()
     media = _mpv
+    # 无窗口播放不依赖桌面探测，避免登录管理器超时拖住音路确认。
+    no_window = (bool((_session_show or {}).get("_audio_only")) or _standalone()
+                 or (_state["playback_state"] in {"playing", "paused"}
+                     and media is not None and media.headless is True))
+    graphical = False if no_window else _detect_video_available()
     generation = _session_generation
     media_operation = _playback_operation
     observer = _mpv_observer
@@ -593,7 +594,7 @@ def observe_media(*, probe_program_audio=None) -> None:
         ipc = reply.get("error") == "success"
         if not ipc:
             ipc_error = f"unable to observe mpv IPC: {reply.get('error')}"
-        if ipc and not audio_only:
+        if ipc and not no_window:
             window = _mpv_wayland_size(media)
             mpv_vo = window is not None and min(window) > 1
         if ipc and reply.get("data") is False:
@@ -628,10 +629,10 @@ def observe_media(*, probe_program_audio=None) -> None:
         window_session = (generation, media, _display_session_id) if invalid_window else None
         persistent_window = window_session is not None and window_session == _degenerate_window_session
         _degenerate_window_session = window_session
-        if failure is None and graphical and not mpv_vo and not (media.headless is True and not video):
+        if failure is None and graphical and not mpv_vo and media.headless is not True:
             failure = "degenerate_video_window" if invalid_window else "video_output_unavailable"
         _media_observation.update(mpv_ipc=ipc, mpv_vo=mpv_vo, mpv_window=window, mpv_error=failure)
-        _state.update(video_available=video and (not uses_wayland() or (graphical and mpv_vo)),
+        _state.update(video_available=video,
                       audio_available=digital_available or mic_available)
         if _media_is_stopping():
             return
@@ -1837,7 +1838,21 @@ def _discard_mpv(sock: str) -> None:
     _unlink_unserved_socket(sock)
 
 
-def _ensure_mpv(*, audio_only=False) -> MpvClient:
+def _program_player(show):
+    if show.get("_audio_only"):
+        return _ensure_mpv(audio_only=True)
+    if (_mpv is not None and _mpv.headless is True and not _mpv.video_disabled
+            and not _detect_video_available()):
+        return _ensure_mpv(null_video=True)
+    try:
+        return _ensure_mpv()
+    except _DisplayUnavailable as exc:
+        # 只隔离显示输出。IPC、进程归属及媒体错误仍由播放入口处理。
+        _log.warning("Playing video without a window: %s", exc)
+        return _ensure_mpv(null_video=True)
+
+
+def _ensure_mpv(*, audio_only=False, null_video=False) -> MpvClient:
     global _mpv, _mpv_proc, _audio_pending
     from .config import (MPV_SOCKET_PATH, MPV_DISPLAY, MPV_XAUTHORITY, WaylandSessionProbeError, uses_wayland,
                          wayland_display_socket, wayland_session_environment)
@@ -1847,17 +1862,20 @@ def _ensure_mpv(*, audio_only=False) -> MpvClient:
     session_env = None
 
     # 沿用已在显示黑幕的播放器。没有可复用的实例时，音频直接无窗口启动。
-    if not audio_only and _mpv is not None and _mpv.headless:
+    no_window = audio_only or null_video
+    if not audio_only and _mpv is not None and (
+            _mpv.video_disabled is True or _mpv.headless != null_video):
         with _program_audio_lock:
             _discard_mpv(sock)
-    if audio_only:
+    if no_window:
         wayland = False
     previous_session = getattr(_mpv, "display_session_id", None)
     if wayland and ENGINE_ADAPTER == "real" and previous_session is not None:
         try:
             session_env = wayland_session_environment()
         except WaylandSessionProbeError as exc:
-            raise MpvUnavailableError(f"Cannot establish the pi GNOME Wayland session: {exc}") from exc
+            # 已有窗口可由 IPC 单独核实，登录管理器查询失败不能证明窗口失效。
+            _log.warning("Cannot refresh the current Wayland session: %s", exc)
         if session_env and session_env.get("XDG_SESSION_ID") != previous_session:
             with _program_audio_lock:
                 _discard_mpv(sock)
@@ -1887,19 +1905,19 @@ def _ensure_mpv(*, audio_only=False) -> MpvClient:
 
     if not os.path.exists(sock):
         try:
-            session_env = None if audio_only else wayland_session_environment()
+            session_env = None if no_window else wayland_session_environment()
         except WaylandSessionProbeError as exc:
-            raise MpvUnavailableError(f"Cannot establish the pi GNOME Wayland session: {exc}") from exc
+            raise _DisplayUnavailable(f"Cannot establish the pi GNOME Wayland session: {exc}") from exc
         wayland = session_env is not None
-        if uses_wayland() and not wayland and not audio_only:
-            raise MpvUnavailableError("Waiting for the pi GNOME Wayland session environment")
+        if uses_wayland() and not wayland and not no_window:
+            raise _DisplayUnavailable("Waiting for the pi GNOME Wayland session environment")
         try:
             if wayland and not wayland_display_socket(session_env):
-                raise MpvUnavailableError("Waiting for the pi GNOME Wayland session environment")
+                raise _DisplayUnavailable("Waiting for the pi GNOME Wayland session environment")
         except OSError as exc:
-            raise MpvUnavailableError(f"Cannot inspect Wayland socket: {exc}") from exc
-        if ENGINE_ADAPTER == "real" and wayland and not audio_only and not _detect_video_available():
-            raise MpvUnavailableError("Waiting for a connected, configured display")
+            raise _DisplayUnavailable(f"Cannot inspect Wayland socket: {exc}") from exc
+        if ENGINE_ADAPTER == "real" and wayland and not no_window and not _detect_video_available():
+            raise _DisplayUnavailable("Waiting for a connected, configured display")
         _stop_owned_mpv()
         _mpv_proc = None
         with _program_audio_lock:
@@ -1916,12 +1934,15 @@ def _ensure_mpv(*, audio_only=False) -> MpvClient:
         env = os.environ.copy()
         if session_env:
             env.update(session_env)
-        if not wayland and not audio_only:
+        if not wayland and not no_window:
             env.setdefault("DISPLAY", MPV_DISPLAY)
             env.setdefault("XAUTHORITY", MPV_XAUTHORITY)
-        video_options = ["--no-video", "--force-window=no"] if audio_only else [
-            "--fullscreen", "--ontop", "--cursor-autohide=always", "--no-border", "--force-window=immediate",
-        ]
+        if no_window:
+            # null 保留视频轨和媒体时钟，取色仍按 mpv 选中的流读取。
+            video_options = ["--no-video" if audio_only else "--vo=null", "--force-window=no"]
+        else:
+            video_options = ["--fullscreen", "--ontop", "--cursor-autohide=always",
+                             "--no-border", "--force-window=immediate"]
         if wayland:
             video_options.extend(["--vo=gpu", "--gpu-context=wayland"])
         from pathlib import Path as _Path
@@ -1964,7 +1985,8 @@ def _ensure_mpv(*, audio_only=False) -> MpvClient:
     with _program_audio_lock:
         if _mpv is None:
             _mpv = MpvClient(sock)
-            _mpv.headless = audio_only
+            _mpv.headless = no_window
+            _mpv.video_disabled = audio_only
             _audio_pending = True
             if session_env is not None:
                 _mpv.display_session_id = session_env.get("XDG_SESSION_ID")
@@ -1979,7 +2001,7 @@ def _ensure_mpv(*, audio_only=False) -> MpvClient:
                 return size is not None and min(size) > 1
             if not window_ready() and not _wait_until(window_ready):
                 _discard_mpv(sock)
-                raise MpvUnavailableError("mpv IPC is live but fullscreen Wayland video output is not ready")
+                raise _DisplayUnavailable("mpv IPC is live but fullscreen Wayland video output is not ready")
         try:
             if _audio_pending:
                 _mpv.set_volume(_preference("volume"))
@@ -2159,7 +2181,6 @@ def _abort_play(operation, code, reason, mpv, *, clean_aux):
 
 def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, str | None]:
     global _session_show
-    play_failure_hint.set(None)
     with _session_lock:
         request = next(_playback_numbers)
     show = _find_show(show_id)
@@ -2176,12 +2197,6 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
     if start_ms is not None and (start_ms > show["duration_ms"]
                                  or "_show_clock" in show and start_ms == show["duration_ms"]):
         return None, "INVALID_ARGUMENT"
-    if ENGINE_ADAPTER == "real" and _mpv is not None and show.get("media_path") and not show.get("_audio_only"):
-        from .config import uses_wayland
-        if uses_wayland() and not _detect_video_available():
-            play_failure_hint.set("No configured display detected. Connect the display and enable it in GNOME.")
-            return None, "MPV_UNAVAILABLE"
-
     with _session_lock, _lighting_lock:
         if request < _last_user_operation:
             return None, "PLAYBACK_SUPERSEDED"
@@ -2199,8 +2214,7 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
             if _real_adapter is not None:
                 auxiliary_error = _playback_call(operation, _stop_adapter_playback, _real_adapter)
             if show.get("media_path"):
-                mpv = (_playback_call(operation, _ensure_mpv, audio_only=True)
-                       if show.get("_audio_only") else _playback_call(operation, _ensure_mpv))
+                mpv = _playback_call(operation, _program_player, show)
                 _prepare_loaded_player(operation, mpv, show, start_ms)
             elif _mpv is not None:
                 _playback_call(operation, _stop_program_media, _mpv)
@@ -2228,13 +2242,6 @@ def playback_play(show_id: str, start_ms: float | None) -> tuple[dict | None, st
                 code = "MEDIA_NOT_READY"
             elif isinstance(exc, MpvUnavailableError):
                 code = "MPV_UNAVAILABLE"
-                reason = str(exc)
-                if reason == "Waiting for a connected, configured display":
-                    play_failure_hint.set("No configured display detected. Connect the display and enable it in GNOME.")
-                elif "GNOME Wayland session" in reason:
-                    play_failure_hint.set("The GNOME Wayland desktop session is not ready.")
-                elif "fullscreen Wayland video output" in reason:
-                    play_failure_hint.set("mpv started but the fullscreen video output is not ready.")
             else:
                 code = "ENGINE_UNAVAILABLE"
             _log.warning("Could not start playback: %s", exc)
@@ -3089,7 +3096,7 @@ def _recover_player(generation, previous):
     def restart():
         with _program_audio_lock:
             _discard_mpv(MPV_SOCKET_PATH)
-        return _ensure_mpv(audio_only=show.get("_audio_only", False))
+        return _program_player(show)
 
     try:
         try:

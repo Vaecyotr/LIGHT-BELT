@@ -809,21 +809,19 @@ def test_tablet_state_paths(client):
     assert {"bluetooth", "speaker", "video"} <= controls.keys()
 
 
-def test_tablet_play_reports_display_reason_without_leaking_other_errors(client, monkeypatch):
-    def fail():
-        raise engine_adapter.MpvUnavailableError(reason)
+def test_tablet_play_reports_ipc_failure_without_exposing_paths(client, monkeypatch, tmp_path):
+    from host_services import config
 
-    monkeypatch.setattr(engine_adapter, "_ensure_mpv", fail)
-    for reason, expected in [
-        ("Waiting for a connected, configured display", "No configured display"),
-        ("Waiting for the pi GNOME Wayland session environment", "GNOME Wayland"),
-        ("internal /private/path", "Host service log"),
-    ]:
-        response = client.post("/api/v1/playback/play", json={"show_id": "test-show", "start_position_ms": 0})
-        assert response.status_code == 503
-        error = response.json()["error"]
-        assert error["code"] == "MPV_UNAVAILABLE"
-        assert expected in error["message"] and "/private/path" not in error["message"]
+    blocked = tmp_path / "private-player-directory"
+    blocked.write_text("occupied", encoding="utf-8")
+    monkeypatch.setattr(config, "MPV_SOCKET_PATH", str(blocked / "mpv.sock"))
+    monkeypatch.setattr(engine_adapter, "_mpv", None)
+    monkeypatch.setattr(engine_adapter, "_mpv_proc", None)
+    response = client.post("/api/v1/playback/play", json={"show_id": "test-show", "start_position_ms": 0})
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "MPV_UNAVAILABLE"
+    assert "Host service log" in error["message"] and blocked.name not in response.text
 
 
 @pytest.mark.parametrize("state", ["idle", "stopped"])

@@ -6,6 +6,7 @@ from host_services import engine_adapter as host
 
 
 class MpvAudio:
+    headless = True
     peer_pid = 42
 
     def __init__(self):

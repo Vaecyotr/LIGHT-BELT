@@ -361,7 +361,10 @@ def test_failed_v1_play_preserves_manual_lights_on_disk(monkeypatch, tmp_path, v
     from host_services.managed_adapter import ManagedAdapter
     from host_services.wled_brightness import WledManagement
 
-    endpoint = str(tmp_path / "mpv.sock")
+    # 无显示器允许起播。用真实的 IPC 目录冲突触发播放器失败。
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("occupied", encoding="utf-8")
+    endpoint = str(blocked / "mpv.sock")
     monkeypatch.setenv("MPV_GPU_CONTEXT", "wayland")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(config, "MPV_SOCKET_PATH", endpoint)

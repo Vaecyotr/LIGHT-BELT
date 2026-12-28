@@ -14,7 +14,9 @@ systemctl --user show light-belt-host.service -p MainPID -p NRestarts
 curl --fail http://127.0.0.1:8443/api/v1/status
 ```
 
-在仍未接屏的情况下建立 GNOME Wayland 会话。默认软件验收应继续通过，带 `--require-wayland` 的检查应报告显示条件未满足。再接显示器，等待黑幕与 IPC 验收通过，核对 Host 的 `MainPID`。
+接通扬声器和灯带，保持 HDMI 未连接。用 APP 分别点播带音轨和无音轨的视频，核对媒体进度、原声、视频取色和配套 Show 的时间标记。暂停、跳转、继续和换片后核对当前帧与灯色，确认无旧帧重放。选中视频轨时 `video_available=true`，无画面窗口时 `display.mpv_vo=false`。用同一素材在接屏开机后复核相同时间点的声音、颜色、编排及全屏画面。运行中 HDMI 热插拔不在验收范围。
+
+在仍未接屏的情况下建立 GNOME Wayland 会话，重复无屏点播。默认软件验收应继续通过，带 `--require-wayland` 的检查应报告显示条件未满足。停止播放后接屏重新开机，等待黑幕与 IPC 验收通过，核对 Host 的 `MainPID`。
 
 ```bash
 cd /home/pi/LIGHT-BELT

@@ -18,7 +18,6 @@ def play(body: PlayRequest, request: Request):
             return error(request, err, "The managed lighting engine is unavailable", 503)
         elif err == "MPV_UNAVAILABLE":
             return error(request, err,
-                         engine_adapter.play_failure_hint.get() or
                          "mpv could not start or confirm playback. Check the Host service log.",
                          503)
         else:

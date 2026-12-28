@@ -11,7 +11,7 @@ import tempfile
 import time
 import wave
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,6 +38,7 @@ SILENCE_END = 40
 AFTER_MARKER_MS = (MARKER + 3) * 1000
 MEDIA_RATE = 44100
 FAULT = os.environ.get("LIGHT_BELT_AV_NEGATIVE")
+HEADLESS = os.environ.get("LIGHT_BELT_AV_HEADLESS") == "1"
 
 
 def tone(path, cues, *, duration=DURATION):
@@ -181,10 +182,14 @@ class Receiver:
                     self.latest[name] = (tuple(packet[10:13]), time.monotonic())
                     self.recent.append((name, self.latest[name][0]))
 
-    def require(self, audio, video, label, *, seconds=7):
+    def require(self, audio, video, label, *, seconds=7, silent=None):
         def matched():
             self.observe()
             self.sample()
+            # 低频与静音都可能产生蓝色，不能仅凭颜色断定音源已切换。
+            if silent is not None and self.adapter.status.get("audio", {}).get("silent") is not silent:
+                self.latest.clear()
+                return None
             audio_data = self.latest.get("audio_ddp")
             fusion = self.latest.get("fusion_ddp")
             video_data = self.latest.get("video_ddp")
@@ -363,6 +368,13 @@ async def exercise(root, endpoint, adapter, sockets, shows):
             pcm = assert_frequency(selected, HIGH)
             frame = frames.require("high", "high", "EXTERNAL")
             assert adapter.status["audio"]["effective"] == "file", adapter.status
+            if HEADLESS:
+                assert config.wayland_session_environment() is None
+                state = host.get_state()
+                assert state["video_available"], state
+                display_status = host.get_status()["display"]
+                assert not display_status["mpv_vo"], display_status
+                assert inspect(endpoint, "current-vo") == "null"
             print_sample("external", frame, pcm=pcm, elapsed=time.monotonic() - start)
             pid = host.program_mpv_pid()
             sender = adapter.sender
@@ -396,6 +408,15 @@ async def exercise(root, endpoint, adapter, sockets, shows):
             assert inspect(endpoint, "time-pos") == paused
             assert host.playback_resume()[1] is None
             frames.require("high", "low", "RESUME")
+            if HEADLESS:
+                assert MARKER < frame["media_s"] < SILENCE_START, frame
+                invoke_play("embedded", (MARKER - 8) * 1000)
+                before = frames.require("low", "high", "HEADLESS_BEFORE_MARKER")
+                assert before["media_s"] < MARKER, before
+                after = frames.require("high", "low", "HEADLESS_AFTER_MARKER", seconds=10)
+                assert MARKER - .15 <= after["media_s"] < SILENCE_START, after
+                print_sample("headless_natural_marker", after, before=before,
+                             pcm=assert_frequency(wait_for(program_target, "marker route"), HIGH))
             invoke_play("fallback", 500)
             assert all(not t.get("external") for t in inspect(endpoint, "track-list") if t.get("selected"))
             frames.require("low", "high", "FAILED_EXTERNAL")
@@ -422,8 +443,14 @@ async def exercise(root, endpoint, adapter, sockets, shows):
             print_sample("shifted_external", frame, pcm=assert_frequency(wait_for(program_target, "shifted route"), LOW))
             assert adapter.status["audio"]["effective"] == "program_pcm"
             invoke_play("short", AFTER_MARKER_MS)
+            # 前一节目也输出蓝色，先确认短音轨已切换并结束，再采集新的 DDP。
+            def sidecar_ended():
+                observe()
+                audio = adapter.status.get("audio", {})
+                return audio.get("effective") == "file" and audio.get("silent")
+
+            wait_for(sidecar_ended, lambda: f"SIDECAR_EOF: {adapter.status}")
             frames.require("low", "low", "SIDECAR_EOF")
-            assert adapter.status["audio"]["effective"] == "file" and adapter.status["audio"]["silent"]
 
         await asyncio.to_thread(observe_initial_sources)
         for phone, frequency in (("A", LOW), ("B", PHONE_B)):
@@ -444,7 +471,7 @@ async def exercise(root, endpoint, adapter, sockets, shows):
             routed = await system.set_speaker(phone)
             assert routed["status"] == "routed", routed
             target = system.snapshot()["digital_target"]
-            frame = await asyncio.to_thread(frames.require, color, "low", f"PHONE_{phone}")
+            frame = await asyncio.to_thread(frames.require, color, "low", f"PHONE_{phone}", silent=False)
             pcm = await asyncio.to_thread(assert_frequency, target, frequency)
             print_sample(f"phone_{phone}", frame, pcm=pcm, elapsed=frame["frame_at"] - start)
             assert inspect(endpoint, "time-pos") > before and inspect(endpoint, "mute") is True
@@ -459,7 +486,7 @@ async def exercise(root, endpoint, adapter, sockets, shows):
                 assert time.monotonic() < deadline, system.snapshot()["speaker"]
                 await asyncio.sleep(.1)
         await release()
-        await asyncio.to_thread(frames.require, "low", "low", "RELEASE_USER_MUTE")
+        await asyncio.to_thread(frames.require, "low", "low", "RELEASE_USER_MUTE", silent=True)
         assert inspect(endpoint, "mute") is True
         assert adapter.status["audio"]["silent"] is True, adapter.status
         assert host.audio_set(None, False, 0)[1] is None
@@ -486,7 +513,7 @@ async def exercise(root, endpoint, adapter, sockets, shows):
         await asyncio.to_thread(recorder_recovery)
 
         assert host.playback_seek((SILENCE_START + 1) * 1000)[1] is None
-        frame = await asyncio.to_thread(frames.require, "low", "low", "NATURAL_SILENCE")
+        frame = await asyncio.to_thread(frames.require, "low", "low", "NATURAL_SILENCE", silent=True)
         assert adapter.status["audio"]["effective"] == "program_pcm" and adapter.status["audio"]["silent"]
         assert inspect(endpoint, "mute") is False
         print_sample("natural_silence", frame,
@@ -540,6 +567,7 @@ def main():
         host._real_adapter = adapter
         host.MANAGED_PULSE_AUDIO = True
         host.ENGINE_ADAPTER = "real"
+        host.VIDEO_DETECT_ENABLED = True
         host.ENGINE_PROFILE_PATH = str(profile)
         _, _, host._devices = host._load_layout_vocab()
         host._shows = list(shows.values())
@@ -560,14 +588,22 @@ def main():
                 return last_file
             return target
 
-        with patch.object(config, "MPV_SOCKET_PATH", endpoint), patch.object(config, "uses_wayland", lambda: True), \
+        display_environment = {"MPV_GPU_CONTEXT": "wayland"}
+        display = compositor(root, 800, 600)
+        if HEADLESS:
+            runtime = root / "no-display"
+            runtime.mkdir(mode=0o700)
+            display_environment |= {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": ""}
+            display = nullcontext()
+
+        with patch.object(config, "MPV_SOCKET_PATH", endpoint), \
                 patch.object(host, "_lighting_audio_target", wrong_source if FAULT in {"source", "stale"} else choose), \
-                patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}"}), compositor(root, 800, 600):
+                patch.dict(os.environ, {"PATH": f"{root}:{os.environ['PATH']}", **display_environment}), display:
             try:
                 asyncio.run(exercise(root, endpoint, adapter, sockets, shows))
             finally:
                 host.shutdown()
-    print("AV_SOURCE_AND_DDP_PASS; NOT HARDWARE VERIFIED")
+    print("AV_SOURCE_AND_DDP_PASS; NOT HARDWARE VERIFIED", f"headless={HEADLESS}")
 
 
 if __name__ == "__main__":

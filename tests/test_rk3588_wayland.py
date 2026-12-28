@@ -482,6 +482,7 @@ def test_program_audio_binds_owned_pulse_input_and_reconciles_stream_restore(mon
     from types import SimpleNamespace
 
     class Player:
+        headless = False
         peer_pid = 42
 
         def __init__(self):
