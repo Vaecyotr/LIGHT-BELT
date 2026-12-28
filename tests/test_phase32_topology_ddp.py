@@ -182,6 +182,9 @@ def test_ddp_does_not_apply_udp_v3_chunk_payload_minimum() -> None:
 def test_current_profile_plus_one_node_requires_only_profile_data() -> None:
     config = Config(PROFILE)
     data = deepcopy(config.to_dict())
+    original_nodes = data["layout"]["digital_nodes"]
+    new_id = max(node["node_id"] for node in original_nodes) + 1
+    expected_count = len(original_nodes) + 1
     data["layout"]["strips"].append(
         {
             "id": "strip_extra",
@@ -193,14 +196,14 @@ def test_current_profile_plus_one_node_requires_only_profile_data() -> None:
     )
     data["layout"]["digital_nodes"].append(
         {
-            "node_id": 10,
+            "node_id": new_id,
             "host": "wled-strip-extra.local",
             "port": 4048,
         }
     )
     data["layout"]["digital_outputs"].append(
         {
-            "node_id": 10,
+            "node_id": new_id,
             "output_id": 1,
             "gpio": 16,
             "strip_id": "strip_extra",
@@ -212,7 +215,7 @@ def test_current_profile_plus_one_node_requires_only_profile_data() -> None:
     config._data = data
     layout = Layout.from_config(config)
 
-    assert len(layout.digital_nodes) == 10
+    assert len(layout.digital_nodes) == expected_count
     assert layout.digital_nodes[-1].pixel_count == 17
     assert layout.digital_outputs[-1].pixel_count == 17
     assert "total_strips" not in data["layout"]
@@ -227,19 +230,22 @@ def test_current_profile_plus_one_node_requires_only_profile_data() -> None:
 
 def test_resolver_accepts_current_profile_plus_one_node(tmp_path: Path) -> None:
     profile = yaml.safe_load(PROFILE.read_text(encoding="utf-8"))
+    original_nodes = profile["layout"]["digital_nodes"]
+    new_id = max(node["node_id"] for node in original_nodes) + 1
+    expected_count = len(original_nodes) + 1
     profile["layout"]["strips"].append(
         {"id": "strip_extra", "type": "digital", "pixel_count": 17}
     )
     profile["layout"]["digital_nodes"].append(
         {
-            "node_id": 10,
+            "node_id": new_id,
             "host": "wled-strip-extra.local",
             "port": 4048,
         }
     )
     profile["layout"]["digital_outputs"].append(
         {
-            "node_id": 10,
+            "node_id": new_id,
             "output_id": 1,
             "gpio": 16,
             "strip_id": "strip_extra",
@@ -249,8 +255,8 @@ def test_resolver_accepts_current_profile_plus_one_node(tmp_path: Path) -> None:
     output = tmp_path / "runtime" / "profile.yaml"
     template.write_text(yaml.safe_dump(profile), encoding="utf-8")
     addresses = {
-        resolve_nodes.mdns_name(item["strip_id"]): f"192.0.2.{item['node_id']}"
-        for item in profile["layout"]["digital_outputs"]
+        item["host"]: f"192.0.2.{item['node_id']}"
+        for item in profile["layout"]["digital_nodes"]
     }
 
     disabled = resolve_nodes.resolve_profile(
@@ -261,7 +267,7 @@ def test_resolver_accepts_current_profile_plus_one_node(tmp_path: Path) -> None:
 
     resolved = yaml.safe_load(output.read_text(encoding="utf-8"))
     assert disabled == 0
-    assert len(resolved["layout"]["digital_nodes"]) == 10
+    assert len(resolved["layout"]["digital_nodes"]) == expected_count
 
 
 @pytest.mark.parametrize(

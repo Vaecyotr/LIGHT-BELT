@@ -316,7 +316,7 @@ def test_lights_set_with_color(client):
     assert data["color"] == {"r": 100, "g": 200, "b": 50}
 
 
-def test_v1_play_start_and_stop_clear_scene_and_reset_brightness(client, monkeypatch):
+def test_v1_play_clears_scene_and_retains_brightness(client, monkeypatch):
     monkeypatch.setitem(engine_adapter._state, "scene_id", "previous")
     engine_adapter._preferences.save(brightness=0.1)
     monkeypatch.setattr(engine_adapter, "_shows", [{
@@ -334,7 +334,7 @@ def test_v1_play_start_and_stop_clear_scene_and_reset_brightness(client, monkeyp
     assert r.json()["data"]["playback_state"] == "playing"
     state = client.get("/api/v1/state").json()["data"]
     assert state["scene_id"] is None
-    assert state["brightness_scale"] == pytest.approx(0.5)
+    assert state["brightness_scale"] == pytest.approx(0.1)
     stopped = client.post("/api/v1/playback/stop")
     assert stopped.status_code == 200
     assert stopped.json()["data"]["playback_state"] == "stopped"

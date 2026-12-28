@@ -55,6 +55,9 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], check=True, timeout=30)
 
 
+OBSERVATION_STRIPS = {"audio_ddp": "strip_32", "fusion_ddp": "strip_12", "video_ddp": "strip_22"}
+
+
 def fixtures(root):
     base = root / "picture.mp4"
     embedded, external = root / "embedded.wav", root / "external.wav"
@@ -79,17 +82,17 @@ def fixtures(root):
     bad.write_text("not audio")
     show = root / "analysis.yaml"
     color_sources = (
-        ("strip_32", {"type": "dominant_frequency_palette", "frequency_min_hz": LOW,
+        (OBSERVATION_STRIPS["audio_ddp"], {"type": "dominant_frequency_palette", "frequency_min_hz": LOW,
                       "frequency_max_hz": HIGH, "palette": [[0, 0, 1], [1, 0, 0]],
                       "fallback": [0, 1, 0]}),
-        ("strip_22", {"type": "video_average", "fallback": [0, 1, 0]}),
+        (OBSERVATION_STRIPS["video_ddp"], {"type": "video_average", "fallback": [0, 1, 0]}),
     )
     cues = [{"id": target, "start": 0, "end": DURATION,
              "target": {"type": "digital_strip", "id": target},
              "effect": {"mode": "fixed", "id": "static", "params": {}},
              "color_source": colors} for target, colors in color_sources]
     cues.append({"id": "fusion", "start": 0, "end": DURATION,
-                 "target": {"type": "digital_strip", "id": "strip_12"},
+                 "target": {"type": "digital_strip", "id": OBSERVATION_STRIPS["fusion_ddp"]},
                  "effect": {"mode": "fixed", "id": "video_audio_fusion",
                             "params": {"video_weight": .65, "audio_weight": .5, "treble_limit": 0.0}},
                  "color": {"mode": "effect_default"}})
@@ -515,7 +518,9 @@ def main():
         root = Path(directory)
         endpoint = str(root / "mpv.sock")
         sockets, destinations = {}, {}
-        observation_nodes = {"audio_ddp": 1, "fusion_ddp": 4, "video_ddp": 5}
+        template = yaml.safe_load(config.WLED_TEMPLATE_PROFILE.read_text(encoding="utf-8"))
+        routes = {route["strip_id"]: route["node_id"] for route in template["layout"]["digital_outputs"]}
+        observation_nodes = {name: routes[strip] for name, strip in OBSERVATION_STRIPS.items()}
         port = 0
         for name, node in observation_nodes.items():
             udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))

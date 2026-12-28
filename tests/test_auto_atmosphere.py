@@ -157,13 +157,14 @@ def test_production_layout_is_complete_and_keeps_picture_edge_order():
     from light_engine.auto_atmosphere import AutoAtmosphere
 
     profile = Path(__file__).resolve().parents[1] / "config/profiles/rk3588-host-service.yaml"
-    renderer = AutoAtmosphere(Layout.from_config(Config(profile)))
+    layout = Layout.from_config(Config(profile))
+    renderer = AutoAtmosphere(layout)
     red, blue = (1, 0, 0), (0, 0, 1)
     video = VideoFeatures(0, (0.5, 0, 0.5), red, edge_profiles={"right": (red, blue)})
     frame = _render(renderer, EffectContext(1, 0.03, video_features=video))
     assert {key: len(value) for key, value in frame.items()} == {
-        "strip_11": 10, "strip_21": 10, "strip_31": 10, "strip_41": 10,
-        "strip_12": 75, "strip_22": 75, "strip_32": 19, "strip_43": 35, "strip_44": 35,
+        strip.id: strip.pixel_count for strip in layout.strips
     }
-    first, last = frame["strip_41"][0], frame["strip_41"][-1]
+    edge = next(strip.id for strip in layout.strips if strip.video_zone == "right" and strip.pixel_count > 1)
+    first, last = frame[edge][0], frame[edge][-1]
     assert first[0] > first[2] and last[2] > last[0]

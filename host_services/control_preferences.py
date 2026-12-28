@@ -60,6 +60,14 @@ class ControlPreferences:
     def _restore_valid_fields(self, stored):
         invalid = []
         for key in self.data.keys() & stored.keys():
+            if key == "targets" and isinstance(stored[key], dict):
+                # 单条退役或损坏不能抹掉其余仍有效的手动目标。
+                for strip, target in stored[key].items():
+                    try:
+                        self.data[key].update(self._normalize_field(key, {strip: target}))
+                    except ValueError:
+                        invalid.append(f"targets.{strip}")
+                continue
             try:
                 self.data[key] = self._normalize_field(key, stored[key])
             except ValueError:
@@ -127,6 +135,16 @@ class ControlPreferences:
         if not valid:
             raise ValueError(f"Invalid control preference: {key}")
         return value
+
+    def apply_controls(self, **changes):
+        # 本次音量、静音和亮度先作用于运行中的设备，持久化错误单独公开。
+        with self.lock:
+            try:
+                self.save(**changes)
+            except OSError:
+                self.data.update(changes)
+                if "muted" in changes:
+                    self.audio_recovery_required = False
 
     def save(self, **changes):
         with self.lock:

@@ -227,7 +227,7 @@ class WledManagement:
                 try:
                     matches = snapshot is not None and _matches(snapshot, request.scale)
                 except (KeyError, TypeError):
-                    continue
+                    matches = False
                 if not matches:
                     request.attempt = dict(
                         attempt, confirmed=False, mismatch="WLED state no longer confirmed",

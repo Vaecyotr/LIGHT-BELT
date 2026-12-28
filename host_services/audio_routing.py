@@ -11,7 +11,9 @@ import re
 import shlex
 from typing import Any
 
-from .bluetooth import AudioInfrastructureUnavailable, AudioPolicyConflict, BackendUnavailable
+from .bluetooth import (
+    AudioInfrastructureUnavailable, AudioObservationUnavailable, AudioPolicyConflict, BackendUnavailable,
+)
 
 
 def pulse_volume_positive(item: dict[str, Any]) -> bool:
@@ -39,6 +41,7 @@ class PulseAudioRouter:
         self._watch_callback = None
         self._generation = 0
         self._route_graph_revision = 0
+        self._output_revision = 0
         self._stream_change_revision = 0
         self._flow_generations: dict[tuple[str, int], int] = {}
         self._flow_generation_counter = itertools.count(1)
@@ -47,6 +50,12 @@ class PulseAudioRouter:
     def generation(self) -> int:
         """Return the observed PulseAudio server incarnation."""
         return self._generation
+
+    @property
+    def output_revision(self) -> tuple[int, int] | None:
+        if self._watch_process is None or self._watch_process.returncode is not None:
+            return None
+        return self.generation, self._output_revision
 
     def flow_generation(self, kind: str, index: int) -> int:
         """Return the observed lifecycle generation of one PA stream index."""
@@ -59,6 +68,7 @@ class PulseAudioRouter:
         )
         if match:
             action, kind, index = match.groups()
+            self._output_revision += 1
             if action in {"new", "remove"} and kind in {"sink", "sink-input", "source-output", "source", "module"}:
                 self._route_graph_revision += 1
             if action == "change" and kind in {"sink-input", "source-output"}:
@@ -187,7 +197,8 @@ class PulseAudioRouter:
                 stderr.decode(errors="replace").strip()
                 or stdout.decode(errors="replace").strip()
             )
-            raise BackendUnavailable(message or f"pactl {' '.join(args)} failed")
+            error = AudioObservationUnavailable if "list" in args or "get-default-sink" in args else BackendUnavailable
+            raise error(message or f"pactl {' '.join(args)} failed")
         return stdout.decode(errors="replace")
 
     async def open(self, source: str, sink: str, *, device_id: str) -> dict[str, Any]:

@@ -1,19 +1,21 @@
 """Exercise the read-only preflight without a running audio server or adapter."""
 
 import os
+import shutil
 import subprocess
 
 import pytest
 
 from tests.test_update_transaction import BASH
+from tests.test_rk3588_bluetooth_deployment import DEPLOY, prepare_pairing_check
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("managed", 0), ("automatic", 1), ("duplicate", 1),
+    ("managed", 0), ("rejected-repair", 1), ("automatic", 1), ("duplicate", 1),
     ("single-owned", 0), ("double-owned", 1),
     ("foreign-loopback", 1), ("wrong-sink", 1), ("pipewire", 1), ("old-agent", 1),
 ])
-def test_preflight_requires_exclusive_native_rt5616(case, expected):
+def test_preflight_requires_exclusive_native_rt5616(tmp_path, case, expected):
     assert BASH, "set LIGHT_BELT_BASH to the Git Bash executable"
     script = r'''
 set -eu
@@ -44,8 +46,14 @@ pactl() {
         *) echo "Unexpected PA operation: $*" >&2; exit 90 ;;
     esac
 }
-source scripts/deploy/rk3588/check-managed-audio.sh
+source ./check-managed-audio.sh
 '''
-    env = {**os.environ, "CASE":case, "LIGHT_BELT_AUDIO_SINK":""}
-    result = subprocess.run([BASH,"-c",script],env=env,capture_output=True,timeout=20)
+    shutil.copy2(DEPLOY / "check-managed-audio.sh", tmp_path)
+    config = prepare_pairing_check(tmp_path, "never" if case == "rejected-repair" else "confirm")
+    env = {**os.environ, "CASE": case, "LIGHT_BELT_AUDIO_SINK": "", "LIGHT_BELT_BLUEZ_CONFIG": config}
+    result = subprocess.run([BASH, "-c", script], cwd=tmp_path, env=env, capture_output=True, timeout=20)
+    if case == "rejected-repair":
+        assert b"FAIL BlueZ pairing policy" in result.stderr
+    else:
+        assert b"PASS BlueZ pairing policy" in result.stdout
     assert result.returncode == expected, (result.stdout,result.stderr)

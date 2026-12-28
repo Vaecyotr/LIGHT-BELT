@@ -5,6 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from shutil import copyfile
 
+import pytest
+import yaml
+
 from light_engine.config import Config
 from light_engine.mapping import Layout, PhysicalMapping
 from light_engine.models import DigitalStrip, PixelFrame
@@ -12,45 +15,47 @@ from light_engine.outputs.ddp_output import DdpOutput
 from scripts.runtime.resolve_nodes import resolve_profile
 
 
-def test_generated_production_ddp_reverses_only_strips_43_and_44(
-    tmp_path: Path,
-) -> None:
-    # Each RGB triple identifies both its strip and its position. A uniform
-    # fill, endpoint-only check, or a second reversal cannot satisfy this.
-    pixel_counts = {
-        "strip_11": 10, "strip_12": 75, "strip_21": 10,
-        "strip_22": 75, "strip_31": 10, "strip_32": 19,
-        "strip_41": 10, "strip_43": 35, "strip_44": 35,
-    }
+@pytest.mark.parametrize("alternate", [False, True])
+def test_generated_production_ddp_matches_each_physical_route(tmp_path: Path, alternate: bool) -> None:
+    template = Path("config/profiles/rk3588-host-service.yaml")
+    data = yaml.safe_load(template.read_text(encoding="utf-8"))
+    raw = data["layout"]
+    if alternate:
+        # 非连续节点、交换映射、跨包反向和不同路数。
+        raw["strips"] = [
+            {"id": "strip_a", "type": "digital", "pixel_count": 493, "video_zone": "top"},
+            {"id": "strip_b", "type": "digital", "pixel_count": 7, "video_zone": "left"},
+        ]
+        raw["video_zone_map"] = {"top": ["strip_a"], "left": ["strip_b"]}
+        raw["digital_nodes"] = [
+            {"node_id": 7, "host": "wled-strip-a.local", "port": 4048},
+            {"node_id": 3, "host": "wled-strip-b.local", "port": 4048},
+        ]
+        raw["digital_outputs"] = [
+            {"node_id": 3, "output_id": 1, "gpio": 16, "strip_id": "strip_a", "direction": "reverse"},
+            {"node_id": 7, "output_id": 1, "gpio": 16, "strip_id": "strip_b", "direction": "forward"},
+        ]
+        template = tmp_path / "alternate.yaml"
+        template.write_text(yaml.safe_dump(data), encoding="utf-8")
+    addresses = {n["host"]: f"192.0.2.{i}" for i, n in enumerate(raw["digital_nodes"], 1)}
+    assert len(addresses) == len(raw["digital_nodes"]) > 0
     source_rgb = {
-        strip_id: [(int(strip_id[6:]), index, 255 - index)
-                   for index in range(count)]
-        for strip_id, count in pixel_counts.items()
-    }
-    expected_rgb = {
-        strip_id: [(int(strip_id[6:]), index, 255 - index)
-                   for index in (range(count - 1, -1, -1)
-                                 if strip_id in {"strip_43", "strip_44"}
-                                 else range(count))]
-        for strip_id, count in pixel_counts.items()
+        strip["id"]: [(i, index >> 8, index & 255) for index in range(strip["pixel_count"])]
+        for i, strip in enumerate(raw["strips"], 1)
     }
 
     def resolve(command: list[str], _timeout: int) -> str:
-        hostname = command[-1]
-        label = hostname.removeprefix("wled-strip-").removesuffix(".local")
-        return f"{hostname} 192.0.2.{label}\n"
+        return f"{command[-1]} {addresses[command[-1]]}\n"
 
     for name in ("system.yaml", "layout.yaml", "effects.yaml", "outputs.yaml"):
         copyfile(Path("config") / name, tmp_path / name)
     runtime_profile = tmp_path / "runtime" / "directions.yaml"
     try:
-        assert resolve_profile(
-            Path("config/profiles/rk3588-host-service.yaml"), runtime_profile, resolve,
-        ) == 0
+        assert resolve_profile(template, runtime_profile, resolve) == 0
         Config.reset()
         layout = Layout.from_config(Config(runtime_profile))
-        assert {strip.id: strip.direction for strip in layout.strips} == {
-            strip_id: "forward" for strip_id in pixel_counts
+        assert {s.id: s.direction for s in layout.strips} == {
+            s["id"]: s.get("direction", "forward") for s in raw["strips"]
         }
         logical = PixelFrame(
             timestamp=4.0,
@@ -76,16 +81,22 @@ def test_generated_production_ddp_reverses_only_strips_43_and_44(
         finally:
             output.close()
 
-        # Check complete real encoder output, including PUSH, sequence, RGB24,
-        # display ID, channel offset and length, independently of encoder helpers.
-        expected = {
-            (f"192.0.2.{strip_id[6:]}", 4048): (
-                bytes((0x41, 9, 0x0B, 1, 0, 0, 0, 0, 0, len(pixels) * 3))
-                + bytes(channel for pixel in pixels for channel in pixel)
-            )
-            for strip_id, pixels in expected_rgb.items()
-        }
-        assert len(datagrams) == 9
-        assert {address: packet for packet, address in datagrams} == expected
+        destinations = {n["node_id"]: (addresses[n["host"]], n["port"]) for n in raw["digital_nodes"]}
+        assert {address for _, address in datagrams} == set(destinations.values())
+        for route in raw["digital_outputs"]:
+            pixels = source_rgb[route["strip_id"]]
+            if route.get("direction", "forward") == "reverse":
+                pixels = pixels[::-1]
+            expected = bytes(channel for pixel in pixels for channel in pixel)
+            address = destinations[route["node_id"]]
+            packets = [packet for packet, target in datagrams if target == address]
+            payload = bytearray()
+            for index, packet in enumerate(packets):
+                assert packet[:4] == bytes((0x41 if index == len(packets)-1 else 0x40,
+                                            (8 + index) % 15 + 1, 0x0B, 1))
+                assert int.from_bytes(packet[4:8], "big") == len(payload)
+                assert int.from_bytes(packet[8:10], "big") == len(packet) - 10 > 0
+                payload.extend(packet[10:])
+            assert payload == expected
     finally:
         Config.reset()

@@ -65,16 +65,16 @@ def _serve_player_observations(listener, stopped):
                 pass
 
 
-def _expect_edge(receiver, channel, adapter):
+def _expect_edge(receiver, channel, adapter, count):
     deadline = time.monotonic() + 8
     last = None
     while time.monotonic() < deadline:
         try:
-            packet = receiver.recv(256)
+            packet = receiver.recv(65535)
         except TimeoutError:
             continue
-        assert len(packet) == 40 and int.from_bytes(packet[8:10], "big") == 30
-        last = np.frombuffer(packet[10:], dtype=np.uint8).reshape(10, 3)
+        assert len(packet) == 10 + 3 * count and int.from_bytes(packet[8:10], "big") == 3 * count
+        last = np.frombuffer(packet[10:], dtype=np.uint8).reshape(count, 3)
         competing = 2 - channel
         if np.all(last[:, channel] > last[:, competing].astype(int) + 30):
             return
@@ -95,13 +95,16 @@ def test_app_playback_without_show_reaches_real_managed_ddp(monkeypatch, tmp_pat
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(0.1)
-        hosts = {6: "127.0.0.1", 2: "127.0.0.2"}
-        left.bind((hosts[6], 0))
+        config = Config(PROFILE).to_dict()
+        layout = config["layout"]
+        counts = {item["id"]: item["pixel_count"] for item in layout["strips"]}
+        routes = {item["strip_id"]: item["node_id"] for item in layout["digital_outputs"]}
+        hosts = {routes["strip_31"]: "127.0.0.1", routes["strip_41"]: "127.0.0.2"}
+        left.bind((hosts[routes["strip_31"]], 0))
         port = left.getsockname()[1]
-        right.bind((hosts[2], port))
+        right.bind((hosts[routes["strip_41"]], port))
         for receiver in (left, right):
             receiver.settimeout(0.1)
-        config = Config(PROFILE).to_dict()
         config["outputs"]["ddp"]["port"] = port
         profile = tmp_path / "profile.yaml"
         profile.write_text(yaml.safe_dump(config), encoding="utf-8")
@@ -169,13 +172,17 @@ def test_app_playback_without_show_reaches_real_managed_ddp(monkeypatch, tmp_pat
                 for index, (left_channel, right_channel) in enumerate(((0, 2), (2, 0))):
                     response = client.post("/api/v1/playback/play", json={"show_id": f"contrast-{index}"})
                     assert response.status_code == 200, response.json()
-                    _expect_edge(left, left_channel, adapter)
-                    _expect_edge(right, right_channel, adapter)
+                    _expect_edge(left, left_channel, adapter, counts["strip_31"])
+                    _expect_edge(right, right_channel, adapter, counts["strip_41"])
                     # UDP delivery and the sender's status pipe are independent.
                     with adapter.changed:
                         assert adapter.changed.wait_for(
-                            lambda: adapter.status.get("role_phase") in {"applied", "fault"}
-                            and adapter.status.get("n") == adapter.number,
+                            lambda: adapter.status.get("n") == adapter.number and (
+                                adapter.status.get("role_phase") == "fault" or (
+                                    adapter.status.get("role_phase") == "applied"
+                                    and adapter.status.get("effective_role") == "auto"
+                                )
+                            ),
                             timeout=8,
                         ), adapter.status
                         status = adapter.status

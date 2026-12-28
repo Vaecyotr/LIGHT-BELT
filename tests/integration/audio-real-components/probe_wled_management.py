@@ -298,7 +298,14 @@ def core_regression(case):
             node["port"] = port
         template.write_text(yaml.safe_dump(profile), encoding="utf-8")
         path = profiles / "resolved.yaml"
-        addresses = {"wled-strip-32.local": old, "wled-strip-41.local": stable}
+        nodes, outputs, counts, reverse = motion.output_routes(profile)
+        if len(nodes) < 2:
+            raise AssertionError("两路故障隔离验证至少需要两个独立节点")
+        primary, peer = list(nodes)[:2]
+        targets = [outputs[key]["strip_id"] for key in (primary, peer)]
+        primary_host, peer_host = (nodes[key]["host"] for key in (primary, peer))
+        addresses = {primary_host: old, peer_host: stable}
+        pixels = {key: counts[key] for key in (primary, peer)}
 
         def resolve():
             def runner(command, timeout):
@@ -342,22 +349,18 @@ def core_regression(case):
         host._refresh_wled_profile(reason="loopback initial mapping", discover=False)
 
         def start():
-            for target in ("strip_32", "strip_41"):
+            for target in targets:
                 result, error = host.effects_set(target, "single_dot", 0,
                                                  effect_params={"speed": 10, "direction": "forward"})
                 assert error is None, (result, error)
 
-        def capture(label, first=old, duration=.8, zero_requested_at=None, second=True):
-            selected = {1: sockets[first]}
-            pixels = {1: 19}
-            if second:
-                selected[2] = sockets[stable]
-                pixels[2] = 10
+        def capture(label, first=old, duration=.8, zero_requested_at=None):
+            selected = {primary: sockets[first], peer: sockets[stable]}
             motion.drain(selected)
             frames = motion.capture(selected, pixels, duration)
             motion.require_complete_frames(frames, label, minimum=10)
             if zero_requested_at is None:
-                evidence = motion.verify_trajectory(frames, pixels, 10)
+                evidence = motion.verify_trajectory(frames, pixels, 10, reverse)
                 assert all(value["packet_interval_ms_max"] < 250 for value in evidence.values()), (label, evidence)
             else:
                 evidence = {}
@@ -387,7 +390,7 @@ def core_regression(case):
                 assert status["role_phase"] != "fault", status
                 if not select.select([sockets[old]], [], [], 0)[0]:
                     return False
-                return any(motion.parse_ddp(sockets[old].recv(4096), 19).payload)
+                return any(motion.parse_ddp(sockets[old].recv(4096), pixels[primary]).payload)
 
             eventually(moving_packet, label, seconds=20)
 
@@ -396,7 +399,7 @@ def core_regression(case):
             host._refresh_wled_profile(reason="loopback mapping changed")
 
         def no_packets(address, label):
-            motion.drain({1: sockets[address]})
+            motion.drain({primary: sockets[address]})
             assert not select.select([sockets[address]], [], [], .3)[0], label
 
         def probe_and_retry():
@@ -445,28 +448,28 @@ def core_regression(case):
                     assert all(payload.get("on") is not False and "live" not in payload
                                for _, payload, _ in posts[before:]), "RECOVERY_MUST_NOT_TURN_OFF_OR_EXIT_REALTIME"
                 elif case == "routes":
-                    addresses["wled-strip-32.local"] = replacement
+                    addresses[primary_host] = replacement
                     refresh()
                     time.sleep(.15)
                     capture("ADDRESS_CHANGE", first=replacement)
                     no_packets(old, "OLD_ADDRESS_STILL_RECEIVES")
-                    addresses.pop("wled-strip-32.local")
+                    addresses.pop(primary_host)
                     refresh()
                     time.sleep(.15)
                     no_packets(replacement, "DISABLED_NODE_STILL_RECEIVES")
-                    selected = {2: sockets[stable]}
+                    selected = {peer: sockets[stable]}
                     motion.drain(selected)
-                    frames = motion.capture(selected, {2: 10}, .8)
+                    frames = motion.capture(selected, pixels, .8)
                     motion.require_complete_frames(frames, "UNAFFECTED_NODE", minimum=10)
-                    motion.verify_trajectory(frames, {2: 10}, 10)
-                    addresses.update({"wled-strip-32.local": replacement,
-                                      "wled-strip-41.local": replacement})
+                    motion.verify_trajectory(frames, pixels, 10, reverse)
+                    addresses.update({primary_host: replacement,
+                                      peer_host: replacement})
                     refresh()
                     time.sleep(.15)
                     no_packets(replacement, "CONFLICTED_ADDRESS_STILL_RECEIVES")
-                    motion.drain({2: sockets[stable]})
-                    assert not motion.capture({2: sockets[stable]}, {2: 10}, .3)[2], "CONFLICT_OLD_ADDRESS"
-                    addresses["wled-strip-41.local"] = stable
+                    motion.drain({peer: sockets[stable]})
+                    assert not motion.capture({peer: sockets[stable]}, pixels, .3)[peer], "CONFLICT_OLD_ADDRESS"
+                    addresses[peer_host] = stable
                     refresh()
                     capture("CONFLICT_RECOVERY", first=replacement)
                 elif case == "intent":
@@ -481,10 +484,20 @@ def core_regression(case):
                     host.brightness_scale_set(0, 0)
                     capture("ZERO_IGNORES_STALLED_HTTP", zero_requested_at=zero_requested_at)
                     host.control_intent("off", prefs.token)
-                    eventually(lambda: host.control_snapshot()["lighting"]["off_status"] == "confirmed",
-                               "OFF_NOT_CONFIRMED_WHILE_OLD_POST_PENDING")
-                    selected = {1: sockets[old], 2: sockets[stable]}
-                    tail = motion.capture(selected, {1: 19, 2: 10}, .2)
+                    expected_ids = {f"node_{key}" for key in pixels}
+                    expected_status = "unknown" if len(nodes) > len(pixels) else "confirmed"
+
+                    def both_off():
+                        lighting = host.control_snapshot()["lighting"]
+                        confirmed = {item["device_id"] for item in lighting["wled_writes"]
+                                     if item["submitted"] and item["confirmed"]}
+                        return (confirmed == expected_ids and lighting["off_status"] == expected_status
+                                and all(not states[ip]["on"] and not states[ip]["live"] for ip in (old, stable)))
+
+                    eventually(both_off, "OFF_READBACK_OR_CABIN_SCOPE_INCORRECT")
+                    print("OFF_READBACK", sorted(expected_ids), "cabin", expected_status, flush=True)
+                    selected = {primary: sockets[old], peer: sockets[stable]}
+                    tail = motion.capture(selected, pixels, .2)
                     assert all(not any(frame.payload) for frames in tail.values() for frame in frames), (
                         "OFF_NONBLACK_DDP",
                     )
@@ -543,6 +556,7 @@ def core_regression(case):
                                             "idle-active": ended.is_set(),
                                             "eof-reached": ended.is_set(),
                                             "seeking": False,
+                                            "track-list": [{"type": "audio", "id": 1, "selected": True}],
                                             "playlist": [{"id": entry_id, "playing": not ended.is_set()}],
                                         }
                                         if readable:
@@ -588,7 +602,7 @@ def core_regression(case):
                                     "effect": {"mode": "fixed", "id": "single_dot",
                                                "intensity": 1, "speed": 1, "params": {"speed": 10}},
                                     "color": {"mode": "solid", "color": [1, 1, 1]},
-                                } for target in ("strip_32", "strip_41")],
+                                } for target in targets],
                             },
                         }), encoding="utf-8")
                         host._session_show = {"show_yaml": str(show_path),
@@ -617,12 +631,12 @@ def core_regression(case):
                         capture("OUTPUT_BEFORE_HOST_NATURAL_END")
                         prefs.set_intent("follow", prefs.token)
                         host._state.update(playback_state="playing", duration_ms=30000)
-                    motion.drain({1: sockets[old]})
+                    motion.drain({primary: sockets[old]})
                     if hasattr(socket, "AF_UNIX"):
                         ended.set()
                     else:
                         host._finalize_natural_end(host._session_generation)
-                    tail = motion.capture({1: sockets[old]}, {1: 19}, .7)[1]
+                    tail = motion.capture({primary: sockets[old]}, pixels, .7)[primary]
                     black = next((i for i, item in enumerate(tail) if not any(item.payload)), None)
                     assert black is not None and all(not any(item.payload) for item in tail[black:]), (
                         "PROGRAM_END_BLACK_ORACLE", len(tail),

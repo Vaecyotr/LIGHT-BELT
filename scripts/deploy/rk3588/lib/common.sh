@@ -37,6 +37,21 @@ native_pulseaudio() {
     [[ "${server,,}" == pulseaudio ]]
 }
 
+bluetooth_pairing_policy() {
+    /usr/bin/python3 - "${LIGHT_BELT_BLUEZ_CONFIG:-/etc/bluetooth/main.conf}" <<'PY'
+from configparser import ConfigParser
+import sys
+
+config = ConfigParser(interpolation=None, strict=False)
+config.optionxform = str
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config.read_file(stream)
+if (config.get("General", "JustWorksRepairing", fallback=None) != "confirm"
+        or not config.getboolean("Policy", "AutoEnable", fallback=False)):
+    sys.exit("Expected [General] JustWorksRepairing=confirm and [Policy] AutoEnable=true")
+PY
+}
+
 bluetooth_policy_disables_autoplay() {
     awk '$2 == "module-bluetooth-policy" {
         count++

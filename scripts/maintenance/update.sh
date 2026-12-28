@@ -180,6 +180,9 @@ main() {
     git check-ref-format "refs/heads/$ref" || fail "Invalid update branch"
     log "Update source: $remote/$ref"
     if ! git fetch -- "$remote" "refs/heads/$ref" >> "$LOG" 2>&1; then
+        if [[ -v LIGHT_BELT_APPROVED_COMMIT ]]; then
+            fail "Fetch unavailable; cannot verify approved commit; unchanged"
+        fi
         log "Fetch unavailable; unchanged"; return 0
     fi
     NEW_COMMIT="$(git rev-parse FETCH_HEAD)" || fail "Cannot read fetched commit"

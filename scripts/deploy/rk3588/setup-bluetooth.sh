@@ -24,6 +24,7 @@ import tempfile
 path = Path(sys.argv[1])
 lines = path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
 wanted = {
+    "General": {"JustWorksRepairing": "confirm"},
     "Policy": {"AutoEnable": "true"},
 }
 

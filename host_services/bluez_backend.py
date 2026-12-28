@@ -19,6 +19,7 @@ from typing import Any, Callable
 from .audio_routing import PulseAudioRouter, pulse_volume_positive
 from .bluetooth import (
     AUDIO_SINK_STATES,
+    AudioObservationUnavailable,
     AudioPolicyConflict,
     RT5616_SINK_PREFIX,
     UNAVAILABLE_PORT_STATES,
@@ -102,6 +103,7 @@ class LinuxBluezBackend:
         self._profile_attempted: tuple[tuple, int, float] | None = None
         self._audio_infrastructure_error: str | None = None
         self._source_infrastructure_error: str | None = None
+        self._verified_output = None
 
     async def start(self, callbacks) -> None:
         if self._started:
@@ -272,7 +274,12 @@ class LinuxBluezBackend:
                 "challenges": [],
                 "reason": "BlueZ backend is not started",
             }
-        await self._read_objects()
+        try:
+            await self._read_objects()
+        except AudioObservationUnavailable:
+            # 枚举失败时不凭旧地址新建路由。已有路由仍会核实真实采集端。
+            self._sources.clear()
+            self._source_identities.clear()
         await self._ensure_pairing_guard()
         devices = self._device_snapshot()
         audio_facts = await self.program_audio_facts()
@@ -289,7 +296,7 @@ class LinuxBluezBackend:
             self._policy_error = None
         digital_target = None
         digital_error = None
-        if self._route_error:
+        if self._route_error and not self._source_infrastructure_error:
             try:
                 recovered = await self.router.recover_owned(
                     set(self._sources.values()),
@@ -303,6 +310,9 @@ class LinuxBluezBackend:
         if self._route and self._route_device:
             try:
                 details = await self.router.route_details(self._route["module_id"])
+            except (AudioObservationUnavailable, OSError, TimeoutError) as exc:
+                # 读失败不等于模块被替换。仲裁时仍须核对完整播放和采集端。
+                digital_error = str(exc)
             except BackendUnavailable as exc:
                 # The module index may have been reused by another owner. Do
                 # not unload an unverified module or release the mpv gate.
@@ -324,7 +334,7 @@ class LinuxBluezBackend:
             "admission_generation": [self._owner_generation, self._adapter_path()],
             **audio_facts,
             "audio_error": audio_output.get("reason"),
-            "digital_audio_error": digital_error,
+            "digital_audio_error": digital_error or self._source_infrastructure_error,
             "name": self._adapter_name(),
             "powered": self._adapter_bool("Powered"),
             "discovering": self._adapter_bool("Discovering"),
@@ -616,14 +626,14 @@ class LinuxBluezBackend:
             except Exception:
                 pass
             raise BackendUnavailable("BlueZ pairing operation timed out") from exc
-        await self._read_objects()
+        await self._read_bluez_objects()
         if not self._device_props(device_id).get("Paired", False):
             raise BackendUnavailable("BlueZ Pair returned without Paired=true")
 
     async def connect(self, device_id: str) -> None:
         path = self._require_device_path(device_id)
         await self._call(BLUEZ, path, DEVICE_IFACE, "Connect")
-        await self._read_objects()
+        await self._read_bluez_objects()
         if not self._device_props(device_id).get("Connected", False):
             raise BackendUnavailable("BlueZ Connect returned without Connected=true")
         await self._emit()
@@ -631,7 +641,7 @@ class LinuxBluezBackend:
     async def disconnect(self, device_id: str) -> None:
         path = self._require_device_path(device_id)
         await self._call(BLUEZ, path, DEVICE_IFACE, "Disconnect")
-        await self._read_objects()
+        await self._read_bluez_objects()
         if self._device_props(device_id).get("Connected", False):
             raise BackendUnavailable(
                 "BlueZ Disconnect returned while device remains connected"
@@ -648,7 +658,7 @@ class LinuxBluezBackend:
                     task.cancel()
         adapter = self._adapter_path()
         await self._call(BLUEZ, adapter, ADAPTER_IFACE, "RemoveDevice", "o", [path])
-        await self._read_objects()
+        await self._read_bluez_objects()
         if self._device_path(device_id) is not None:
             raise BackendUnavailable("BlueZ device remained after RemoveDevice")
         await self._emit()
@@ -673,7 +683,7 @@ class LinuxBluezBackend:
         else:
             await adapter.call_stop_discovery()
         self._last_discovery = enabled
-        await self._read_objects()
+        await self._read_bluez_objects()
         await self._emit()
 
     async def set_pairing_window(self, enabled: bool) -> None:
@@ -699,7 +709,7 @@ class LinuxBluezBackend:
         )
         if enabled and self._pair_window_previous is None:
             self._add_window_generation += 1
-            await self._read_objects()
+            await self._read_bluez_objects()
             # Never restore an externally opened pairing window on timeout.
             self._pair_window_previous = (False, False) if self.phone_pairing else (
                 self._adapter_bool("Pairable"),
@@ -714,7 +724,7 @@ class LinuxBluezBackend:
         await adapter.call_set(
             "org.bluez.Adapter1", "Discoverable", Variant("b", desired[1])
         )
-        await self._read_objects()
+        await self._read_bluez_objects()
         if (
             self._adapter_bool("Pairable") != desired[0]
             or self._adapter_bool("Discoverable") != desired[1]
@@ -822,7 +832,10 @@ class LinuxBluezBackend:
                     continue
             elif details["muted"] is muted:
                 continue
-            await self.router._runner("set-sink-input-" + command, index, str(value))
+            try:
+                await self.router._runner("set-sink-input-" + command, index, str(value))
+            except (OSError, TimeoutError) as exc:
+                raise BackendUnavailable("Bluetooth volume or mute write failed") from exc
             details = await self.router.route_details(module)
             if str(details["sink_input_index"]) != index:
                 raise BackendUnavailable("Bluetooth stream changed during volume adjustment")
@@ -833,18 +846,24 @@ class LinuxBluezBackend:
 
     async def speaker_route_healthy(self, route: dict[str, Any]) -> bool:
         """Use actual loopback endpoints and controls, independent of PCM level."""
+        revision = self.router.output_revision
         details = await self.apply_phone_controls(route)
         route.update(details)
         output = await self._audio_output_observation(converge=False)
+        if output.get("observation_error"):
+            raise AudioObservationUnavailable(output["reason"])
         if (not output.get("available") or output.get("sink") != route.get("sink")
                 or details.get("sink_index") != output.get("index") or details.get("corked") is not False):
             return False
         capture = await self.router.loopback_capture(route)
         if capture is None or capture.get("corked") is not False:
             return False
-        if self.phone_controls is not None or self._phone_volume_is_zero(route["device"]):
-            return True
-        return details.get("muted") is False and details.get("volume_positive") is True
+        healthy = (self.phone_controls is not None or self._phone_volume_is_zero(route["device"])
+                   or (details.get("muted") is False and details.get("volume_positive") is True))
+        if healthy and revision is not None and revision == self.router.output_revision:
+            self._verified_output = (revision, route["module_id"])
+            route["digital_target"] = self._phone_pcm_target(route, route["device"])
+        return healthy
 
     def _phone_volume_is_zero(self, device_id: str) -> bool:
         device = next((row for row in self._device_snapshot() if row["id"] == device_id), {})
@@ -889,11 +908,21 @@ class LinuxBluezBackend:
             "pa_owner_module": route["module_id"],
         }
 
+    def retain_output_after_read_error(self, module_id: str | None) -> bool:
+        # 只沿用上一次已核实的输出。事件、订阅中断或连续失察都会使依据失效。
+        previous, self._verified_output = self._verified_output, None
+        return previous is not None and previous == (self.router.output_revision, module_id)
+
     async def assert_no_phone_route(self) -> None:
+        revision = self.router.output_revision
         output = await self._audio_output_observation(converge=False)
+        if output.get("observation_error"):
+            raise AudioObservationUnavailable(output["reason"])
         if not output["available"]:
             raise BackendUnavailable(output.get("reason") or "audio output is unavailable")
         await self.router.assert_no_phone_route(target_sink=output["sink"])
+        if revision is not None and revision == self.router.output_revision:
+            self._verified_output = (revision, None)
 
     async def close_speaker_route(self) -> None:
         await self.router.close()
@@ -1113,6 +1142,10 @@ class LinuxBluezBackend:
         return reply.body[0] if reply.body else None
 
     async def _read_objects(self):
+        await self._read_bluez_objects()
+        await self._refresh_sources()
+
+    async def _read_bluez_objects(self):
         raw = await self._call(
             BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"
         )
@@ -1134,7 +1167,6 @@ class LinuxBluezBackend:
             if identity_changed or generation_changed or props.get("Connected") or pairing_completed:
                 self._release_incoming_reservations({device_id})
         self._expire_incoming_reservations()
-        await self._refresh_sources()
 
     def _release_incoming_reservations(self, device_ids):
         for device_id in device_ids:
@@ -1401,7 +1433,7 @@ class LinuxBluezBackend:
                     "transport_volume": active_transports[0]["volume"] if len(active_transports) == 1 else None,
                     "player_status": player,
                     "activity": "transmitting" if state == "active" else "idle",
-                    "source_available": device_id in self._sources,
+                    "source_available": None if self._source_infrastructure_error else device_id in self._sources,
                     "source_identity": self._source_identities.get(device_id),
                 }
             )
@@ -1434,9 +1466,7 @@ class LinuxBluezBackend:
                 )
         except (OSError, asyncio.TimeoutError, BackendUnavailable) as exc:
             self._source_infrastructure_error = f"unable to inspect PulseAudio sources: {exc}"
-            raise BackendUnavailable(
-                f"unable to inspect PulseAudio sources: {exc}"
-            ) from exc
+            raise AudioObservationUnavailable(self._source_infrastructure_error) from exc
         self._source_infrastructure_error = None
         sources = {}
         identities = {}

@@ -45,13 +45,16 @@ def test_real_engine_selection_is_independent_of_preferences(monkeypatch):
     assert type(engine_adapter._real_adapter) is ManagedAdapter
 
 
-def test_production_play_without_managed_adapter_reports_engine_unavailable(monkeypatch):
+def test_standalone_show_without_managed_adapter_reports_engine_unavailable(monkeypatch):
     from host_services import engine_adapter
 
     monkeypatch.setattr(engine_adapter, "ENGINE_ADAPTER", "real")
     monkeypatch.setattr(engine_adapter, "_real_adapter", None)
-    monkeypatch.setattr(engine_adapter, "_shows", [{"show_id": "test", "duration_ms": 1000}])
-    response = TestClient(app).post("/api/v1/playback/play", json={"show_id": "test"})
+    monkeypatch.setattr(engine_adapter, "ENGINE_PROFILE_PATH", str(engine_adapter.WLED_TEMPLATE_PROFILE))
+    monkeypatch.setattr(engine_adapter, "_shows", [
+        {"show_id": "independent", "show_yaml": "assets/altitude-adapt/altitude-adapt.yaml"}
+    ])
+    response = TestClient(app).post("/api/v1/playback/play", json={"show_id": "independent"})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "ENGINE_UNAVAILABLE"
 
@@ -117,7 +120,8 @@ def test_scene_partial_does_not_publish_fully_applied_scene(monkeypatch):
         assert client.get("/api/v1/state").json()["data"]["scene_id"] is None
 
 
-def test_control_play_preserves_brightness_and_v1_play_resets_it_while_off(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scale", [0, 0.3])
+def test_both_play_entries_keep_brightness_while_off(monkeypatch, tmp_path, scale):
     from host_services import engine_adapter
 
     monkeypatch.setenv("LIGHT_BELT_CONTROL_DIR", str(tmp_path))
@@ -125,12 +129,12 @@ def test_control_play_preserves_brightness_and_v1_play_resets_it_while_off(monke
     monkeypatch.setattr(engine_adapter, "_shows", [{"show_id": "test", "duration_ms": 10000}])
     with TestClient(app) as client:
         assert client.put("/control/lighting", json={"intent": "off"}).status_code == 200
-        assert client.post("/api/v1/brightness/set", json={"brightness_scale": 0.3}).status_code == 200
-        for path, expected_scale in [("/control/play", 0.3), ("/api/v1/playback/play", 0.5)]:
+        assert client.post("/api/v1/brightness/set", json={"brightness_scale": scale}).status_code == 200
+        for path in ("/control/play", "/api/v1/playback/play"):
             assert client.post(path, json={"show_id": "test"}).status_code == 200
             state = client.get("/control/state").json()["data"]
             assert state["lighting"]["intent"] == "off"
-            assert state["lighting"]["brightness"] == expected_scale
+            assert state["lighting"]["brightness"] == scale
             assert state["video"]["state"] == "playing"
         assert client.post("/api/v1/lights/set", json={"target_id": "all", "brightness": 0.4}).status_code == 200
         assert client.get("/control/state").json()["data"]["video"]["state"] == "playing"

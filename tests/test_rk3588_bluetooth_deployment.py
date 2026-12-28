@@ -1,15 +1,31 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
 import configparser
 import subprocess
 import sys
 import importlib.util
 
+import pytest
+
 
 DEPLOY = Path("scripts/deploy/rk3588")
 SYSTEMD = Path("systemd")
+
+
+def prepare_pairing_check(deploy: Path, policy: str = "confirm") -> str:
+    # Git Bash 没有 Ubuntu 系统 Python。仅替换隔离副本中的命令路径，执行同一份校验代码。
+    target = deploy / "lib/common.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    program = (DEPLOY / "lib/common.sh").read_text(encoding="utf-8")
+    if os.name == "nt":
+        program = program.replace("/usr/bin/python3", f'"{Path(sys.executable).as_posix()}"')
+    target.write_text(program, encoding="utf-8", newline="\n")
+    config = deploy / "main.conf"
+    config.write_text(f"[General]\nJustWorksRepairing = {policy}\n[Policy]\nAutoEnable = true\n", encoding="utf-8")
+    return config.resolve().as_posix()
 
 
 def read(path: Path) -> str:
@@ -72,11 +88,16 @@ def test_verifier_checks_single_host_managed_bluetooth_route():
     assert "latency_msec=80" not in verifier
 
 
-def test_bluez_update_preserves_pairing_policy_and_enables_controller(tmp_path):
+@pytest.mark.parametrize("existing", ["", "JustWorksRepairing = never\n", "JustWorksRepairing = always\n"])
+def test_bluez_update_routes_repair_to_agent_and_enables_controller(tmp_path, existing):
     path = tmp_path / "main.conf"
-    path.write_text("# vendor comment\n[General]\n#DiscoverableTimeout = 180\n"
+    path.write_text("# vendor comment\n[General]\n" + existing + "#DiscoverableTimeout = 180\n"
                     "DiscoverableTimeout = 30\nPairableTimeout = 15\nVendorSetting = keep\n"
                     "[Policy]\nAutoEnable = false\n", encoding="utf-8")
+    verifier = read(DEPLOY / "lib/common.sh").split("bluetooth_pairing_policy() {", 1)[1]
+    check = verifier.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    command = [sys.executable, "-B", "-c", check, str(path)]
+    assert subprocess.run(command, capture_output=True).returncode != 0
     source = read(DEPLOY / "setup-bluetooth.sh")
     program = source.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     result = subprocess.run([sys.executable, "-B", "-c", program, str(path)], capture_output=True, text=True)
@@ -87,6 +108,8 @@ def test_bluez_update_preserves_pairing_policy_and_enables_controller(tmp_path):
     assert parser["General"]["PairableTimeout"] == "15"
     assert parser["General"]["VendorSetting"] == "keep"
     assert parser["Policy"].getboolean("AutoEnable") is True
+    assert parser["General"]["JustWorksRepairing"] == "confirm"
+    subprocess.run(command, check=True)
     before = path.read_bytes()
     result = subprocess.run([sys.executable, "-B", "-c", program, str(path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

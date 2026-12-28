@@ -57,7 +57,7 @@ def lighting(body: Intent, request: Request):
 @router.post("/play")
 def play(body: PlayRequest, request: Request):
     result, err = engine_adapter.playback_play(
-        body.show_id, body.start_position_ms, preserve_controls=True
+        body.show_id, body.start_position_ms
     )
     if err:
         denied(503 if err in {"ENGINE_UNAVAILABLE", "MPV_UNAVAILABLE"} else 409,

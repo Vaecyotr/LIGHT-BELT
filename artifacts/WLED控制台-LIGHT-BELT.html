@@ -1,0 +1,1542 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>WLED 控制台 · LIGHT-BELT</title>
+<style>
+  :root {
+    --bg: #0e0e12;
+    --surface: #1a1a22;
+    --surface2: #24242e;
+    --border: #2e2e3a;
+    --text: #e0e0e8;
+    --text2: #8888a0;
+    --accent: #f0a030;
+    --green: #40c060;
+    --red: #e04040;
+    --blue: #4090e0;
+    --r: 10px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height:100vh; padding:12px; padding-bottom:60px;
+  }
+  h1 { font-size:20px; font-weight:600; text-align:center; padding:10px 0 4px; color:var(--accent); }
+  h1 span { font-size:11px; color:var(--text2); display:block; margin-top:2px; }
+
+  .tabs { display:flex; gap:0; margin-bottom:12px; border-bottom:2px solid var(--border); }
+  .tab {
+    flex:1; text-align:center; padding:10px 0; font-size:14px; font-weight:500;
+    color:var(--text2); cursor:pointer; border-bottom:2px solid transparent;
+    margin-bottom:-2px;
+  }
+  .tab.active { color:var(--accent); border-bottom-color:var(--accent); }
+  .page { display:none; }
+  .page.active { display:block; }
+
+  .scan-bar { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  .scan-bar input {
+    flex:1; min-width:100px; padding:10px 12px;
+    background:var(--surface); border:1px solid var(--border); border-radius:var(--r);
+    color:var(--text); font-size:14px; outline:none;
+  }
+  .scan-bar input:focus { border-color:var(--accent); }
+  .btn {
+    padding:10px 16px; border:none; border-radius:var(--r);
+    font-size:14px; font-weight:500; cursor:pointer; white-space:nowrap;
+  }
+  .btn:active { opacity:.7; }
+  .btn-accent { background:var(--accent); color:#000; }
+  .btn-secondary { background:var(--surface2); color:var(--text); border:1px solid var(--border); }
+  .btn:disabled { opacity:.4; }
+
+  .status-bar { font-size:12px; color:var(--text2); margin-bottom:8px; min-height:16px; }
+  .progress-bar { height:3px; background:var(--surface2); border-radius:2px; margin-bottom:8px; overflow:hidden; display:none; }
+  .progress-bar.active { display:block; }
+  .progress-fill { height:100%; background:var(--accent); border-radius:2px; transition:width .2s; }
+
+  .node-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; }
+  .node-header label { font-size:13px; color:var(--text2); display:flex; align-items:center; gap:6px; cursor:pointer; }
+  .node-count { font-size:12px; color:var(--text2); }
+  .node-list { display:flex; flex-direction:column; gap:6px; margin-bottom:12px; }
+
+  .node-card {
+    background:var(--surface); border:1px solid var(--border); border-radius:var(--r);
+    padding:10px 12px; display:flex; align-items:center; gap:8px;
+  }
+  .node-card.selected { border-color:var(--accent); }
+  .node-card.offline { opacity:.45; }
+  .node-check { width:18px; height:18px; accent-color:var(--accent); cursor:pointer; flex-shrink:0; }
+  .node-info { flex:1; min-width:0; }
+  .node-name { font-size:13px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .node-detail { font-size:11px; color:var(--text2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; display:inline-block; }
+  .dot.on { background:var(--green); }
+  .dot.off { background:var(--red); }
+  .dot.unknown { background:var(--text2); }
+  .node-actions { display:flex; gap:4px; flex-shrink:0; }
+  .node-link {
+    font-size:11px; color:var(--blue); text-decoration:none; padding:4px 7px;
+    background:var(--surface2); border-radius:6px;
+  }
+  .node-remove { font-size:14px; color:var(--text2); background:none; border:none; cursor:pointer; padding:4px 5px; }
+
+  .empty { text-align:center; padding:30px 20px; color:var(--text2); font-size:14px; }
+
+  .panel { background:var(--surface); border:1px solid var(--border); border-radius:var(--r); padding:14px; margin-bottom:10px; }
+  .panel-title { font-size:13px; font-weight:600; margin-bottom:10px; color:var(--accent); }
+  .power-row { display:flex; gap:8px; margin-bottom:12px; }
+  .btn-power { flex:1; padding:12px; font-size:15px; font-weight:600; border-radius:var(--r); border:none; cursor:pointer; }
+  .btn-on { background:var(--green); color:#fff; }
+  .btn-off { background:var(--red); color:#fff; }
+
+  .ctrl-row { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+  .ctrl-lbl { font-size:12px; color:var(--text2); width:40px; flex-shrink:0; }
+  .ctrl-body { flex:1; display:flex; align-items:center; gap:8px; }
+  input[type="range"] {
+    flex:1; height:6px; -webkit-appearance:none; appearance:none;
+    background:var(--surface2); border-radius:3px; outline:none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance:none; width:22px; height:22px; border-radius:50%;
+    background:var(--accent); cursor:pointer;
+  }
+  .rval { font-size:13px; color:var(--text); width:30px; text-align:right; flex-shrink:0; }
+  input[type="color"] {
+    width:44px; height:36px; border:1px solid var(--border); border-radius:6px;
+    background:var(--surface2); cursor:pointer; padding:2px;
+  }
+  .color-hex { font-size:12px; color:var(--text2); font-family:monospace; }
+
+  .fx-search {
+    width:100%; padding:10px 12px; margin-bottom:8px;
+    background:var(--surface); border:1px solid var(--border); border-radius:var(--r);
+    color:var(--text); font-size:14px; outline:none;
+  }
+  .fx-search:focus { border-color:var(--accent); }
+  .fx-search::placeholder { color:var(--text2); }
+
+  .fx-grid {
+    display:grid; grid-template-columns:1fr 1fr; gap:6px;
+    max-height:55vh; overflow-y:auto; -webkit-overflow-scrolling:touch;
+  }
+  .fx-item {
+    padding:10px 8px; background:var(--surface); border:1px solid var(--border);
+    border-radius:8px; font-size:12px; cursor:pointer; text-align:center;
+    overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  }
+  .fx-item:active { background:var(--accent); color:#000; }
+  .fx-item.active { border-color:var(--accent); background:var(--surface2); color:var(--accent); }
+  .fx-item .fx-id { font-size:10px; color:var(--text2); }
+  .fx-item.active .fx-id { color:var(--accent); }
+
+  .pal-grid {
+    display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px;
+    max-height:55vh; overflow-y:auto; -webkit-overflow-scrolling:touch;
+  }
+  .pal-item {
+    padding:8px 6px; background:var(--surface); border:1px solid var(--border);
+    border-radius:8px; font-size:11px; cursor:pointer; text-align:center;
+    overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  }
+  .pal-item:active { background:var(--accent); color:#000; }
+  .pal-item.active { border-color:var(--accent); color:var(--accent); }
+
+  .sel-info { font-size:12px; color:var(--text2); margin-bottom:8px; text-align:center; }
+
+  /* ===== WiFi tab ===== */
+  .wf-warn {
+    background:#2a1e10; border:1px solid var(--accent); border-radius:var(--r);
+    padding:12px 14px; margin-bottom:14px; font-size:12px; color:#e8c890; line-height:1.7;
+  }
+  .wf-warn b { color:var(--accent); }
+  .wf-warn .no { color:var(--green); }
+  .wf-field { margin-bottom:10px; }
+  .wf-field label { display:block; font-size:12px; color:var(--text2); margin-bottom:5px; }
+  .wf-input {
+    width:100%; padding:12px; background:var(--surface); border:1px solid var(--border);
+    border-radius:var(--r); color:var(--text); font-size:15px; outline:none; font-family:inherit;
+  }
+  .wf-input:focus { border-color:var(--accent); }
+  .btn-push {
+    width:100%; padding:14px; font-size:16px; font-weight:600; border:none;
+    border-radius:var(--r); background:var(--accent); color:#000; cursor:pointer; margin-top:4px;
+  }
+  .btn-push:disabled { opacity:.4; }
+  .wf-results { margin-top:14px; display:flex; flex-direction:column; gap:5px; }
+  .wf-line {
+    font-size:12px; padding:9px 11px; background:var(--surface);
+    border:1px solid var(--border); border-radius:8px; word-break:break-all; line-height:1.5;
+  }
+  .wf-line.wf-done { border-color:var(--green); }
+  .wf-line.wf-skip { border-color:var(--red); color:#e69090; }
+
+  .toast {
+    position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+    background:var(--surface2); border:1px solid var(--border); border-radius:var(--r);
+    padding:10px 20px; font-size:13px; color:var(--text); z-index:100;
+    opacity:0; transition:opacity .3s; pointer-events:none;
+  }
+  .toast.show { opacity:1; }
+
+  .debug-log {
+    margin-top:12px; padding:10px; background:#111; border:1px solid var(--border);
+    border-radius:var(--r); font-family:monospace; font-size:11px; color:#aaa;
+    max-height:200px; overflow-y:auto; white-space:pre-wrap; word-break:break-all;
+    display:none;
+  }
+  .debug-log.show { display:block; }
+
+  @media(max-width:420px){
+    body{padding:8px;padding-bottom:60px;}
+    .scan-bar{flex-direction:column;}
+    .tab{font-size:13px;}
+  }
+  .init-help { color:var(--text2); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+  .init-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .init-fields { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); margin:12px 0; }
+  .init-fields label { display:grid; gap:4px; font-size:13px; }
+  .init-number { width:auto; min-width:135px; }
+  .init-card .node-info { min-width:150px; }
+  .init-status { margin-top:8px; font-size:13px; color:var(--text2); overflow-wrap:anywhere; }
+  .init-status.done { color:var(--green); }
+  .init-status.failed { color:#ff8585; }
+  .init-status.pending,.init-status.working { color:var(--accent); }
+  .init-diff { margin-top:8px; font-size:12px; }
+  .init-diff summary { cursor:pointer; color:var(--text2); }
+  .init-diff table { width:100%; border-collapse:collapse; margin-top:6px; table-layout:fixed; }
+  .init-diff th,.init-diff td { text-align:left; padding:5px 6px; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+  .init-diff .changed td:last-child { color:var(--accent); }
+  #page-init button:disabled { opacity:.45; cursor:default; }
+</style>
+</head>
+<body>
+
+<h1>WLED 控制台<span>多节点控制 · LIGHT-BELT 批量初始化</span></h1>
+
+<div class="tabs">
+  <div class="tab active" onclick="switchTab('nodes')">节点</div>
+  <div class="tab" onclick="switchTab('effects')">灯效</div>
+  <div class="tab" onclick="switchTab('palette')">调色板</div>
+  <div class="tab" onclick="switchTab('adjust')">调节</div>
+  <div class="tab" onclick="switchTab('wifi')">WiFi</div>
+  <div class="tab" onclick="switchTab('request')">请求</div>
+  <div class="tab" onclick="switchTab('init')">初始化</div>
+</div>
+
+<div class="page" id="page-request">
+  <div class="panel">
+    <div class="panel-title">发送到已选灯带</div>
+    <div id="reqTargets" class="sel-info"></div>
+    <div style="display:flex;gap:8px">
+      <select id="reqMethod" onchange="reqBody.hidden=this.value==='GET'" style="padding:8px;border-radius:6px"><option>POST</option><option>GET</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+      <input id="reqPath" type="text" value="/json/state" style="flex:1;min-width:0" placeholder="/win&A=128">
+    </div>
+    <textarea id="reqBody" rows="6" spellcheck="false" style="width:100%;margin:10px 0;padding:12px;background:var(--bg);color:inherit;border:1px solid var(--border);border-radius:8px" placeholder='JSON、表单或文本，例如 {"bri":128}'></textarea>
+    <button class="btn btn-accent" style="margin-top:8px" onclick="sendCustom()">发送请求</button>
+    <div id="reqResults"></div>
+  </div>
+</div>
+<!-- ===== 节点 ===== -->
+<div class="page active" id="page-nodes">
+  <div class="scan-bar">
+    <input type="text" id="subnet" value="192.168.31" placeholder="子网前缀">
+    <button class="btn btn-accent" id="btnScan" onclick="scanSubnet()">扫描</button>
+    <input type="text" id="manualIp" placeholder="添加 IP">
+    <button class="btn btn-secondary" onclick="addManual()">添加</button>
+  </div>
+  <div class="status-bar" id="statusBar"></div>
+  <div class="progress-bar" id="progressBar"><div class="progress-fill" id="progressFill"></div></div>
+
+  <div class="node-header">
+    <label><input type="checkbox" class="node-check" id="selectAll" onchange="toggleSelectAll()"> 全选</label>
+    <div>
+      <span class="node-count" id="nodeCount"></span>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:11px;margin-left:6px" onclick="toggleDebug()">日志</button>
+    </div>
+  </div>
+  <div class="node-list" id="nodeList">
+    <div class="empty" id="emptyMsg">还没有节点 — 点「扫描」或手动添加 IP</div>
+  </div>
+
+  <div class="panel" id="powerPanel" style="display:none">
+    <div class="power-row">
+      <button class="btn btn-power btn-on" onclick="batchPower(true)">全部开</button>
+      <button class="btn btn-power btn-off" onclick="batchPower(false)">全部关</button>
+    </div>
+  </div>
+  <div class="debug-log" id="debugLog"></div>
+</div>
+
+<!-- ===== 灯效 ===== -->
+<div class="page" id="page-effects">
+  <div class="sel-info" id="fxSelInfo"></div>
+  <input type="text" class="fx-search" id="fxSearch" placeholder="搜索效果名..." oninput="renderEffects()">
+  <div class="fx-grid" id="fxGrid"></div>
+</div>
+
+<!-- ===== 调色板 ===== -->
+<div class="page" id="page-palette">
+  <div class="sel-info" id="palSelInfo"></div>
+  <input type="text" class="fx-search" id="palSearch" placeholder="搜索调色板..." oninput="renderPalettes()">
+  <div class="pal-grid" id="palGrid"></div>
+</div>
+
+<!-- ===== 调节 ===== -->
+<div class="page" id="page-adjust">
+  <div class="sel-info" id="adjSelInfo"></div>
+
+  <div class="panel">
+    <div class="panel-title">亮度</div>
+    <div class="ctrl-row">
+      <div class="ctrl-body">
+        <input type="range" id="sliderBri" min="0" max="255" value="128"
+          oninput="document.getElementById('valBri').textContent=this.value"
+          onchange="sendParam('A='+this.value)">
+        <span class="rval" id="valBri">128</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">颜色 <span style="font-weight:400;font-size:11px;color:var(--text2)">（自动切 Solid）</span></div>
+    <div class="ctrl-row">
+      <div class="ctrl-body">
+        <input type="color" id="pickColor" value="#ff8800" onchange="sendColor()">
+        <span class="color-hex" id="hexColor">#ff8800</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">效果速度</div>
+    <div class="ctrl-row">
+      <div class="ctrl-body">
+        <input type="range" id="sliderSpeed" min="0" max="255" value="128"
+          oninput="document.getElementById('valSpeed').textContent=this.value"
+          onchange="sendParam('SX='+this.value)">
+        <span class="rval" id="valSpeed">128</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">效果强度</div>
+    <div class="ctrl-row">
+      <div class="ctrl-body">
+        <input type="range" id="sliderIntensity" min="0" max="255" value="128"
+          oninput="document.getElementById('valIntensity').textContent=this.value"
+          onchange="sendParam('IX='+this.value)">
+        <span class="rval" id="valIntensity">128</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== WiFi ===== -->
+<div class="page" id="page-wifi">
+  <div class="sel-info" id="wfSelInfo"></div>
+
+  <div class="wf-warn">
+    <b>批量改 WiFi 前必看：</b><br>
+    ① <b>先把要连的新 WiFi / 板子 AP 起好并确认能连</b>，再推。<br>
+    ② 推送后节点会<b>离开当前网络</b>去连新 WiFi，<b>不会自动回到这里</b>——这是正常的，去新网络重新扫描验证。<br>
+    ③ 只会推给<b>能读到当前配置</b>的节点；读不到的自动跳过、不动它（防止把热点/主机名冲掉）。<br>
+    ④ 会自动保留每块板的 AP 热点、主机名、禁用休眠、发射功率等设置，只改要连的 WiFi。<br>
+    ⑤ <span class="no">不需要断电重启</span>，板子会自己软重连。
+  </div>
+
+  <div class="wf-field">
+    <label>新 WiFi 名称 (SSID)</label>
+    <input type="text" class="wf-input" id="wfSsid" placeholder="例如 板子AP 的 SSID" autocomplete="off">
+  </div>
+  <div class="wf-field">
+    <label>新 WiFi 密码（明文可见，方便核对；留空=开放网络）</label>
+    <input type="text" class="wf-input" id="wfPass" placeholder="至少 8 位" autocomplete="off">
+  </div>
+
+  <button class="btn-push" id="btnPushWifi" onclick="pushWifi()">批量推送到选中节点</button>
+
+  <div class="wf-results" id="wfResults"></div>
+</div>
+
+<div class="page" id="page-init">
+  <div class="panel">
+    <div class="panel-title">LIGHT-BELT 批量初始化</div>
+    <label>Host 生产布局 <input id="hostLayout" type="file" accept=".yaml,.yml"></label>
+    <p id="layoutStatus" class="init-help">请选择当前 config/profiles/rk3588-host-service.yaml。布局变更后请重新选择。未加载时可读取和辨认设备。</p>
+    <p class="init-help">在「节点」勾选设备。读取后按 mDNS 或 AP 名称识别编号。未命名的设备可先点亮或关闭灯带，再选择编号。</p>
+    <div class="init-fields">
+      <label>目标 Wi-Fi SSID<input id="initSsid" class="wf-input" value="灵境" autocomplete="off" spellcheck="false"></label>
+      <label>Wi-Fi 密码<input id="initPassword" class="wf-input" type="password" autocomplete="new-password" placeholder="同名网络可留空沿用"></label>
+    </div>
+    <div class="init-toolbar">
+      <button id="initRead" class="btn btn-secondary" onclick="readInitRows()">读取并比较</button>
+      <button id="initApply" class="btn btn-accent" onclick="runInit()">配置选中设备</button>
+      <button id="initRetry" class="btn btn-secondary" onclick="runInit(true)">重试失败 / 待验证</button>
+    </div>
+    <p id="initSummary" class="init-help" role="status" style="margin-top:8px"></p>
+    <p class="init-help" style="margin-top:8px">输入密码会提交新凭据，设备回读仅提供长度。切网后保持本页打开，电脑连入目标 Wi-Fi，再到「节点」扫描新子网或添加新 IP，然后点重试。若需更正密码，请填入新密码后重试。</p>
+    <p class="init-help">首次连接设备热点时可添加 4.3.2.1。浏览器询问时请允许本地网络访问。</p>
+  </div>
+  <div id="initList"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* js-yaml 4.3.3
+(The MIT License)
+
+Copyright (C) 2011-2015 by Vitaly Puzrin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+!function(e,t){"object"==typeof exports&&"undefined"!=typeof module?t(exports):"function"==typeof define&&define.amd?define(["exports"],t):t((e="undefined"!=typeof globalThis?globalThis:e||self).jsyaml={})}(this,function(e){"use strict";function t(e){return e&&e.__esModule&&Object.prototype.hasOwnProperty.call(e,"default")?e.default:e}var n,r,i,o,a,l,u,c,s,p,f,d,h,g,m,y,v,b,A,k,w,x,C,S,I,T,O,j,M,F,E,N,L,_,D,U,q,Y,K,R,H,B,P,W,$={},G={},Z={};function V(){if(n)return Z;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}function t(e){return null==e}return n=1,Z.isNothing=t,Z.isObject=function(t){return"object"===e(t)&&null!==t},Z.toArray=function(e){return Array.isArray(e)?e:t(e)?[]:[e]},Z.repeat=function(e,t){for(var n="",r=0;r<t;r+=1)n+=e;return n},Z.isNegativeZero=function(e){return 0===e&&Number.NEGATIVE_INFINITY===1/e},Z.extend=function(e,t){if(t)for(var n=Object.keys(t),r=0,i=n.length;r<i;r+=1){var o=n[r];e[o]=t[o]}return e},Z}function J(){if(i)return r;function e(e,t){var n="",r=e.reason||"(unknown reason)";return e.mark?(e.mark.name&&(n+='in "'+e.mark.name+'" '),n+="("+(e.mark.line+1)+":"+(e.mark.column+1)+")",!t&&e.mark.snippet&&(n+="\n\n"+e.mark.snippet),r+" "+n):r}function t(t,n){Error.call(this),this.name="YAMLException",this.reason=t,this.mark=n,this.message=e(this,!1),Error.captureStackTrace?Error.captureStackTrace(this,this.constructor):this.stack=(new Error).stack||""}return i=1,t.prototype=Object.create(Error.prototype),t.prototype.constructor=t,t.prototype.toString=function(t){return this.name+": "+e(this,t)},r=t}function z(){if(u)return l;u=1;var e=J(),t=["kind","multi","resolve","construct","instanceOf","predicate","represent","representName","defaultStyle","styleAliases"],n=["scalar","sequence","mapping"];return l=function(r,i){var o,a;if(i=i||{},Object.keys(i).forEach(function(n){if(-1===t.indexOf(n))throw new e('Unknown option "'+n+'" is met in definition of "'+r+'" YAML type.')}),this.options=i,this.tag=r,this.kind=i.kind||null,this.resolve=i.resolve||function(){return!0},this.construct=i.construct||function(e){return e},this.instanceOf=i.instanceOf||null,this.predicate=i.predicate||null,this.represent=i.represent||null,this.representName=i.representName||null,this.defaultStyle=i.defaultStyle||null,this.multi=i.multi||!1,this.styleAliases=(o=i.styleAliases||null,a={},null!==o&&Object.keys(o).forEach(function(e){o[e].forEach(function(t){a[String(t)]=e})}),a),-1===n.indexOf(this.kind))throw new e('Unknown kind "'+this.kind+'" is specified for "'+r+'" YAML type.')}}function Q(){if(s)return c;s=1;var e=J(),t=z();function n(e,t){var n=[];return e[t].forEach(function(e){var t=n.length;n.forEach(function(n,r){n.tag===e.tag&&n.kind===e.kind&&n.multi===e.multi&&(t=r)}),n[t]=e}),n}function r(e){return this.extend(e)}return r.prototype.extend=function(i){var o=[],a=[];if(i instanceof t)a.push(i);else if(Array.isArray(i))a=a.concat(i);else{if(!i||!Array.isArray(i.implicit)&&!Array.isArray(i.explicit))throw new e("Schema.extend argument should be a Type, [ Type ], or a schema definition ({ implicit: [...], explicit: [...] })");i.implicit&&(o=o.concat(i.implicit)),i.explicit&&(a=a.concat(i.explicit))}o.forEach(function(n){if(!(n instanceof t))throw new e("Specified list of YAML types (or a single Type object) contains a non-Type object.");if(n.loadKind&&"scalar"!==n.loadKind)throw new e("There is a non-scalar type in the implicit list of a schema. Implicit resolving of such types is not supported.");if(n.multi)throw new e("There is a multi type in the implicit list of a schema. Multi tags can only be listed as explicit.")}),a.forEach(function(n){if(!(n instanceof t))throw new e("Specified list of YAML types (or a single Type object) contains a non-Type object.")});var l=Object.create(r.prototype);return l.implicit=(this.implicit||[]).concat(o),l.explicit=(this.explicit||[]).concat(a),l.compiledImplicit=n(l,"implicit"),l.compiledExplicit=n(l,"explicit"),l.compiledTypeMap=function(){var e={scalar:{},sequence:{},mapping:{},fallback:{},multi:{scalar:[],sequence:[],mapping:[],fallback:[]}};function t(t){t.multi?(e.multi[t.kind].push(t),e.multi.fallback.push(t)):e[t.kind][t.tag]=e.fallback[t.tag]=t}for(var n=0,r=arguments.length;n<r;n+=1)arguments[n].forEach(t);return e}(l.compiledImplicit,l.compiledExplicit),l},c=r}function X(){if(f)return p;f=1;var e=z();return p=new e("tag:yaml.org,2002:str",{kind:"scalar",construct:function(e){return null!==e?e:""}})}function ee(){if(h)return d;h=1;var e=z();return d=new e("tag:yaml.org,2002:seq",{kind:"sequence",construct:function(e){return null!==e?e:[]}})}function te(){if(m)return g;m=1;var e=z();return g=new e("tag:yaml.org,2002:map",{kind:"mapping",construct:function(e){return null!==e?e:{}}})}function ne(){if(v)return y;v=1;var e=Q();return y=new e({explicit:[X(),ee(),te()]})}function re(){if(A)return b;A=1;var e=z();return b=new e("tag:yaml.org,2002:null",{kind:"scalar",resolve:function(e){if(null===e)return!0;var t=e.length;return 1===t&&"~"===e||4===t&&("null"===e||"Null"===e||"NULL"===e)},construct:function(){return null},predicate:function(e){return null===e},represent:{canonical:function(){return"~"},lowercase:function(){return"null"},uppercase:function(){return"NULL"},camelcase:function(){return"Null"},empty:function(){return""}},defaultStyle:"lowercase"})}function ie(){if(w)return k;w=1;var e=z();return k=new e("tag:yaml.org,2002:bool",{kind:"scalar",resolve:function(e){if(null===e)return!1;var t=e.length;return 4===t&&("true"===e||"True"===e||"TRUE"===e)||5===t&&("false"===e||"False"===e||"FALSE"===e)},construct:function(e){return"true"===e||"True"===e||"TRUE"===e},predicate:function(e){return"[object Boolean]"===Object.prototype.toString.call(e)},represent:{lowercase:function(e){return e?"true":"false"},uppercase:function(e){return e?"TRUE":"FALSE"},camelcase:function(e){return e?"True":"False"}},defaultStyle:"lowercase"})}function oe(){if(C)return x;C=1;var e=V(),t=z();function n(e){return e>=48&&e<=57||e>=65&&e<=70||e>=97&&e<=102}function r(e){return e>=48&&e<=55}function i(e){return e>=48&&e<=57}function o(e){var t=e,n=1,r=t[0];if("-"!==r&&"+"!==r||("-"===r&&(n=-1),r=(t=t.slice(1))[0]),"0"===t)return 0;if("0"===r){if("b"===t[1])return n*parseInt(t.slice(2),2);if("x"===t[1])return n*parseInt(t.slice(2),16);if("o"===t[1])return n*parseInt(t.slice(2),8)}return n*parseInt(t,10)}return x=new t("tag:yaml.org,2002:int",{kind:"scalar",resolve:function(e){if(null===e)return!1;var t=e.length,a=0,l=!1;if(!t)return!1;var u=e[a];if("-"!==u&&"+"!==u||(u=e[++a]),"0"===u){if(a+1===t)return!0;if("b"===(u=e[++a])){for(a++;a<t;a++){if("0"!==(u=e[a])&&"1"!==u)return!1;l=!0}return l&&isFinite(o(e))}if("x"===u){for(a++;a<t;a++){if(!n(e.charCodeAt(a)))return!1;l=!0}return l&&isFinite(o(e))}if("o"===u){for(a++;a<t;a++){if(!r(e.charCodeAt(a)))return!1;l=!0}return l&&isFinite(o(e))}}for(;a<t;a++){if(!i(e.charCodeAt(a)))return!1;l=!0}return!!l&&isFinite(o(e))},construct:function(e){return o(e)},predicate:function(t){return"[object Number]"===Object.prototype.toString.call(t)&&t%1==0&&!e.isNegativeZero(t)},represent:{binary:function(e){return e>=0?"0b"+e.toString(2):"-0b"+e.toString(2).slice(1)},octal:function(e){return e>=0?"0o"+e.toString(8):"-0o"+e.toString(8).slice(1)},decimal:function(e){return e.toString(10)},hexadecimal:function(e){return e>=0?"0x"+e.toString(16).toUpperCase():"-0x"+e.toString(16).toUpperCase().slice(1)}},defaultStyle:"decimal",styleAliases:{binary:[2,"bin"],octal:[8,"oct"],decimal:[10,"dec"],hexadecimal:[16,"hex"]}})}function ae(){if(I)return S;I=1;var e=V(),t=z(),n=new RegExp("^(?:[-+]?(?:[0-9]+)(?:\\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|\\.[0-9]+(?:[eE][-+]?[0-9]+)?|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$"),r=new RegExp("^(?:[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");var i=/^[-+]?[0-9]+e/;return S=new t("tag:yaml.org,2002:float",{kind:"scalar",resolve:function(e){return null!==e&&(!!n.test(e)&&(!!isFinite(parseFloat(e,10))||r.test(e)))},construct:function(e){var t=e.toLowerCase(),n="-"===t[0]?-1:1;return"+-".indexOf(t[0])>=0&&(t=t.slice(1)),".inf"===t?1===n?Number.POSITIVE_INFINITY:Number.NEGATIVE_INFINITY:".nan"===t?NaN:n*parseFloat(t,10)},predicate:function(t){return"[object Number]"===Object.prototype.toString.call(t)&&(t%1!=0||e.isNegativeZero(t))},represent:function(t,n){if(isNaN(t))switch(n){case"lowercase":return".nan";case"uppercase":return".NAN";case"camelcase":return".NaN"}else if(Number.POSITIVE_INFINITY===t)switch(n){case"lowercase":return".inf";case"uppercase":return".INF";case"camelcase":return".Inf"}else if(Number.NEGATIVE_INFINITY===t)switch(n){case"lowercase":return"-.inf";case"uppercase":return"-.INF";case"camelcase":return"-.Inf"}else if(e.isNegativeZero(t))return"-0.0";var r=t.toString(10);return i.test(r)?r.replace("e",".e"):r},defaultStyle:"lowercase"})}function le(){return O?T:(O=1,T=ne().extend({implicit:[re(),ie(),oe(),ae()]}))}function ue(){return M?j:(M=1,j=le())}function ce(){if(E)return F;E=1;var e=z(),t=new RegExp("^([0-9][0-9][0-9][0-9])-([0-9][0-9])-([0-9][0-9])$"),n=new RegExp("^([0-9][0-9][0-9][0-9])-([0-9][0-9]?)-([0-9][0-9]?)(?:[Tt]|[ \\t]+)([0-9][0-9]?):([0-9][0-9]):([0-9][0-9])(?:\\.([0-9]*))?(?:[ \\t]*(Z|([-+])([0-9][0-9]?)(?::([0-9][0-9]))?))?$");return F=new e("tag:yaml.org,2002:timestamp",{kind:"scalar",resolve:function(e){return null!==e&&(null!==t.exec(e)||null!==n.exec(e))},construct:function(e){var r=0,i=null,o=t.exec(e);if(null===o&&(o=n.exec(e)),null===o)throw new Error("Date resolve error");var a=+o[1],l=+o[2]-1,u=+o[3];if(!o[4])return new Date(Date.UTC(a,l,u));var c=+o[4],s=+o[5],p=+o[6];if(o[7]){for(r=o[7].slice(0,3);r.length<3;)r+="0";r=+r}o[9]&&(i=6e4*(60*+o[10]+ +(o[11]||0)),"-"===o[9]&&(i=-i));var f=new Date(Date.UTC(a,l,u,c,s,p,r));return i&&f.setTime(f.getTime()-i),f},instanceOf:Date,represent:function(e){return e.toISOString()}})}function se(){if(L)return N;L=1;var e=z();return N=new e("tag:yaml.org,2002:merge",{kind:"scalar",resolve:function(e){return"<<"===e||null===e}})}function pe(){if(D)return _;D=1;var e=z(),t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\n\r";return _=new e("tag:yaml.org,2002:binary",{kind:"scalar",resolve:function(e){if(null===e)return!1;for(var n=0,r=e.length,i=t,o=0;o<r;o++){var a=i.indexOf(e.charAt(o));if(!(a>64)){if(a<0)return!1;n+=6}}return n%8==0},construct:function(e){for(var n=e.replace(/[\r\n=]/g,""),r=n.length,i=t,o=0,a=[],l=0;l<r;l++)l%4==0&&l&&(a.push(o>>16&255),a.push(o>>8&255),a.push(255&o)),o=o<<6|i.indexOf(n.charAt(l));var u=r%4*6;return 0===u?(a.push(o>>16&255),a.push(o>>8&255),a.push(255&o)):18===u?(a.push(o>>10&255),a.push(o>>2&255)):12===u&&a.push(o>>4&255),new Uint8Array(a)},predicate:function(e){return"[object Uint8Array]"===Object.prototype.toString.call(e)},represent:function(e){for(var n="",r=0,i=e.length,o=t,a=0;a<i;a++)a%3==0&&a&&(n+=o[r>>18&63],n+=o[r>>12&63],n+=o[r>>6&63],n+=o[63&r]),r=(r<<8)+e[a];var l=i%3;return 0===l?(n+=o[r>>18&63],n+=o[r>>12&63],n+=o[r>>6&63],n+=o[63&r]):2===l?(n+=o[r>>10&63],n+=o[r>>4&63],n+=o[r<<2&63],n+=o[64]):1===l&&(n+=o[r>>2&63],n+=o[r<<4&63],n+=o[64],n+=o[64]),n}})}function fe(){if(q)return U;q=1;var e=z(),t=Object.prototype.hasOwnProperty,n=Object.prototype.toString;return U=new e("tag:yaml.org,2002:omap",{kind:"sequence",resolve:function(e){if(null===e)return!0;for(var r={},i=e,o=0,a=i.length;o<a;o+=1){var l=i[o],u=!1;if("[object Object]"!==n.call(l))return!1;var c=void 0;for(c in l)if(t.call(l,c)){if(u)return!1;u=!0}if(!u)return!1;if(t.call(r,c))return!1;Object.defineProperty(r,c,{value:!0})}return!0},construct:function(e){return null!==e?e:[]}})}function de(){if(K)return Y;K=1;var e=z(),t=Object.prototype.toString;return Y=new e("tag:yaml.org,2002:pairs",{kind:"sequence",resolve:function(e){if(null===e)return!0;for(var n=e,r=new Array(n.length),i=0,o=n.length;i<o;i+=1){var a=n[i];if("[object Object]"!==t.call(a))return!1;var l=Object.keys(a);if(1!==l.length)return!1;r[i]=[l[0],a[l[0]]]}return!0},construct:function(e){if(null===e)return[];for(var t=e,n=new Array(t.length),r=0,i=t.length;r<i;r+=1){var o=t[r],a=Object.keys(o);n[r]=[a[0],o[a[0]]]}return n}})}function he(){if(H)return R;H=1;var e=z(),t=Object.prototype.hasOwnProperty;return R=new e("tag:yaml.org,2002:set",{kind:"mapping",resolve:function(e){if(null===e)return!0;var n=e;for(var r in n)if(t.call(n,r)&&null!==n[r])return!1;return!0},construct:function(e){return null!==e?e:{}}})}function ge(){return P?B:(P=1,B=ue().extend({implicit:[ce(),se()],explicit:[pe(),fe(),de(),he()]}))}function me(){if(W)return G;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}W=1;var t=V(),n=J(),r=function(){if(a)return o;a=1;var e=V();function t(e,t,n,r,i){var o="",a="",l=Math.floor(i/2)-1;return r-t>l&&(t=r-l+(o=" ... ").length),n-r>l&&(n=r+l-(a=" ...").length),{str:o+e.slice(t,n).replace(/\t/g,"→")+a,pos:r-t+o.length}}function n(t,n){return e.repeat(" ",n-t.length)+t}return o=function(r,i){if(i=Object.create(i||null),!r.buffer)return null;i.maxLength||(i.maxLength=79),"number"!=typeof i.indent&&(i.indent=1),"number"!=typeof i.linesBefore&&(i.linesBefore=3),"number"!=typeof i.linesAfter&&(i.linesAfter=2);for(var o,a=/\r?\n|\r|\0/g,l=[0],u=[],c=-1;o=a.exec(r.buffer);)u.push(o.index),l.push(o.index+o[0].length),r.position<=o.index&&c<0&&(c=l.length-2);c<0&&(c=l.length-1);for(var s="",p=Math.min(r.line+i.linesAfter,u.length).toString().length,f=i.maxLength-(i.indent+p+3),d=1;d<=i.linesBefore&&!(c-d<0);d++){var h=t(r.buffer,l[c-d],u[c-d],r.position-(l[c]-l[c-d]),f);s=e.repeat(" ",i.indent)+n((r.line-d+1).toString(),p)+" | "+h.str+"\n"+s}var g=t(r.buffer,l[c],u[c],r.position,f);s+=e.repeat(" ",i.indent)+n((r.line+1).toString(),p)+" | "+g.str+"\n",s+=e.repeat("-",i.indent+p+3+g.pos)+"^\n";for(var m=1;m<=i.linesAfter&&!(c+m>=u.length);m++){var y=t(r.buffer,l[c+m],u[c+m],r.position-(l[c]-l[c+m]),f);s+=e.repeat(" ",i.indent)+n((r.line+m+1).toString(),p)+" | "+y.str+"\n"}return s.replace(/\n$/,"")}}(),i=ge(),l=Object.prototype.hasOwnProperty,u=/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/,c=/[\x85\u2028\u2029]/,s=/[,\[\]{}]/,p=/^(?:!|!!|![0-9A-Za-z-]+!)$/,f=/^(?:!|[^,\[\]{}])(?:%[0-9a-f]{2}|[0-9a-z\-#;/?:@&=+$,_.!~*'()\[\]])*$/i;function d(e){return Object.prototype.toString.call(e)}function h(e){return 10===e||13===e}function g(e){return 9===e||32===e}function m(e){return 9===e||32===e||10===e||13===e}function y(e){return 44===e||91===e||93===e||123===e||125===e}function v(e){if(e>=48&&e<=57)return e-48;var t=32|e;return t>=97&&t<=102?t-97+10:-1}function b(e){return 120===e?2:117===e?4:85===e?8:0}function A(e){return e>=48&&e<=57?e-48:-1}function k(e){switch(e){case 48:return"\0";case 97:return"";case 98:return"\b";case 116:case 9:return"\t";case 110:return"\n";case 118:return"\v";case 102:return"\f";case 114:return"\r";case 101:return"";case 32:return" ";case 34:return'"';case 47:return"/";case 92:return"\\";case 78:return"";case 95:return" ";case 76:return"\u2028";case 80:return"\u2029";default:return""}}function w(e){return e<=65535?String.fromCharCode(e):String.fromCharCode(55296+(e-65536>>10),56320+(e-65536&1023))}function x(e,t,n){"__proto__"===t?Object.defineProperty(e,t,{configurable:!0,enumerable:!0,writable:!0,value:n}):e[t]=n}for(var C=new Array(256),S=new Array(256),I=0;I<256;I++)C[I]=k(I)?1:0,S[I]=k(I);function T(e,t){this.input=e,this.filename=t.filename||null,this.schema=t.schema||i,this.onWarning=t.onWarning||null,this.legacy=t.legacy||!1,this.json=t.json||!1,this.listener=t.listener||null,this.maxDepth="number"==typeof t.maxDepth?t.maxDepth:100,this.maxTotalMergeKeys="number"==typeof t.maxTotalMergeKeys?t.maxTotalMergeKeys:1e4,this.implicitTypes=this.schema.compiledImplicit,this.typeMap=this.schema.compiledTypeMap,this.length=e.length,this.position=0,this.line=0,this.lineStart=0,this.lineIndent=0,this.depth=0,this.totalMergeKeys=0,this.firstTabInLine=-1,this.documents=[],this.anchorMapTransactions=[]}function O(e,t){var i={name:e.filename,buffer:e.input.slice(0,-1),position:e.position,line:e.line,column:e.position-e.lineStart};return i.snippet=r(i),new n(t,i)}function j(e,t){throw O(e,t)}function M(e,t){e.onWarning&&e.onWarning.call(null,O(e,t))}function F(e,t,n){var r=e.anchorMapTransactions;if(0!==r.length){var i=r[r.length-1];l.call(i,t)||(i[t]={existed:l.call(e.anchorMap,t),value:e.anchorMap[t]})}e.anchorMap[t]=n}function E(e){return{position:e.position,line:e.line,lineStart:e.lineStart,lineIndent:e.lineIndent,firstTabInLine:e.firstTabInLine,tag:e.tag,anchor:e.anchor,kind:e.kind,result:e.result}}function N(e,t){e.position=t.position,e.line=t.line,e.lineStart=t.lineStart,e.lineIndent=t.lineIndent,e.firstTabInLine=t.firstTabInLine,e.tag=t.tag,e.anchor=t.anchor,e.kind=t.kind,e.result=t.result}var L={YAML:function(e,t,n){null!==e.version&&j(e,"duplication of %YAML directive"),1!==n.length&&j(e,"YAML directive accepts exactly one argument");var r=/^([0-9]+)\.([0-9]+)$/.exec(n[0]);null===r&&j(e,"ill-formed argument of the YAML directive");var i=parseInt(r[1],10),o=parseInt(r[2],10);1!==i&&j(e,"unacceptable YAML version of the document"),e.version=n[0],e.checkLineBreaks=o<2,1!==o&&2!==o&&M(e,"unsupported YAML version of the document")},TAG:function(e,t,n){var r;2!==n.length&&j(e,"TAG directive accepts exactly two arguments");var i=n[0];r=n[1],p.test(i)||j(e,"ill-formed tag handle (first argument) of the TAG directive"),l.call(e.tagMap,i)&&j(e,'there is a previously declared suffix for "'+i+'" tag handle'),f.test(r)||j(e,"ill-formed tag prefix (second argument) of the TAG directive");try{r=decodeURIComponent(r)}catch(t){j(e,"tag prefix is malformed: "+r)}e.tagMap[i]=r}};function _(e,t,n,r){if(t<n){var i=e.input.slice(t,n);if(r)for(var o=0,a=i.length;o<a;o+=1){var l=i.charCodeAt(o);9===l||l>=32&&l<=1114111||j(e,"expected valid JSON character")}else u.test(i)&&j(e,"the stream contains non-printable characters");e.result+=i}}function D(e){e.totalMergeKeys++,-1!==e.maxTotalMergeKeys&&e.totalMergeKeys>e.maxTotalMergeKeys&&j(e,"merge keys exceeded maxTotalMergeKeys ("+e.maxTotalMergeKeys+")")}function U(e,n,r,i){t.isObject(r)||j(e,"cannot merge mappings; the provided source object is unacceptable"),D(e);for(var o=Object.keys(r),a=0,u=o.length;a<u;a+=1){var c=o[a];D(e),l.call(n,c)||(x(n,c,r[c]),i[c]=!0)}}function q(t,n,r,i,o,a,u,c,s){var p=function(t){if(Array.isArray(t)){for(var n="",r=0;r<t.length;r++){if(20===r||256===n.length)return n+"...";var i=t[r];if(Array.isArray(i))return null;r>0&&(n+=",");var o=256-n.length;if(null==i)i="";else if("object"===e(i)){var a=d(i);"[object Object]"===a?i="[object Object]":"[object Uint8Array]"===a&&(i="[Binary]")}var l=String(i);if(l.length>o)return n+l.slice(0,o)+"...";n+=l}return n}if("object"===e(t)&&null!==t){var u=d(t);if("[object Object]"===u)return"[object Object]";if("[object Uint8Array]"===u)return null}return String(t)}(o);if(null===p&&j(t,Array.isArray(o)?"nested arrays are not supported inside keys":"binary keys are not supported"),o=p,null===n&&(n={}),"tag:yaml.org,2002:merge"===i)if(Array.isArray(a)){a.length>100&&j(t,"abnormal merge sequence size");for(var f=0,h=a.length;f<h;f+=1)U(t,n,a[f],r)}else U(t,n,a,r);else t.json||l.call(r,o)||!l.call(n,o)||(t.line=u||t.line,t.lineStart=c||t.lineStart,t.position=s||t.position,j(t,"duplicated mapping key")),x(n,o,a),delete r[o];return n}function Y(e){var t=e.input.charCodeAt(e.position);10===t?e.position++:13===t?(e.position++,10===e.input.charCodeAt(e.position)&&e.position++):j(e,"a line break is expected"),e.line+=1,e.lineStart=e.position,e.firstTabInLine=-1}function K(e,t,n){for(var r=0,i=e.input.charCodeAt(e.position);0!==i;){for(;g(i);)9===i&&-1===e.firstTabInLine&&(e.firstTabInLine=e.position),i=e.input.charCodeAt(++e.position);if(t&&35===i)do{i=e.input.charCodeAt(++e.position)}while(10!==i&&13!==i&&0!==i);if(!h(i))break;for(Y(e),i=e.input.charCodeAt(e.position),r++,e.lineIndent=0;32===i;)e.lineIndent++,i=e.input.charCodeAt(++e.position)}return-1!==n&&0!==r&&e.lineIndent<n&&M(e,"deficient indentation"),r}function R(e){var t=e.position,n=e.input.charCodeAt(t);return!(45!==n&&46!==n||n!==e.input.charCodeAt(t+1)||n!==e.input.charCodeAt(t+2)||(t+=3,0!==(n=e.input.charCodeAt(t))&&!m(n)))}function H(e,n){1===n?e.result+=" ":n>1&&(e.result+=t.repeat("\n",n-1))}function B(e,t){var n=e.tag,r=e.anchor,i=[],o=!1;if(-1!==e.firstTabInLine)return!1;null!==e.anchor&&F(e,e.anchor,i);for(var a=e.input.charCodeAt(e.position);0!==a&&(-1!==e.firstTabInLine&&(e.position=e.firstTabInLine,j(e,"tab characters must not be used in indentation")),45===a);){if(!m(e.input.charCodeAt(e.position+1)))break;if(o=!0,e.position++,K(e,!0,-1)&&e.lineIndent<=t)i.push(null),a=e.input.charCodeAt(e.position);else{var l=e.line;if(Q(e,t,3,!1,!0),i.push(e.result),K(e,!0,-1),a=e.input.charCodeAt(e.position),(e.line===l||e.lineIndent>t)&&0!==a)j(e,"bad indentation of a sequence entry");else if(e.lineIndent<t)break}}return!!o&&(e.tag=n,e.anchor=r,e.kind="sequence",e.result=i,!0)}function P(e,t,n){var r,i,o,a,l=e.tag,u=e.anchor,c={},s=Object.create(null),p=null,f=null,d=null,h=!1,y=!1;if(-1!==e.firstTabInLine)return!1;null!==e.anchor&&F(e,e.anchor,c);for(var v=e.input.charCodeAt(e.position);0!==v;){h||-1===e.firstTabInLine||(e.position=e.firstTabInLine,j(e,"tab characters must not be used in indentation"));var b=e.input.charCodeAt(e.position+1),A=e.line;if(63!==v&&58!==v||!m(b)){if(i=e.line,o=e.lineStart,a=e.position,!Q(e,n,2,!1,!0))break;if(e.line===A){for(v=e.input.charCodeAt(e.position);g(v);)v=e.input.charCodeAt(++e.position);if(58===v)m(v=e.input.charCodeAt(++e.position))||j(e,"a whitespace character is expected after the key-value separator within a block mapping"),h&&(q(e,c,s,p,f,null,i,o,a),p=f=d=null),y=!0,h=!1,r=!1,p=e.tag,f=e.result;else{if(!y)return e.tag=l,e.anchor=u,!0;j(e,"can not read an implicit mapping pair; a colon is missed")}}else{if(!y)return e.tag=l,e.anchor=u,!0;j(e,"can not read a block mapping entry; a multiline key may not be an implicit key")}}else 63===v?(h&&(q(e,c,s,p,f,null,i,o,a),p=f=d=null),y=!0,h=!0,r=!0):h?(h=!1,r=!0):j(e,"incomplete explicit mapping pair; a key node is missed; or followed by a non-tabulated empty line"),e.position+=1,v=b;if((e.line===A||e.lineIndent>t)&&(h&&(i=e.line,o=e.lineStart,a=e.position),Q(e,t,4,!0,r)&&(h?f=e.result:d=e.result),h||(q(e,c,s,p,f,d,i,o,a),p=f=d=null),K(e,!0,-1),v=e.input.charCodeAt(e.position)),(e.line===A||e.lineIndent>t)&&0!==v)j(e,"bad indentation of a mapping entry");else if(e.lineIndent<t)break}return h&&q(e,c,s,p,f,null,i,o,a),y&&(e.tag=l,e.anchor=u,e.kind="mapping",e.result=c),y}function $(e){var t,n,r=!1,i=!1,o=e.input.charCodeAt(e.position);if(33!==o)return!1;null!==e.tag&&j(e,"duplication of a tag property"),60===(o=e.input.charCodeAt(++e.position))?(r=!0,o=e.input.charCodeAt(++e.position)):33===o?(i=!0,t="!!",o=e.input.charCodeAt(++e.position)):t="!";var a=e.position;if(r){do{o=e.input.charCodeAt(++e.position)}while(0!==o&&62!==o);e.position<e.length?(n=e.input.slice(a,e.position),o=e.input.charCodeAt(++e.position)):j(e,"unexpected end of the stream within a verbatim tag")}else{for(;0!==o&&!m(o);)33===o&&(i?j(e,"tag suffix cannot contain exclamation marks"):(t=e.input.slice(a-1,e.position+1),p.test(t)||j(e,"named tag handle cannot contain such characters"),i=!0,a=e.position+1)),o=e.input.charCodeAt(++e.position);n=e.input.slice(a,e.position),s.test(n)&&j(e,"tag suffix cannot contain flow indicator characters")}n&&!f.test(n)&&j(e,"tag name cannot contain such characters: "+n);try{n=decodeURIComponent(n)}catch(t){j(e,"tag name is malformed: "+n)}return r?e.tag=n:l.call(e.tagMap,t)?e.tag=e.tagMap[t]+n:"!"===t?e.tag="!"+n:"!!"===t?e.tag="tag:yaml.org,2002:"+n:j(e,'undeclared tag handle "'+t+'"'),!0}function Z(e){var t=e.input.charCodeAt(e.position);if(38!==t)return!1;null!==e.anchor&&j(e,"duplication of an anchor property"),t=e.input.charCodeAt(++e.position);for(var n=e.position;0!==t&&!m(t)&&!y(t);)t=e.input.charCodeAt(++e.position);return e.position===n&&j(e,"name of an anchor node must contain at least one character"),e.anchor=e.input.slice(n,e.position),!0}function z(e,t,n,r){var i=E(e);return function(e){e.anchorMapTransactions.push(Object.create(null))}(e),N(e,t),e.tag=null,e.anchor=null,e.kind=null,e.result=null,P(e,n,r)&&"mapping"===e.kind?(function(e){var t=e.anchorMapTransactions.pop(),n=e.anchorMapTransactions;if(0!==n.length)for(var r=n[n.length-1],i=Object.keys(t),o=0,a=i.length;o<a;o+=1){var u=i[o];l.call(r,u)||(r[u]=t[u])}}(e),!0):(function(e){for(var t=e.anchorMapTransactions.pop(),n=Object.keys(t),r=n.length-1;r>=0;r-=1){var i=t[n[r]];i.existed?e.anchorMap[n[r]]=i.value:delete e.anchorMap[n[r]]}}(e),N(e,i),!1)}function Q(e,n,r,i,o){var a,u,c,s,p,f=1,d=!1,k=!1,x=null;e.depth>=e.maxDepth&&j(e,"nesting exceeded maxDepth ("+e.maxDepth+")"),e.depth+=1,null!==e.listener&&e.listener("open",e),e.tag=null,e.anchor=null,e.kind=null,e.result=null;var I=a=u=4===r||3===r;if(i&&K(e,!0,-1)&&(d=!0,e.lineIndent>n?f=1:e.lineIndent===n?f=0:e.lineIndent<n&&(f=-1)),1===f)for(;;){var T=e.input.charCodeAt(e.position),O=E(e);if(d&&(33===T&&null!==e.tag||38===T&&null!==e.anchor))break;if(!$(e)&&!Z(e))break;null===x&&(x=O),K(e,!0,-1)?(d=!0,u=I,e.lineIndent>n?f=1:e.lineIndent===n?f=0:e.lineIndent<n&&(f=-1)):u=!1}if(u&&(u=d||o),1===f||4===r)if(s=1===r||2===r?n:n+1,p=e.position-e.lineStart,1===f)if(u&&(B(e,p)||P(e,p,s))||function(e,t){var n,r,i,o,a,l,u,c,s,p,f,d=!0,h=e.tag,g=e.anchor,y=Object.create(null),v=e.input.charCodeAt(e.position);if(91===v)a=93,c=!1,o=[];else{if(123!==v)return!1;a=125,c=!0,o={}}for(null!==e.anchor&&F(e,e.anchor,o),v=e.input.charCodeAt(++e.position);0!==v;){if(K(e,!0,t),(v=e.input.charCodeAt(e.position))===a)return e.position++,e.tag=h,e.anchor=g,e.kind=c?"mapping":"sequence",e.result=o,!0;d?44===v&&j(e,"expected the node content, but found ','"):j(e,"missed comma between flow collection entries"),f=null,l=u=!1,63===v&&m(e.input.charCodeAt(e.position+1))&&(l=u=!0,e.position++,K(e,!0,t)),n=e.line,r=e.lineStart,i=e.position,Q(e,t,1,!1,!0),p=e.tag,s=e.result,K(e,!0,t),v=e.input.charCodeAt(e.position),!u&&e.line!==n||58!==v||(l=!0,v=e.input.charCodeAt(++e.position),K(e,!0,t),Q(e,t,1,!1,!0),f=e.result),c?q(e,o,y,p,s,f,n,r,i):l?o.push(q(e,null,y,p,s,f,n,r,i)):o.push(s),K(e,!0,t),44===(v=e.input.charCodeAt(e.position))?(d=!0,v=e.input.charCodeAt(++e.position)):d=!1}j(e,"unexpected end of the stream within a flow collection")}(e,s))k=!0;else{var M=e.input.charCodeAt(e.position);null!==x&&I&&!u&&124!==M&&62!==M&&z(e,x,x.position-x.lineStart,s)||a&&function(e,n){var r,i,o=1,a=!1,l=!1,u=n,c=0,s=!1,p=e.input.charCodeAt(e.position);if(124===p)r=!1;else{if(62!==p)return!1;r=!0}for(e.kind="scalar",e.result="";0!==p;)if(43===(p=e.input.charCodeAt(++e.position))||45===p)1===o?o=43===p?3:2:j(e,"repeat of a chomping mode identifier");else{if(!((i=A(p))>=0))break;0===i?j(e,"bad explicit indentation width of a block scalar; it cannot be less than one"):l?j(e,"repeat of an indentation width identifier"):(u=n+i-1,l=!0)}if(g(p)){do{p=e.input.charCodeAt(++e.position)}while(g(p));if(35===p)do{p=e.input.charCodeAt(++e.position)}while(!h(p)&&0!==p)}for(;0!==p;){for(Y(e),e.lineIndent=0,p=e.input.charCodeAt(e.position);(!l||e.lineIndent<u)&&32===p;)e.lineIndent++,p=e.input.charCodeAt(++e.position);if(!l&&e.lineIndent>u&&(u=e.lineIndent),h(p))c++;else{if(l||0!==u||j(e,"missing indentation for block scalar"),e.lineIndent<u){3===o?e.result+=t.repeat("\n",a?1+c:c):1===o&&a&&(e.result+="\n");break}r?g(p)?(s=!0,e.result+=t.repeat("\n",a?1+c:c)):s?(s=!1,e.result+=t.repeat("\n",c+1)):0===c?a&&(e.result+=" "):e.result+=t.repeat("\n",c):e.result+=t.repeat("\n",a?1+c:c),a=!0,l=!0,c=0;for(var f=e.position;!h(p)&&0!==p;)p=e.input.charCodeAt(++e.position);_(e,f,e.position,!1)}}return!0}(e,s)||function(e,t){var n,r,i=e.input.charCodeAt(e.position);if(39!==i)return!1;for(e.kind="scalar",e.result="",e.position++,n=r=e.position;0!==(i=e.input.charCodeAt(e.position));)if(39===i){if(_(e,n,e.position,!0),39!==(i=e.input.charCodeAt(++e.position)))return!0;n=e.position,e.position++,r=e.position}else h(i)?(_(e,n,r,!0),H(e,K(e,!1,t)),n=r=e.position):e.position===e.lineStart&&R(e)?j(e,"unexpected end of the document within a single quoted scalar"):(e.position++,g(i)||(r=e.position));j(e,"unexpected end of the stream within a single quoted scalar")}(e,s)||function(e,t){var n,r,i,o=e.input.charCodeAt(e.position);if(34!==o)return!1;for(e.kind="scalar",e.result="",e.position++,n=r=e.position;0!==(o=e.input.charCodeAt(e.position));){if(34===o)return _(e,n,e.position,!0),e.position++,!0;if(92===o){if(_(e,n,e.position,!0),h(o=e.input.charCodeAt(++e.position)))K(e,!1,t);else if(o<256&&C[o])e.result+=S[o],e.position++;else if((i=b(o))>0){for(var a=i,l=0;a>0;a--)(i=v(o=e.input.charCodeAt(++e.position)))>=0?l=(l<<4)+i:j(e,"expected hexadecimal character");e.result+=w(l),e.position++}else j(e,"unknown escape sequence");n=r=e.position}else h(o)?(_(e,n,r,!0),H(e,K(e,!1,t)),n=r=e.position):e.position===e.lineStart&&R(e)?j(e,"unexpected end of the document within a double quoted scalar"):(e.position++,g(o)||(r=e.position))}j(e,"unexpected end of the stream within a double quoted scalar")}(e,s)?k=!0:!function(e){var t=e.input.charCodeAt(e.position);if(42!==t)return!1;t=e.input.charCodeAt(++e.position);for(var n=e.position;0!==t&&!m(t)&&!y(t);)t=e.input.charCodeAt(++e.position);e.position===n&&j(e,"name of an alias node must contain at least one character");var r=e.input.slice(n,e.position);return l.call(e.anchorMap,r)||j(e,'unidentified alias "'+r+'"'),e.result=e.anchorMap[r],K(e,!0,-1),!0}(e)?function(e,t,n){var r,i,o,a,l,u,c=e.kind,s=e.result,p=e.input.charCodeAt(e.position);if(m(p)||y(p)||35===p||38===p||42===p||33===p||124===p||62===p||39===p||34===p||37===p||64===p||96===p)return!1;if(63===p||45===p){var f=e.input.charCodeAt(e.position+1);if(m(f)||n&&y(f))return!1}for(e.kind="scalar",e.result="",r=i=e.position,o=!1;0!==p;){if(58===p){var d=e.input.charCodeAt(e.position+1);if(m(d)||n&&y(d))break}else if(35===p){if(m(e.input.charCodeAt(e.position-1)))break}else{if(e.position===e.lineStart&&R(e)||n&&y(p))break;if(h(p)){if(a=e.line,l=e.lineStart,u=e.lineIndent,K(e,!1,-1),e.lineIndent>=t){o=!0,p=e.input.charCodeAt(e.position);continue}e.position=i,e.line=a,e.lineStart=l,e.lineIndent=u;break}}o&&(_(e,r,i,!1),H(e,e.line-a),r=i=e.position,o=!1),g(p)||(i=e.position+1),p=e.input.charCodeAt(++e.position)}return _(e,r,i,!1),!!e.result||(e.kind=c,e.result=s,!1)}(e,s,1===r)&&(k=!0,null===e.tag&&(e.tag="?")):(k=!0,null===e.tag&&null===e.anchor||j(e,"alias node should not have any properties")),null!==e.anchor&&F(e,e.anchor,e.result)}else 0===f&&(k=u&&B(e,p));if(null===e.tag)null!==e.anchor&&F(e,e.anchor,e.result);else if("?"===e.tag){null!==e.result&&"scalar"!==e.kind&&j(e,'unacceptable node kind for !<?> tag; it should be "scalar", not "'+e.kind+'"');for(var N=0,L=e.implicitTypes.length;N<L;N+=1)if((c=e.implicitTypes[N]).resolve(e.result)){e.result=c.construct(e.result),e.tag=c.tag,null!==e.anchor&&F(e,e.anchor,e.result);break}}else if("!"!==e.tag){if(l.call(e.typeMap[e.kind||"fallback"],e.tag))c=e.typeMap[e.kind||"fallback"][e.tag];else{c=null;for(var D=e.typeMap.multi[e.kind||"fallback"],U=0,W=D.length;U<W;U+=1)if(e.tag.slice(0,D[U].tag.length)===D[U].tag){c=D[U];break}}c||j(e,"unknown tag !<"+e.tag+">"),null!==e.result&&c.kind!==e.kind&&j(e,"unacceptable node kind for !<"+e.tag+'> tag; it should be "'+c.kind+'", not "'+e.kind+'"'),c.resolve(e.result,e.tag)?(e.result=c.construct(e.result,e.tag),null!==e.anchor&&F(e,e.anchor,e.result)):j(e,"cannot resolve a node with !<"+e.tag+"> explicit tag")}return null!==e.listener&&e.listener("close",e),e.depth-=1,null!==e.tag||null!==e.anchor||k}function X(e){var t,n=e.position,r=!1;for(e.version=null,e.checkLineBreaks=e.legacy,e.tagMap=Object.create(null),e.anchorMap=Object.create(null);0!==(t=e.input.charCodeAt(e.position))&&(K(e,!0,-1),t=e.input.charCodeAt(e.position),!(e.lineIndent>0||37!==t));){r=!0,t=e.input.charCodeAt(++e.position);for(var i=e.position;0!==t&&!m(t);)t=e.input.charCodeAt(++e.position);var o=e.input.slice(i,e.position),a=[];for(o.length<1&&j(e,"directive name must not be less than one character in length");0!==t;){for(;g(t);)t=e.input.charCodeAt(++e.position);if(35===t){do{t=e.input.charCodeAt(++e.position)}while(0!==t&&!h(t));break}if(h(t))break;for(i=e.position;0!==t&&!m(t);)t=e.input.charCodeAt(++e.position);a.push(e.input.slice(i,e.position))}0!==t&&Y(e),l.call(L,o)?L[o](e,o,a):M(e,'unknown document directive "'+o+'"')}K(e,!0,-1),0===e.lineIndent&&45===e.input.charCodeAt(e.position)&&45===e.input.charCodeAt(e.position+1)&&45===e.input.charCodeAt(e.position+2)?(e.position+=3,K(e,!0,-1)):r&&j(e,"directives end mark is expected"),Q(e,e.lineIndent-1,4,!1,!0),K(e,!0,-1),e.checkLineBreaks&&c.test(e.input.slice(n,e.position))&&M(e,"non-ASCII line breaks are interpreted as content"),e.documents.push(e.result),e.position===e.lineStart&&R(e)?46===e.input.charCodeAt(e.position)&&(e.position+=3,K(e,!0,-1)):e.position<e.length-1&&j(e,"end of the stream or a document separator is expected")}function ee(e,t){t=t||{},0!==(e=String(e)).length&&(10!==e.charCodeAt(e.length-1)&&13!==e.charCodeAt(e.length-1)&&(e+="\n"),65279===e.charCodeAt(0)&&(e=e.slice(1)));var n=new T(e,t),r=e.indexOf("\0");for(-1!==r&&(n.position=r,j(n,"null byte is not allowed in input")),n.input+="\0";32===n.input.charCodeAt(n.position);)n.lineIndent+=1,n.position+=1;for(;n.position<n.length-1;)X(n);return n.documents}return G.loadAll=function(t,n,r){null!==n&&"object"===e(n)&&void 0===r&&(r=n,n=null);var i=ee(t,r);if("function"!=typeof n)return i;for(var o=0,a=i.length;o<a;o+=1)n(i[o])},G.load=function(e,t){var r=ee(e,t);if(0!==r.length){if(1===r.length)return r[0];throw new n("expected a single document in the stream, but found more")}},G}var ye,ve,be={};function Ae(){if(ye)return be;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}ye=1;var t=V(),n=J(),r=ge(),i=Object.prototype.toString,o=Object.prototype.hasOwnProperty,a=65279,l={0:"\\0",7:"\\a",8:"\\b",9:"\\t",10:"\\n",11:"\\v",12:"\\f",13:"\\r",27:"\\e",34:'\\"',92:"\\\\",133:"\\N",160:"\\_",8232:"\\L",8233:"\\P"},u=["y","Y","yes","Yes","YES","on","On","ON","n","N","no","No","NO","off","Off","OFF"],c=/^[-+]?[0-9_]+(?::[0-9_]+)+(?:\.[0-9_]*)?$/;function s(e){var r,i,o=e.toString(16).toUpperCase();if(e<=255)r="x",i=2;else if(e<=65535)r="u",i=4;else{if(!(e<=4294967295))throw new n("code point within a string may not be greater than 0xFFFFFFFF");r="U",i=8}return"\\"+r+t.repeat("0",i-o.length)+o}function p(e){this.schema=e.schema||r,this.indent=Math.max(1,e.indent||2),this.noArrayIndent=e.noArrayIndent||!1,this.skipInvalid=e.skipInvalid||!1,this.flowLevel=t.isNothing(e.flowLevel)?-1:e.flowLevel,this.styleMap=function(e,t){if(null===t)return{};for(var n={},r=Object.keys(t),i=0,a=r.length;i<a;i+=1){var l=r[i],u=String(t[l]);"!!"===l.slice(0,2)&&(l="tag:yaml.org,2002:"+l.slice(2));var c=e.compiledTypeMap.fallback[l];c&&o.call(c.styleAliases,u)&&(u=c.styleAliases[u]),n[l]=u}return n}(this.schema,e.styles||null),this.sortKeys=e.sortKeys||!1,this.lineWidth=e.lineWidth||80,this.noRefs=e.noRefs||!1,this.noCompatMode=e.noCompatMode||!1,this.condenseFlow=e.condenseFlow||!1,this.quotingType='"'===e.quotingType?2:1,this.forceQuotes=e.forceQuotes||!1,this.replacer="function"==typeof e.replacer?e.replacer:null,this.implicitTypes=this.schema.compiledImplicit,this.explicitTypes=this.schema.compiledExplicit,this.tag=null,this.result="",this.duplicates=[],this.usedDuplicates=null}function f(e,n){for(var r=t.repeat(" ",n),i=0,o="",a=e.length;i<a;){var l=void 0,u=e.indexOf("\n",i);-1===u?(l=e.slice(i),i=a):(l=e.slice(i,u+1),i=u+1),l.length&&"\n"!==l&&(o+=r),o+=l}return o}function d(e,n){return"\n"+t.repeat(" ",e.indent*n)}function h(e){return 32===e||9===e}function g(e){return e>=32&&e<=126||e>=161&&e<=55295&&8232!==e&&8233!==e||e>=57344&&e<=65533&&e!==a||e>=65536&&e<=1114111}function m(e){return g(e)&&e!==a&&13!==e&&10!==e}function y(e,t,n){var r=m(e),i=r&&!h(e);return(n?r:r&&44!==e&&91!==e&&93!==e&&123!==e&&125!==e)&&35!==e&&!(58===t&&!i)||m(t)&&!h(t)&&35===e||58===t&&i}function v(e,t){var n,r=e.charCodeAt(t);return r>=55296&&r<=56319&&t+1<e.length&&(n=e.charCodeAt(t+1))>=56320&&n<=57343?1024*(r-55296)+n-56320+65536:r}function b(e){return/^\n* /.test(e)}function A(e,t,n,r,i,o,l,u){var c,s,p=0,f=null,d=!1,m=!1,A=-1!==r,k=-1,w=g(s=v(e,0))&&s!==a&&!h(s)&&45!==s&&63!==s&&58!==s&&44!==s&&91!==s&&93!==s&&123!==s&&125!==s&&35!==s&&38!==s&&42!==s&&33!==s&&124!==s&&61!==s&&62!==s&&39!==s&&34!==s&&37!==s&&64!==s&&96!==s&&function(e){return!h(e)&&58!==e}(v(e,e.length-1));if(t||l)for(c=0;c<e.length;p>=65536?c+=2:c++){if(!g(p=v(e,c)))return 5;w=w&&y(p,f,u),f=p}else{for(c=0;c<e.length;p>=65536?c+=2:c++){if(10===(p=v(e,c)))d=!0,A&&(m=m||c-k-1>r&&" "!==e[k+1],k=c);else if(!g(p))return 5;w=w&&y(p,f,u),f=p}m=m||A&&c-k-1>r&&" "!==e[k+1]}return d||m?n>9&&b(e)?5:l?2===o?5:2:m?4:3:!w||l||i(e)?2===o?5:2:1}function k(e,t,r,i,o){e.dump=function(){if(0===t.length)return 2===e.quotingType?'""':"''";if(!e.noCompatMode&&(-1!==u.indexOf(t)||c.test(t)))return 2===e.quotingType?'"'+t+'"':"'"+t+"'";var a=e.indent*Math.max(1,r),p=-1===e.lineWidth?-1:Math.max(Math.min(e.lineWidth,40),e.lineWidth-a),d=i||e.flowLevel>-1&&r>=e.flowLevel;switch(A(t,d,e.indent,p,function(t){return function(e,t){for(var n=0,r=e.implicitTypes.length;n<r;n+=1)if(e.implicitTypes[n].resolve(t))return!0;return!1}(e,t)},e.quotingType,e.forceQuotes&&!i,o)){case 1:return t;case 2:return"'"+t.replace(/'/g,"''")+"'";case 3:return"|"+w(t,e.indent)+x(f(t,a));case 4:return">"+w(t,e.indent)+x(f(function(e,t){var n,r,i=/(\n+)([^\n]*)/g,o=(l=e.indexOf("\n"),l=-1!==l?l:e.length,i.lastIndex=l,C(e.slice(0,l),t)),a="\n"===e[0]||" "===e[0];var l;for(;r=i.exec(e);){var u=r[1],c=r[2];n=" "===c[0],o+=u+(a||n||""===c?"":"\n")+C(c,t),a=n}return o}(t,p),a));case 5:return'"'+function(e){for(var t="",n=0,r=0;r<e.length;n>=65536?r+=2:r++){n=v(e,r);var i=l[n];!i&&g(n)?(t+=e[r],n>=65536&&(t+=e[r+1])):t+=i||s(n)}return t}(t)+'"';default:throw new n("impossible error: invalid scalar style")}}()}function w(e,t){var n=b(e)?String(t):"",r="\n"===e[e.length-1];return n+(r&&("\n"===e[e.length-2]||"\n"===e)?"+":r?"":"-")+"\n"}function x(e){return"\n"===e[e.length-1]?e.slice(0,-1):e}function C(e,t){if(""===e||" "===e[0])return e;for(var n,r,i=/ [^ ]/g,o=0,a=0,l=0,u="";n=i.exec(e);)(l=n.index)-o>t&&(r=a>o?a:l,u+="\n"+e.slice(o,r),o=r+1),a=l;return u+="\n",e.length-o>t&&a>o?u+=e.slice(o,a)+"\n"+e.slice(a+1):u+=e.slice(o),u.slice(1)}function S(e,t,n,r){for(var i="",o=e.tag,a=0,l=n.length;a<l;a+=1){var u=n[a];e.replacer&&(u=e.replacer.call(n,String(a),u)),(T(e,t+1,u,!0,!0,!1,!0)||void 0===u&&T(e,t+1,null,!0,!0,!1,!0))&&(r&&""===i||(i+=d(e,t)),e.dump&&10===e.dump.charCodeAt(0)?i+="-":i+="- ",i+=e.dump)}e.tag=o,e.dump=i||"[]"}function I(t,r,a){for(var l=a?t.explicitTypes:t.implicitTypes,u=0,c=l.length;u<c;u+=1){var s=l[u];if((s.instanceOf||s.predicate)&&(!s.instanceOf||"object"===e(r)&&r instanceof s.instanceOf)&&(!s.predicate||s.predicate(r))){if(a?s.multi&&s.representName?t.tag=s.representName(r):t.tag=s.tag:t.tag="?",s.represent){var p=t.styleMap[s.tag]||s.defaultStyle,f=void 0;if("[object Function]"===i.call(s.represent))f=s.represent(r,p);else{if(!o.call(s.represent,p))throw new n("!<"+s.tag+'> tag resolver accepts not "'+p+'" style');f=s.represent[p](r,p)}t.dump=f}return!0}}return!1}function T(e,t,r,o,a,l,u){e.tag=null,e.dump=r,I(e,r,!1)||I(e,r,!0);var c=i.call(e.dump),s=o;o&&(o=e.flowLevel<0||e.flowLevel>t);var p,f,h="[object Object]"===c||"[object Array]"===c;if(h&&(f=-1!==(p=e.duplicates.indexOf(r))),(null!==e.tag&&"?"!==e.tag||f||2!==e.indent&&t>0)&&(a=!1),f&&e.usedDuplicates[p])e.dump="*ref_"+p;else{if(h&&f&&!e.usedDuplicates[p]&&(e.usedDuplicates[p]=!0),"[object Object]"===c)o&&0!==Object.keys(e.dump).length?(!function(e,t,r,i){var o="",a=e.tag,l=Object.keys(r);if(!0===e.sortKeys)l.sort();else if("function"==typeof e.sortKeys)l.sort(e.sortKeys);else if(e.sortKeys)throw new n("sortKeys must be a boolean or a function");for(var u=0,c=l.length;u<c;u+=1){var s="";i&&""===o||(s+=d(e,t));var p=l[u],f=r[p];if(e.replacer&&(f=e.replacer.call(r,p,f)),T(e,t+1,p,!0,!0,!0)){var h=null!==e.tag&&"?"!==e.tag||e.dump&&e.dump.length>1024;h&&(e.dump&&10===e.dump.charCodeAt(0)?s+="?":s+="? "),s+=e.dump,h&&(s+=d(e,t)),T(e,t+1,f,!0,h)&&(e.dump&&10===e.dump.charCodeAt(0)?s+=":":s+=": ",o+=s+=e.dump)}}e.tag=a,e.dump=o||"{}"}(e,t,e.dump,a),f&&(e.dump="&ref_"+p+e.dump)):(!function(e,t,n){for(var r="",i=e.tag,o=Object.keys(n),a=0,l=o.length;a<l;a+=1){var u="";""!==r&&(u+=", "),e.condenseFlow&&(u+='"');var c=o[a],s=n[c];e.replacer&&(s=e.replacer.call(n,c,s)),T(e,t,c,!1,!1)&&(e.dump.length>1024&&(u+="? "),u+=e.dump+(e.condenseFlow?'"':"")+":"+(e.condenseFlow?"":" "),T(e,t,s,!1,!1)&&(r+=u+=e.dump))}e.tag=i,e.dump="{"+r+"}"}(e,t,e.dump),f&&(e.dump="&ref_"+p+" "+e.dump));else if("[object Array]"===c)o&&0!==e.dump.length?(e.noArrayIndent&&!u&&t>0?S(e,t-1,e.dump,a):S(e,t,e.dump,a),f&&(e.dump="&ref_"+p+e.dump)):(!function(e,t,n){for(var r="",i=e.tag,o=0,a=n.length;o<a;o+=1){var l=n[o];e.replacer&&(l=e.replacer.call(n,String(o),l)),(T(e,t,l,!1,!1)||void 0===l&&T(e,t,null,!1,!1))&&(""!==r&&(r+=","+(e.condenseFlow?"":" ")),r+=e.dump)}e.tag=i,e.dump="["+r+"]"}(e,t,e.dump),f&&(e.dump="&ref_"+p+" "+e.dump));else{if("[object String]"!==c){if("[object Undefined]"===c)return!1;if(e.skipInvalid)return!1;throw new n("unacceptable kind of an object to dump "+c)}"?"!==e.tag&&k(e,e.dump,t,l,s)}if(null!==e.tag&&"?"!==e.tag){var g=encodeURI("!"===e.tag[0]?e.tag.slice(1):e.tag).replace(/!/g,"%21");g="!"===e.tag[0]?"!"+g:"tag:yaml.org,2002:"===g.slice(0,18)?"!!"+g.slice(18):"!<"+g+">",e.dump=g+" "+e.dump}}return!0}function O(e,t){var n=[],r=[];j(e,n,r);for(var i=r.length,o=0;o<i;o+=1)t.duplicates.push(n[r[o]]);t.usedDuplicates=new Array(i)}function j(t,n,r){if(null!==t&&"object"===e(t)){var i=n.indexOf(t);if(-1!==i)-1===r.indexOf(i)&&r.push(i);else if(n.push(t),Array.isArray(t))for(var o=0,a=t.length;o<a;o+=1)j(t[o],n,r);else for(var l=Object.keys(t),u=0,c=l.length;u<c;u+=1)j(t[l[u]],n,r)}}return be.dump=function(e,t){var n=new p(t=t||{});n.noRefs||O(e,n);var r=e;return n.replacer&&(r=n.replacer.call({"":r},"",r)),T(n,0,r,!0,!0)?n.dump+"\n":""},be}var ke=t(function(){if(ve)return $;ve=1;var e=me(),t=Ae();function n(e,t){return function(){throw new Error("Function yaml."+e+" is removed in js-yaml 4. Use yaml."+t+" instead, which is now safe by default.")}}return $.Type=z(),$.Schema=Q(),$.FAILSAFE_SCHEMA=ne(),$.JSON_SCHEMA=le(),$.CORE_SCHEMA=ue(),$.DEFAULT_SCHEMA=ge(),$.load=e.load,$.loadAll=e.loadAll,$.dump=t.dump,$.YAMLException=J(),$.types={binary:pe(),float:ae(),map:te(),null:re(),pairs:de(),set:he(),timestamp:ce(),bool:ie(),int:oe(),merge:se(),omap:fe(),seq:ee(),str:X()},$.safeLoad=n("safeLoad","load"),$.safeLoadAll=n("safeLoadAll","loadAll"),$.safeDump=n("safeDump","dump"),$}()),we=ke.Type,xe=ke.Schema,Ce=ke.FAILSAFE_SCHEMA,Se=ke.JSON_SCHEMA,Ie=ke.CORE_SCHEMA,Te=ke.DEFAULT_SCHEMA,Oe=ke.load,je=ke.loadAll,Me=ke.dump,Fe=ke.YAMLException,Ee=ke.types,Ne=ke.safeLoad,Le=ke.safeLoadAll,_e=ke.safeDump;e.CORE_SCHEMA=Ie,e.DEFAULT_SCHEMA=Te,e.FAILSAFE_SCHEMA=Ce,e.JSON_SCHEMA=Se,e.Schema=xe,e.Type=we,e.YAMLException=Fe,e.default=ke,e.dump=Me,e.load=Oe,e.loadAll=je,e.safeDump=_e,e.safeLoad=Ne,e.safeLoadAll=Le,e.types=Ee,Object.defineProperty(e,"__esModule",{value:!0})});
+
+</script>
+<script>
+const TIMEOUT = 2000;
+let nodes = {};
+let effects = null;
+let palettes = null;
+let scanning = false;
+let activeFx = -1;
+let activePal = -1;
+
+// ===== Debug =====
+const dbg = { el: null };
+function log(msg) {
+  if (!dbg.el) dbg.el = document.getElementById('debugLog');
+  const ts = new Date().toLocaleTimeString();
+  dbg.el.textContent += `[${ts}] ${msg}\n`;
+  dbg.el.scrollTop = dbg.el.scrollHeight;
+}
+function toggleDebug() {
+  const el = document.getElementById('debugLog');
+  el.classList.toggle('show');
+}
+
+function showTargets(){
+  const sel=getSelected();
+  document.getElementById('reqTargets').textContent=sel.length
+    ? sel.map(n=>n.name+' ('+n.ip+')').join(' · ') : '在「节点」页勾选灯带';
+}
+async function sendCustom(){
+  const sel=getSelected();
+  if(!sel.length)return toast('请先勾选节点');
+  const field=id=>document.getElementById(id).value;
+  const method=field('reqMethod'), path='/'+field('reqPath').trim().replace(/^\/+/,'');
+  const body=field('reqBody'), options={method};
+  if(method!=='GET' && body){
+    options.body=body;
+    if(/^\s*[{[]/.test(body)) options.headers={'Content-Type':'application/json'};
+    else if(body.includes('=')) options.headers={'Content-Type':'application/x-www-form-urlencoded'};
+  }
+  const box=document.getElementById('reqResults');
+  box.replaceChildren();
+  await Promise.all(sel.map(async n=>{
+    const row=document.createElement('pre');
+    row.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;margin-top:12px;font-size:13px';
+    box.appendChild(row);
+    const label=n.ip+'  '+method+' '+path;
+    row.textContent=label+'  发送中…';
+    try{
+      const r=await fetch('http://'+n.ip+path,options);
+      row.textContent=label+'  HTTP '+r.status+'\n'+await r.text();
+    }catch(e){row.textContent=label+'  '+e.message;}
+  }));
+}
+// ===== Tabs =====
+function switchTab(name) {
+  if(name==='request')showTargets();
+  const pages = ['nodes','effects','palette','adjust','wifi','request','init'];
+  document.querySelectorAll('.tab').forEach((t,i) => {
+    const active = pages[i] === name;
+    t.classList.toggle('active', active);
+    document.getElementById('page-' + pages[i]).classList.toggle('active', active);
+  });
+  if (name === 'effects') { updateSelInfo('fxSelInfo'); renderEffects(); }
+  if (name === 'palette') { updateSelInfo('palSelInfo'); renderPalettes(); }
+  if (name === 'adjust') updateSelInfo('adjSelInfo');
+  if (name === 'wifi') updateSelInfo('wfSelInfo');
+  if (name === 'init') {
+    renderInit();
+    if (initSelection().some(row => !row.cfg)) readInitRows();
+  }
+}
+function updateSelInfo(id) {
+  const sel = getSelected();
+  document.getElementById(id).textContent = sel.length === 0
+    ? '⚠ 请先在「节点」页勾选要控制的灯带'
+    : `已选 ${sel.length} 个节点 — 点选即生效`;
+}
+
+// ===== Persistence =====
+function saveNodes() {
+  try { localStorage.setItem('wled_nodes', JSON.stringify(Object.keys(nodes))); } catch(e){}
+}
+function loadNodes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('wled_nodes') || '[]');
+    if (saved.length) saved.forEach(ip => probeNode(ip));
+  } catch(e){}
+}
+
+// ===== Toast =====
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2000);
+}
+function setStatus(msg) { document.getElementById('statusBar').textContent = msg; }
+function setProgress(pct) {
+  const bar = document.getElementById('progressBar');
+  const fill = document.getElementById('progressFill');
+  if (pct < 0) { bar.classList.remove('active'); return; }
+  bar.classList.add('active'); fill.style.width = pct + '%';
+}
+
+// ===== Fetch helpers =====
+async function fetchTimeout(url, timeout) {
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), timeout || TIMEOUT);
+  try {
+    const r = await fetch(url, { signal: ac.signal });
+    clearTimeout(tm); return r;
+  } catch(e) { clearTimeout(tm); return null; }
+}
+
+// ===== WLED /win API (legacy HTTP, simple GET) =====
+// /win&T=1     → on
+// /win&T=0     → off
+// /win&A=128   → brightness
+// /win&FX=12   → effect
+// /win&SX=128  → speed
+// /win&IX=200  → intensity
+// /win&FP=5    → palette
+// /win&R=255&G=0&B=0  → color
+// /win&FX=0    → Solid effect
+async function winCmd(ip, params) {
+  const url = `http://${ip}/win&${params}`;
+  log(`→ ${url}`);
+  const r = await fetchTimeout(url, TIMEOUT);
+  if (r && r.ok) {
+    log(`✓ ${ip} OK`);
+    return true;
+  } else {
+    log(`✗ ${ip} FAIL (${r ? r.status : 'timeout'})`);
+    return false;
+  }
+}
+
+// ===== Probe (still uses /json for info) =====
+async function probeNode(ip) {
+  const r = await fetchTimeout(`http://${ip}/json`, TIMEOUT);
+  if (!r || !r.ok) {
+    if (nodes[ip]) { nodes[ip].online = false; renderNodes(); }
+    return null;
+  }
+  try {
+    const d = await r.json();
+    const info = d.info || {};
+    if (!d.info || !d.state || typeof info.ver !== 'string') return null;
+    const mac = deviceMac(info);
+    const previousIp = mac && Object.keys(nodes).find(key => nodes[key].mac === mac);
+    const previous = previousIp ? nodes[previousIp] : nodes[ip];
+    if (previousIp && previousIp !== ip) {
+      // 设备同时从 AP 和 LAN 可见时，优先保留有响应的 LAN 地址。
+      if (info.ip === previousIp && previous.online) return previous;
+      delete nodes[previousIp];
+    }
+    const st = d.state || {};
+    const seg = (st.seg && st.seg[0]) || {};
+    nodes[ip] = {
+      ip, mac, name: info.name || ip, ver: info.ver || '?',
+      online: true, on: st.on || false, bri: st.bri || 0,
+      fx: seg.fx ?? -1, pal: seg.pal ?? -1,
+      _sel: previous?.mac === mac ? previous._sel : false,
+    };
+    if (mac && initRows.has(mac)) initRow(nodes[ip]);
+    saveNodes(); renderNodes();
+    if (!effects) loadFxPal(ip);
+    return nodes[ip];
+  } catch(e) { return null; }
+}
+
+async function loadFxPal(ip) {
+  try {
+    const [er, pr] = await Promise.all([
+      fetchTimeout(`http://${ip}/json/effects`, TIMEOUT),
+      fetchTimeout(`http://${ip}/json/palettes`, TIMEOUT)
+    ]);
+    if (er && er.ok) effects = await er.json();
+    if (pr && pr.ok) palettes = await pr.json();
+    log(`效果列表 ${effects ? effects.length : 0} 个, 调色板 ${palettes ? palettes.length : 0} 个`);
+  } catch(e) { log('loadFxPal error: ' + e); }
+}
+
+// ===== Scan =====
+async function scanSubnet() {
+  if (scanning) return;
+  const pfx = document.getElementById('subnet').value.trim();
+  if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(pfx) || !ipv4(pfx + '.1')) { toast('格式: x.x.x'); return; }
+  scanning = true;
+  document.getElementById('btnScan').disabled = true;
+  let found = 0, done = 0;
+  setStatus(`扫描 ${pfx}.1-254...`); setProgress(0);
+  log(`开始扫描 ${pfx}.1-254`);
+  const batch = 20;
+  for (let s = 1; s <= 254; s += batch) {
+    const ps = [];
+    for (let i = s; i < s + batch && i <= 254; i++) {
+      ps.push(probeNode(`${pfx}.${i}`).then(n => { if(n) found++; done++; }));
+    }
+    await Promise.all(ps);
+    setProgress(Math.round(done/254*100));
+    setStatus(`扫描中 ${done}/254，发现 ${found} 个`);
+  }
+  setProgress(-1);
+  setStatus(`完成，共 ${found} 个 WLED 节点`);
+  log(`扫描完成: ${found} 个节点`);
+  scanning = false;
+  document.getElementById('btnScan').disabled = false;
+}
+
+function addManual() {
+  const inp = document.getElementById('manualIp');
+  let ip = inp.value.trim(); if (!ip) return;
+  if (/^\d{1,3}$/.test(ip)) ip = document.getElementById('subnet').value.trim() + '.' + ip;
+  if (!ipv4(ip)) { toast('IP 格式不对'); return; }
+  probeNode(ip).then(n => toast(n ? `已添加 ${n.name}` : `${ip} 无响应`));
+  inp.value = '';
+}
+
+// ===== Render Nodes =====
+function renderNodes() {
+  showTargets();
+  const list = document.getElementById('nodeList');
+  const ips = Object.keys(nodes).sort((a,b) => {
+    const na=a.split('.').map(Number), nb=b.split('.').map(Number);
+    for(let i=0;i<4;i++) if(na[i]!==nb[i]) return na[i]-nb[i];
+    return 0;
+  });
+  const onN = ips.filter(ip => nodes[ip].online).length;
+  document.getElementById('nodeCount').textContent = `${onN} 在线 / ${ips.length} 总`;
+  document.getElementById('emptyMsg').style.display = ips.length ? 'none' : 'block';
+  document.getElementById('powerPanel').style.display = ips.length ? 'block' : 'none';
+
+  list.querySelectorAll('.node-card').forEach(el => el.remove());
+  ips.forEach(ip => {
+    const n = nodes[ip];
+    const fxName = (effects && n.fx >= 0 && n.fx < effects.length) ? effects[n.fx] : '';
+    const card = document.createElement('div');
+    card.className = 'node-card' + (n.online?'':' offline') + (n._sel?' selected':'');
+    card.innerHTML = `
+      <input type="checkbox" class="node-check" ${n._sel?'checked':''} onchange="toggleNode('${ip}',this.checked)">
+      <div class="node-info">
+        <div class="node-name">${esc(n.name)}</div>
+        <div class="node-detail">
+          <span class="dot ${n.online?(n.on?'on':'off'):'unknown'}"></span>
+          ${ip} · ${n.online?(n.on?'亮度'+n.bri:'OFF'):'离线'}${fxName?' · '+esc(fxName):''}
+        </div>
+      </div>
+      <div class="node-actions">
+        <a class="node-link" href="http://${ip}" target="_blank">UI</a>
+        <a class="node-link" href="http://${ip}/settings/wifi" target="_blank">WiFi</a>
+        <button class="node-remove" onclick="removeNode('${ip}')">×</button>
+      </div>`;
+    list.appendChild(card);
+  });
+  const online = ips.filter(ip => nodes[ip].online);
+  const all = document.getElementById('selectAll');
+  const selectedCount = online.filter(ip => nodes[ip]._sel).length;
+  all.checked = !!online.length && selectedCount === online.length;
+  all.indeterminate = selectedCount > 0 && selectedCount < online.length;
+  renderInit();
+}
+function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function toggleNode(ip,c){if(nodes[ip])nodes[ip]._sel=c;renderNodes();}
+function toggleSelectAll(){
+  const c=document.getElementById('selectAll').checked;
+  Object.values(nodes).forEach(n=>{if(n.online)n._sel=c;});
+  renderNodes();
+}
+function getSelected(){return Object.values(nodes).filter(n=>n._sel&&n.online);}
+function removeNode(ip){delete nodes[ip];saveNodes();renderNodes();}
+
+// ===== Batch send via /win =====
+async function batchWin(params) {
+  const sel = getSelected();
+  if (!sel.length) { toast('请先勾选节点'); return; }
+  log(`批量发送: ${params} → ${sel.length} 个节点`);
+  const results = await Promise.all(sel.map(n => winCmd(n.ip, params)));
+  const ok = results.filter(Boolean).length;
+  toast(`${ok}/${sel.length} 已应用`);
+  // refresh states after a short delay (give WLED time to apply)
+  setTimeout(() => sel.forEach(n => probeNode(n.ip)), 500);
+}
+
+function batchPower(on) { batchWin(on ? 'T=1' : 'T=0'); }
+
+// Send arbitrary /win param string
+function sendParam(p) { batchWin(p); }
+
+// ===== Effects =====
+function renderEffects() {
+  const grid = document.getElementById('fxGrid');
+  grid.innerHTML = '';
+  if (!effects) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text2);padding:20px">请先在「节点」页扫描至少一个在线节点</div>';
+    return;
+  }
+  const q = document.getElementById('fxSearch').value.toLowerCase();
+  effects.forEach((name, i) => {
+    if (q && !name.toLowerCase().includes(q) && !String(i).includes(q)) return;
+    const div = document.createElement('div');
+    div.className = 'fx-item' + (i === activeFx ? ' active' : '');
+    div.innerHTML = `<span class="fx-id">${i}</span> ${esc(name)}`;
+    div.onclick = () => { activeFx = i; renderEffects(); batchWin(`FX=${i}`); };
+    grid.appendChild(div);
+  });
+}
+
+// ===== Palettes =====
+function renderPalettes() {
+  const grid = document.getElementById('palGrid');
+  grid.innerHTML = '';
+  if (!palettes) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text2);padding:20px">请先在「节点」页扫描至少一个在线节点</div>';
+    return;
+  }
+  const q = document.getElementById('palSearch').value.toLowerCase();
+  palettes.forEach((name, i) => {
+    if (q && !name.toLowerCase().includes(q) && !String(i).includes(q)) return;
+    const div = document.createElement('div');
+    div.className = 'pal-item' + (i === activePal ? ' active' : '');
+    div.textContent = name;
+    div.onclick = () => { activePal = i; renderPalettes(); batchWin(`FP=${i}`); };
+    grid.appendChild(div);
+  });
+}
+
+// ===== Color =====
+function sendColor() {
+  const hex = document.getElementById('pickColor').value;
+  document.getElementById('hexColor').textContent = hex;
+  const r = parseInt(hex.substr(1,2),16);
+  const g = parseInt(hex.substr(3,2),16);
+  const b = parseInt(hex.substr(5,2),16);
+  // Set Solid effect + color in one call
+  batchWin(`FX=0&R=${r}&G=${g}&B=${b}`);
+  activeFx = 0;
+}
+
+// ========================================================================
+// ===== WiFi 批量修改：读回当前配置 → 覆盖 CS0/PW0 → 完整表单回填 POST =====
+// ========================================================================
+// 关键点：
+//  - WLED /settings/wifi 的 POST 是「缺字段=写空值」，只发 SSID+密码会把
+//    AP 热点(AS/AB/AP)、主机名(CM)、禁用休眠(WS)、发射功率(TX) 等一起清掉。
+//  - 因此先 GET /settings/s.js?p=1 读回当前所有值（密码是 **** 掩码），
+//    只覆盖 CS0=新SSID、PW0=新密码明文，其余原样回填。
+//  - 读不到当前配置的节点直接跳过、绝不盲推（防止清空热点）。
+//  - POST 之后节点离开当前网络，收不到回执是正常，发射后不管。
+
+function grab(re, txt, def){ const m = txt.match(re); return m !== null ? m[1] : def; }
+function unesc(s){ return s.replace(/\\"/g,'"').replace(/\\\\/g,'\\'); }
+
+// 读回单个节点的 WiFi 设置 JS（CORS 全局放行，可跨域读取）
+async function readWifiSettings(ip){
+  const r = await fetchTimeout(`http://${ip}/settings/s.js?p=1`, 3000);
+  if (!r || !r.ok) return null;
+  let txt;
+  try { txt = await r.text(); } catch(e){ return null; }
+  // PIN 锁定时返回 alert(...)，没有真正的表单值
+  if (!/addWiFi\s*\(/.test(txt) || !/d\.Sf\.AS\./.test(txt)) return null;
+  return txt;
+}
+
+// 用读回的当前值构造「完整表单」，只把 network0 换成新 WiFi
+function buildWifiBody(txt, newSSID, newPass){
+  const p = new URLSearchParams();
+
+  // 现有客户端网络（little-endian hex）：network0 覆盖为新 WiFi，其余原样保留
+  const re = /addWiFi\("((?:[^"\\]|\\.)*)","((?:[^"\\]|\\.)*)",(0x[0-9a-fA-F]+),(0x[0-9a-fA-F]+),(0x[0-9a-fA-F]+)\)/g;
+  const nets = [...txt.matchAll(re)];
+
+  p.set('CS0', newSSID);
+  p.set('PW0', newPass);          // 明文 → 设为新密码；不发 IP0x 字段 = DHCP
+  for (let n = 1; n < nets.length; n++){   // 保留额外网络（掩码密码 → 保持不变）
+    p.set('CS'+n, unesc(nets[n][1]));
+    p.set('PW'+n, nets[n][2]);
+  }
+
+  // 需要原样保留的 AP / mDNS / 其它字段
+  const CM = grab(/d\.Sf\.CM\.value="((?:[^"\\]|\\.)*)"/, txt, '');
+  const AS = grab(/d\.Sf\.AS\.value="((?:[^"\\]|\\.)*)"/, txt, '');
+  const AP = grab(/d\.Sf\.AP\.value="((?:[^"\\]|\\.)*)"/, txt, '');   // "****" → 保留 AP 密码
+  const AB = grab(/d\.Sf\.AB\.selectedIndex=(\d+)/, txt, '2');        // AP 行为（2=常开）
+  const AC = grab(/d\.Sf\.AC\.value=(\d+)/, txt, '1');                // AP 信道
+  p.set('CM', unesc(CM));
+  p.set('AS', unesc(AS));
+  p.set('AP', AP);
+  p.set('AB', AB);
+  p.set('AC', AC);
+
+  // 复选框：checked=1 才带上（WLED 用 hasArg 判断）
+  if (grab(/d\.Sf\.AH\.checked=(\d+)/, txt, '0') === '1') p.set('AH','on');  // 隐藏 AP
+  if (grab(/d\.Sf\.WS\.checked=(\d+)/, txt, '0') === '1') p.set('WS','on');  // 禁用 WiFi 休眠（声音同步需要）
+  if (grab(/d\.Sf\.FG\.checked=(\d+)/, txt, '0') === '1') p.set('FG','on');  // 强制 802.11g
+  if (grab(/d\.Sf\.RE\.checked=(\d+)/, txt, '0') === '1') p.set('RE','on');  // ESP-NOW
+  const RMAC = grab(/d\.Sf\.RMAC\.value="((?:[^"\\]|\\.)*)"/, txt, '');
+  if (RMAC) p.set('RMAC', unesc(RMAC));
+  const TX = grab(/d\.Sf\.TX\.value=(\d+)/, txt, '');                        // 发射功率（ESP32），漏了会掉到最低
+  if (TX !== '') p.set('TX', TX);
+
+  return p.toString();
+}
+
+// 发送 WiFi 表单（发射后不管：节点保存后离网，回执大概率收不到，超时不算失败）
+async function postWifi(ip, body){
+  const ac = new AbortController();
+  const tm = setTimeout(() => ac.abort(), 4000);
+  try {
+    const r = await fetch(`http://${ip}/settings/wifi`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body, signal: ac.signal
+    });
+    clearTimeout(tm); return r.status;   // 常见会回 200
+  } catch(e) { clearTimeout(tm); return 0; }  // 超时/断连 = 已发送但无回执
+}
+
+async function pushWifi(){
+  if (initBusy) return toast('请等当前初始化结束');
+  const ssid = document.getElementById('wfSsid').value.trim();
+  const pass = document.getElementById('wfPass').value;
+  if (!ssid) { toast('请输入新 WiFi 名称'); return; }
+  if (pass.length > 0 && pass.length < 8) { toast('WPA2 密码至少 8 位'); return; }
+
+  const sel = getSelected();
+  if (!sel.length) { toast('请先在「节点」页勾选要修改的节点'); return; }
+
+  if (!confirm(
+    `确认把选中的 ${sel.length} 个节点的 WiFi 改为「${ssid}」？\n\n` +
+    `· 它们会离开当前网络去连新 WiFi，不会自动回到本页。\n` +
+    `· 请确认新 WiFi / 板子 AP 已经起好、能连上。\n` +
+    `· 读不到配置的节点会自动跳过、不修改。`
+  )) return;
+
+  const box = document.getElementById('wfResults');
+  box.innerHTML = '';
+  const btn = document.getElementById('btnPushWifi');
+  btn.disabled = true;
+  log(`===== 批量改 WiFi → "${ssid}" (${sel.length} 个节点) =====`);
+
+  let okCnt = 0, skipCnt = 0;
+  for (const n of sel){
+    const line = document.createElement('div');
+    line.className = 'wf-line';
+    line.textContent = `${n.name} (${n.ip})：读取当前配置…`;
+    box.appendChild(line);
+
+    const txt = await readWifiSettings(n.ip);
+    if (!txt){
+      line.className = 'wf-line wf-skip';
+      line.textContent = `✗ ${n.name} (${n.ip})：读不到配置（离线 / 设了 PIN？）— 已跳过，未做任何修改`;
+      log(`✗ ${n.ip} 读取失败，跳过`);
+      skipCnt++;
+      continue;
+    }
+
+    const body = buildWifiBody(txt, ssid, pass);
+    line.textContent = `${n.name} (${n.ip})：推送中…`;
+    log(`→ ${n.ip} POST ${body.replace(/PW\d+=[^&]*/g, m => m.split('=')[0]+'=***')}`);
+
+    const st = await postWifi(n.ip, body);
+    line.className = 'wf-line wf-done';
+    if (st === 200)
+      line.textContent = `✓ ${n.name} (${n.ip})：已保存 — 正在切到「${ssid}」，请到新网络验证`;
+    else
+      line.textContent = `→ ${n.name} (${n.ip})：已发送（无回执，正常）— 请到新网络验证`;
+    log(`✓ ${n.ip} 已推送 (status ${st})`);
+    okCnt++;
+
+    if (nodes[n.ip]) { nodes[n.ip].online = false; nodes[n.ip]._sel = false; }  // 它离网了
+  }
+
+  renderNodes();
+  btn.disabled = false;
+  toast(`完成：${okCnt} 已推送，${skipCnt} 跳过`);
+  const note = document.createElement('div');
+  note.className = 'wf-line';
+  note.style.borderColor = 'var(--accent)';
+  note.innerHTML = `<b style="color:var(--accent)">下一步：</b>把这台电脑也切到「${esc(ssid)}」，在「节点」页把子网前缀改成新网段后重新扫描，确认节点都回来了。`;
+  box.appendChild(note);
+}
+
+// Host 已按输出方向排列 DDP 像素，设备保持 rev=false。
+let targets = new Map();
+
+function hostTargets(source) {
+  const {layout, outputs} = jsyaml.load(source, {schema:jsyaml.CORE_SCHEMA});
+  if (layout?.digital_output_policy !== 'one_output_wled' || !outputs?.enabled?.includes('ddp') ||
+      !outputs.ddp?.enabled || !Array.isArray(layout.strips) || !Array.isArray(layout.digital_nodes) ||
+      !Array.isArray(layout.digital_outputs) || !layout.strips.length || layout.digital_segments?.length) {
+    throw new Error('请选择 Host 的单输出 WLED/DDP 生产模板');
+  }
+  const strips = new Map(layout.strips.map(strip => [strip.id, strip]));
+  const nodes = new Map(layout.digital_nodes.map(node => [node.node_id, node]));
+  const result = new Map();
+  for (const output of layout.digital_outputs) {
+    const strip = strips.get(output.strip_id), node = nodes.get(output.node_id);
+    const id = /^wled-strip-([a-z0-9][a-z0-9-]*)\.local$/i.exec(node?.host)?.[1]?.toLowerCase();
+    if (strip?.type !== 'digital' || !strip.id || !id || result.has(id) || node.enabled === false || node.port !== 4048 ||
+        !Number.isInteger(node.node_id) || output.output_id !== 1 ||
+        !Number.isInteger(output.gpio) || output.gpio < 0 ||
+        !Number.isInteger(strip.pixel_count) || strip.pixel_count < 1 ||
+        !['forward','reverse'].includes(output.direction ?? 'forward')) {
+      throw new Error('目标、mDNS、DDP 端口、长度、方向或 GPIO 无效，或映射重复');
+    }
+    result.set(id, {strip:strip.id, count:strip.pixel_count, gpio:output.gpio,
+                    direction:output.direction ?? 'forward'});
+    strips.delete(strip.id);
+    nodes.delete(node.node_id);
+  }
+  if (result.size !== layout.strips.length || result.size !== layout.digital_nodes.length) {
+    throw new Error('每条灯带应独占一个 WLED 节点，不能漏配或重复');
+  }
+  return result;
+}
+
+async function loadHostLayout(input) {
+  if (initBusy) return;
+  const file = input.files[0];
+  if (!file) return;
+  initBusy = true;
+  targets.clear();
+  input.value = '';
+  for (const row of initRows.values()) {
+    row.assigned = row.state = row.message = '';
+    row.pending = null;
+  }
+  renderInit();
+  try {
+    targets = hostTargets(await file.text());
+    byId('layoutStatus').textContent = file.name + ' · ' + targets.size + ' 路 · 方向由 Host 处理';
+  } catch (error) {
+    byId('layoutStatus').textContent = '布局未加载，暂停初始化写入 · ' + error.message;
+  } finally {
+    initBusy = false;
+    renderInit();
+  }
+}
+
+const initRows = new Map();
+const byId = id => document.getElementById(id);
+const configBuild = 2508020;
+let initBusy = false;
+class InitMismatch extends Error {}
+
+const ipv4 = value => typeof value === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(value) &&
+  value.split('.').every(part => Number(part) <= 255) && value !== '0.0.0.0';
+const deviceMac = info => {
+  const mac = String(info?.mac || '').toLowerCase().replace(/[:-]/g, '');
+  return /^[0-9a-f]{12}$/.test(mac) && mac !== '000000000000' ? mac : '';
+};
+const initWait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const mdns = id => 'wled-strip-' + id;
+const apName = id => 'WLED-AP-' + id + '-E';
+const byteLength = value => new TextEncoder().encode(value).length;
+
+function readAt(config, path) {
+  return path.reduce((value, key) => value?.[key], config);
+}
+
+function sameValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(key => Object.hasOwn(b, key) && sameValue(a[key], b[key]));
+}
+
+function initFields(id, target) {
+  const net = ['nw','ins',0], led = ['hw','led','ins',0], live = ['if','live'];
+  const zero = [0,0,0,0];
+  return [
+    ['LED Type', [...led,'type'], 22],
+    ['Color Order', [...led,'order'], 1],
+    ['Data GPIO', [...led,'pin'], [targets.get(id).gpio]],
+    ['Length', [...led,'len'], targets.get(id).count],
+    ['起始像素', [...led,'start'], 0],
+    ['Reversed', [...led,'rev'], false],
+    ['Receive Realtime', [...live,'en'], true],
+    ['实时强制最大亮度', [...live,'maxbri'], false],
+    ['实时跳过二次 gamma', [...live,'no-gc'], true],
+    ['Realtime Timeout', [...live,'timeout'], 150],
+    ['仅主分段接收', [...live,'mso'], false],
+    ['Realtime 起始偏移', [...live,'offset'], 0],
+    ['DMX 起始地址', [...live,'dmx','addr'], 1],
+    ['Wi-Fi SSID', [...net,'ssid'], target.ssid],
+    ['静态 IP', [...net,'ip'], zero],
+    ['静态网关', [...net,'gw'], zero],
+    ['mDNS', ['id','mdns'], mdns(id)],
+    ['AP SSID', ['ap','ssid'], apName(id)],
+    ['AP Opens', ['ap','behav'], 2],
+    ['Disable Wi-Fi Sleep', ['wifi','sleep'], false],
+    ['TX Power', ['wifi','txpwr'], 78],
+  ];
+}
+
+function configDiff(cfg, id, target) {
+  return initFields(id, target).filter(([, path, value]) => !sameValue(readAt(cfg, path), value));
+}
+
+function makePatch(cfg, changes, password) {
+  // 2508020 的解析器会对缺失的全局白光模式、FPS 和 gamma 使用默认值。
+  const patch = {
+    hw:{led:{rgbwm:cfg.hw.led.rgbwm, fps:cfg.hw.led.fps}},
+    light:{gc:cfg.light.gc},
+  };
+  for (const [, path, value] of changes) {
+    if (path[2] === 'ins' && path[1] === 'led') {
+      patch.hw.led.ins ??= [{...cfg.hw.led.ins[0]}];
+      patch.hw.led.ins[0][path.at(-1)] = value;
+    } else if (path[0] === 'nw') {
+      patch.nw ??= {ins:[{...cfg.nw.ins[0]}]};
+      patch.nw.ins[0][path.at(-1)] = value;
+    } else if (path[0] === 'if') {
+      patch.if ??= {live:{}};
+      if (path[2] === 'dmx') patch.if.live.dmx = {addr:value};
+      else patch.if.live[path.at(-1)] = value;
+    } else {
+      patch[path[0]] ??= {};
+      patch[path[0]][path[1]] = value;
+    }
+  }
+  // nw.ins 从位置 0 改起，固件保留后续网络。非空 psk 才会替换已有密码。
+  if (password) {
+    patch.nw ??= {ins:[{...cfg.nw.ins[0]}]};
+    patch.nw.ins[0].psk = password;
+  }
+  if (patch.nw) delete patch.nw.ins[0].pskl;
+  return patch;
+}
+
+function withoutTargets(cfg, changes, passwordWritten) {
+  const copy = JSON.parse(JSON.stringify(cfg));
+  for (const [, path] of changes) delete readAt(copy, path.slice(0, -1))?.[path.at(-1)];
+  if (changes.some(([,path]) => path[0] === 'hw')) delete copy.hw.led.total;
+  if (passwordWritten) delete copy.nw.ins[0].pskl;
+  return copy;
+}
+
+function configuredStrips(cfg) {
+  const host = /^wled-strip-([a-z0-9][a-z0-9-]*)$/i.exec(cfg.id.mdns)?.[1]?.toLowerCase();
+  const ap = /^wled-ap-([a-z0-9][a-z0-9-]*)-e$/i.exec(cfg.ap.ssid)?.[1]?.toLowerCase();
+  return [...new Set([host, ap].filter(id => targets.has(id)))];
+}
+
+function stripFor(row) {
+  if (row.assigned) return row.assigned;
+  const configured = row.cfg ? configuredStrips(row.cfg) : [];
+  return configured.length === 1 ? configured[0] : '';
+}
+
+function checkShape(cfg) {
+  if (cfg?.vid !== configBuild || cfg.rev?.[0] !== 1) {
+    throw new Error('批量初始化支持参考设备的构建 2508020');
+  }
+  if (!Array.isArray(cfg.hw?.led?.ins) || !Array.isArray(cfg.nw?.ins) ||
+      !cfg.nw.ins[0] || !cfg.if?.live?.dmx || !cfg.id || !cfg.ap || !Number.isInteger(cfg.wifi?.txpwr) ||
+      !Number.isInteger(cfg.hw.led.fps) || !Number.isInteger(cfg.hw.led.rgbwm) || !cfg.light?.gc) {
+    throw new Error('配置结构不完整，请先在设备设置页保存一次配置');
+  }
+}
+
+function checkOutput(cfg, id, changes) {
+  if (cfg.hw.led.ins.length !== 1 || cfg.hw.led.matrix) {
+    throw new Error('LIGHT-BELT 每台设备使用一路一维输出。请在 WLED 中确认 LED 输出布局');
+  }
+  if (cfg.hw.com?.some(entry => entry.start < targets.get(id).count && entry.len > 0 && (entry.order & 15) !== 1)) {
+    throw new Error('已有颜色顺序映射覆盖目标灯带，请在 WLED 中处理冲突');
+  }
+  if (!changes.some(([,path]) => path[0] === 'hw')) return;
+  const audio = cfg.um?.AudioReactive;
+  const pins = [
+    ...cfg.hw.btn?.ins?.flatMap(button => button.type ? button.pin : []) || [],
+    cfg.hw.ir?.pin, cfg.hw.relay?.pin,
+    ...cfg.hw.if?.['i2c-pin'] || [], ...cfg.hw.if?.['spi-pin'] || [],
+    ...cfg.eth?.pins || [],
+    ...(audio?.enabled ? [audio.analogmic?.pin, ...audio.digitalmic?.pin || []] : []),
+  ];
+  if (pins.includes(targets.get(id).gpio)) throw new Error('GPIO ' + targets.get(id).gpio + ' 已被其他硬件功能占用');
+}
+
+async function initFetch(address, path, options = {}) {
+  const response = await fetch('http://' + address + path, {
+    ...options, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000),
+  });
+  if ([401,403].includes(response.status)) throw new Error('设备设置已锁定，请在 WLED 网页中解锁');
+  if (!response.ok) throw new Error('WLED 返回 HTTP ' + response.status);
+  return response;
+}
+
+async function identityAt(address) {
+  const info = await (await initFetch(address, '/json/info')).json();
+  if (!deviceMac(info)) throw new Error('该地址未返回 WLED MAC');
+  return {address, info, time:Date.now()};
+}
+
+async function locateDevice(row, id = stripFor(row)) {
+  const same = Object.values(nodes).find(node => node.mac === row.mac);
+  const addresses = [...new Set([same?.ip, row.ip, row.stationIp, id && mdns(id)+'.local'].filter(Boolean))];
+  const found = await Promise.all(addresses.map(async address => {
+    try {
+      const result = await identityAt(address);
+      return deviceMac(result.info) === row.mac ? result : null;
+    } catch (_) { return null; }
+  }));
+  const current = found.find(item => item && ipv4(item.info.ip) && item.address === item.info.ip)
+    || found.find(Boolean);
+  if (!current) throw new Error('未找到同一 MAC。请切到设备所在网络，在「节点」扫描或添加新 IP 后重试');
+  if (ipv4(current.info.ip)) row.stationIp = current.info.ip;
+  if (ipv4(current.address)) row.ip = current.address;
+  return current;
+}
+
+async function currentConfig(row, location) {
+  const {address} = location;
+  const cfg = await (await initFetch(address, '/json/cfg')).json();
+  checkShape(cfg);
+  const current = await identityAt(address);
+  if (deviceMac(current.info) !== row.mac || current.info.vid !== cfg.vid) {
+    throw new Error('设备身份或构建号已变化，请重新扫描');
+  }
+  return {cfg, current};
+}
+
+function reportInit(row, state, message) {
+  row.state = state;
+  row.message = message;
+  renderInit();
+}
+
+function getInitTarget() {
+  return {ssid:byId('initSsid').value, password:byId('initPassword').value};
+}
+
+function passwordChange(row, target, cfg) {
+  return !!target.password && (!sameValue(row.writtenCredential, target) ||
+    cfg.nw.ins[0].ssid !== target.ssid || cfg.nw.ins[0].pskl !== byteLength(target.password));
+}
+
+function validateTarget(target) {
+  if (!target.ssid.trim() || byteLength(target.ssid) > 32) throw new Error('SSID 请输入 1–32 字节');
+  const length = byteLength(target.password);
+  if (length && (length < 8 || length > 64 || (length === 64 && !/^[a-f\d]{64}$/i.test(target.password)))) {
+    throw new Error('Wi-Fi 密码应为 8–63 字节，或 64 位十六进制 PSK');
+  }
+}
+
+function initRow(node) {
+  if (!initRows.has(node.mac)) initRows.set(node.mac, {mac:node.mac});
+  const row = initRows.get(node.mac);
+  Object.assign(row, {ip:node.ip, name:node.name, ver:node.ver});
+  return row;
+}
+
+function initSelection() {
+  return getSelected().filter(node => node.mac).map(initRow);
+}
+
+function formatConfig(path, value) {
+  if (value === undefined) return '—';
+  const key = path.at(-1);
+  if (key === 'type' && value === 22) return 'WS281x';
+  if (key === 'order' && value === 1) return 'RGB';
+  if (key === 'behav') return ['启动时未连接','连接失败时','Always','Never'][value] ?? value;
+  if (key === 'timeout') return value * 100 + ' ms';
+  if (key === 'txpwr') return value / 4 + ' dBm';
+  if (key === 'sleep') return value ? '关闭' : '开启';
+  if (key === 'ip' || key === 'gw') return value.every(part => part === 0) ? 'DHCP' : value.join('.');
+  if (typeof value === 'boolean') return value ? '开启' : '关闭';
+  return Array.isArray(value) ? value.join(', ') : String(value);
+}
+
+function initElement(tag, value, className) {
+  const el = document.createElement(tag);
+  if (value) el.textContent = value;
+  if (className) el.className = className;
+  return el;
+}
+
+function renderInit() {
+  if (!byId('page-init').classList.contains('active')) return;
+  const selected = initSelection();
+  const rows = [...new Set([...selected, ...[...initRows.values()].filter(row => row.state)])];
+  const target = getInitTarget();
+  const expanded = new Set([...byId('initList').querySelectorAll('details[open]')].map(el => el.dataset.mac));
+  byId('initRead').disabled = initBusy || !selected.length;
+  byId('hostLayout').disabled = initBusy;
+  byId('initApply').disabled = initBusy || !targets.size || !selected.length;
+  byId('initRetry').disabled = initBusy || !targets.size || !rows.some(row => ['failed','pending'].includes(row.state));
+  byId('initSsid').disabled = byId('initPassword').disabled = initBusy;
+  byId('initSummary').textContent = selected.length ? '已选 ' + selected.length + ' 台'
+    : '请在「节点」页扫描或添加设备并勾选。';
+  const rejected = getSelected().filter(node => !node.mac).length;
+  if (rejected) byId('initSummary').textContent += ' · ' + rejected + ' 台缺少 MAC，无法初始化';
+  byId('initList').replaceChildren(...rows.map(row => {
+    const card = initElement('section', '', 'panel init-card');
+    const bar = initElement('div', '', 'init-toolbar');
+    const title = initElement('div', '', 'node-info');
+    title.append(initElement('div', row.name, 'node-name'), initElement('div',
+      row.ip + ' · ' + row.mac + (row.ver ? ' · ' + row.ver : ''), 'init-help'));
+    bar.append(title);
+    const number = initElement('select', '', 'wf-input init-number');
+    number.setAttribute('aria-label', row.name + ' 的灯带编号');
+    number.append(new Option('自动识别 / 选择编号', ''));
+    for (const [id, target] of targets) {
+      number.append(new Option(id + ' · ' + target.strip + ' · ' + target.count + ' 组 · ' + target.direction, id));
+    }
+    number.value = stripFor(row);
+    number.disabled = initBusy;
+    number.onchange = () => {
+      row.assigned = number.value;
+      if (!row.pending) { row.state = ''; row.message = ''; }
+      renderInit();
+    };
+    bar.append(number);
+    for (const [label, on] of [['点亮',true], ['关闭',false]]) {
+      const button = initElement('button', label, 'btn btn-secondary');
+      button.disabled = initBusy;
+      button.onclick = () => identifyStrip(row, on);
+      bar.append(button);
+    }
+    card.append(bar);
+    let note = row.message || (row.cfg ? '已读取当前配置' : '等待读取配置');
+    if (row.cfg && configuredStrips(row.cfg).length > 1 && !row.assigned) {
+      note = '现有 mDNS 与 AP 名称的编号不同，请辨认灯带后选择编号';
+    }
+    card.append(initElement('div', note, 'init-status ' + (row.state || '')));
+    if (!row.cfg || !stripFor(row)) return card;
+    const id = stripFor(row);
+    const changes = configDiff(row.cfg, id, target);
+    const writePassword = passwordChange(row, target, row.cfg);
+    const details = initElement('details', '', 'init-diff');
+    details.dataset.mac = row.mac;
+    details.open = expanded.has(row.mac) || (!!changes.length && !row.state);
+    const summary = (changes.length + Number(writePassword)) + ' 项待更新';
+    details.append(initElement('summary', summary + ' · 查看当前值与目标值'));
+    const table = initElement('table');
+    const head = table.createTHead().insertRow();
+    for (const label of ['配置项','当前值','目标值']) head.append(initElement('th', label));
+    const body = table.createTBody();
+    for (const [name, path, value] of initFields(id, target)) {
+      const line = body.insertRow();
+      const actual = readAt(row.cfg, path);
+      if (!sameValue(actual, value)) line.className = 'changed';
+      for (const label of [name, formatConfig(path, actual), formatConfig(path, value)]) {
+        line.append(initElement('td', label));
+      }
+    }
+    const password = body.insertRow();
+    if (writePassword) password.className = 'changed';
+    for (const label of ['Wi-Fi 密码', '固件仅返回长度',
+      writePassword ? '写入本次输入' : (target.password ? '本页已提交' : '沿用同名网络密码')]) {
+      password.append(initElement('td', label));
+    }
+    details.append(table);
+    card.append(details);
+    return card;
+  }));
+}
+
+async function identifyStrip(row, on) {
+  try {
+    const location = await locateDevice(row);
+    if (!await winCmd(location.address, on ? 'T=1' : 'T=0')) throw new Error('灯光操作未获响应');
+    toast('请观察灯带' + (on ? '是否点亮' : '是否关闭'));
+  } catch (error) { toast(error.message); }
+}
+
+async function readKnownRows(selected) {
+  // 已发现的未勾选设备也用于检查编号冲突。
+  for (const node of Object.values(nodes).filter(node => node.online && node.mac)) {
+    const row = initRow(node);
+    try {
+      const location = await identityAt(node.ip);
+      if (deviceMac(location.info) !== row.mac) throw new Error('该 IP 已分配给其他设备，请重新扫描');
+      row.cfg = (await currentConfig(row, location)).cfg;
+      if (selected.includes(row) && !row.pending) reportInit(row, '', '');
+    } catch (error) {
+      if (selected.includes(row) && !row.pending) reportInit(row, 'failed', '读取失败 · ' + error.message);
+    }
+  }
+}
+
+async function readInitRows() {
+  if (initBusy) return;
+  const selected = initSelection();
+  initBusy = true;
+  renderInit();
+  try {
+    await readKnownRows(selected);
+  } finally {
+    initBusy = false;
+    renderInit();
+  }
+}
+
+function duplicateStrip(row, id, batch) {
+  const online = Object.values(nodes).filter(node => node.online);
+  // 同一灯带只能有一个 mDNS 所有者。冲突设备改号后可再次应用。
+  return [...initRows.values()].some(other => other !== row &&
+    ((batch.includes(other) && stripFor(other) === id) ||
+      (other.cfg && online.some(node => node.mac === other.mac) && configuredStrips(other.cfg).includes(id))));
+}
+
+function rebootObserved(location, pending) {
+  return Number.isFinite(location.info.uptime) &&
+    location.time - location.info.uptime * 1000 >= pending.rebootAt - 1500;
+}
+
+function hasStation(location) {
+  const bssid = String(location.info.wifi?.bssid || '').replace(/[:-]/g, '');
+  return ipv4(location.info.ip) && /^[0-9a-f]{12}$/i.test(bssid) && bssid !== '000000000000';
+}
+
+async function confirmSaved(row, location, pending) {
+  const fresh = await currentConfig(row, location);
+  row.cfg = fresh.cfg;
+  const {id, target, writePassword} = pending;
+  checkPreservedConfig(row.cfg, pending);
+  const differences = configDiff(row.cfg, id, target);
+  if (differences.length) throw new InitMismatch('回读仍有差异 · ' + differences.map(item => item[0]).join('、'));
+  if (writePassword && row.cfg.nw.ins[0].pskl !== byteLength(target.password)) {
+    throw new InitMismatch('回读的 Wi-Fi 密码长度与输入不符');
+  }
+  if (fresh.current.info.leds?.count !== targets.get(id).count) {
+    throw new InitMismatch('WLED 运行中的像素总数与目标不符');
+  }
+  return fresh.current;
+}
+
+function checkPreservedConfig(cfg, pending) {
+  const {before, changes, writePassword} = pending;
+  pending.integrityChanged = !sameValue(
+    withoutTargets(before, changes, writePassword), withoutTargets(cfg, changes, writePassword),
+  );
+  if (pending.integrityChanged) throw new Error('设备回读显示其他配置发生变化，请在 WLED 设置中核对');
+}
+
+async function writeInitRow(row, target, batch) {
+  const location = await locateDevice(row);
+  const {cfg, current} = await currentConfig(row, location);
+  row.cfg = cfg;
+  const id = stripFor(row);
+  if (!id) throw new Error('请先手动确认并分配灯带编号');
+  if (duplicateStrip(row, id, batch)) throw new Error('编号 ' + id + ' 已被另一台设备占用');
+  const changes = configDiff(cfg, id, target);
+  const writePassword = passwordChange(row, target, cfg);
+  checkOutput(cfg, id, changes);
+  if (!changes.length && !writePassword) {
+    if (current.info.leds?.count !== targets.get(id).count) throw new Error('已保存配置一致，运行中的像素数不同，请在 WLED 中检查');
+    reportInit(row, 'done', '配置一致 · 已跳过写入' + (hasStation(current) ? '' : ' · 尚未获得 Wi-Fi 地址'));
+    return;
+  }
+  if (cfg.nw.ins[0].ssid !== target.ssid && !target.password) {
+    throw new Error('切换 Wi-Fi SSID 时请输入目标网络密码');
+  }
+  const needsReboot = writePassword || changes.some(([,path]) => ['nw','id','ap','wifi'].includes(path[0]));
+  if (needsReboot && cfg.ota?.lock && cfg.ota?.['lock-wifi']) {
+    throw new Error('设备的 Wi-Fi 设置已锁定，请在 WLED 中解锁');
+  }
+  if (cfg.hw.if?.['i2c-pin']?.length === 2 && cfg.hw.if['i2c-pin'].every(pin => pin >= 0)) {
+    throw new Error('该构建保存 JSON 配置时可能重置已启用的 I²C 引脚，请使用 WLED 设置页');
+  }
+  if (cfg.id.mdns.toLowerCase() !== mdns(id)) {
+    const owner = await identityAt(mdns(id) + '.local').catch(() => null);
+    if (owner && deviceMac(owner.info) !== row.mac) throw new Error('目标 mDNS 已指向另一台设备');
+  }
+  const checked = await identityAt(current.address);
+  if (deviceMac(checked.info) !== row.mac) throw new Error('写入前的地址已属于其他设备');
+  const pending = {id, target, changes, writePassword, before:cfg, needsReboot};
+  row.pending = pending;
+  reportInit(row, 'working', '正在保存配置…');
+  try {
+    const result = await initFetch(current.address, '/json/cfg', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(makePatch(cfg, changes, writePassword ? target.password : '')),
+    });
+    pending.acknowledged = (await result.json()).success === true;
+  } catch (error) {
+    pending.writeError = error.message;
+  }
+  // 固件先接受请求，主循环随后重建总线并写入 cfg.json 和 wsec.json。
+  await initWait(1000);
+  try {
+    await advanceInit(row, checked);
+  } catch (error) {
+    if (pending.writeError) throw new Error(pending.writeError + ' · ' + error.message);
+    throw error;
+  }
+}
+
+async function advanceInit(row, location) {
+  const pending = row.pending;
+  const current = await confirmSaved(row, location, pending);
+  if (pending.writePassword && !pending.acknowledged &&
+      pending.before.nw.ins[0].pskl === byteLength(pending.target.password)) {
+    row.pending = null;
+    throw new Error('未收到写入回执，同长度密码无法区分 · ' + (pending.writeError || '请重试'));
+  }
+  if (pending.needsReboot) {
+    if (current.info.uptime < 3) await initWait(3500);
+    const checked = await identityAt(current.address);
+    if (deviceMac(checked.info) !== row.mac) throw new Error('重启前的地址已属于其他设备');
+    pending.rebootAt = Date.now();
+    reportInit(row, 'working', '配置已保存 · 正在重启并等待新地址…');
+    try {
+      await initFetch(checked.address, '/reset');
+    } catch (error) {
+      pending.rebootError = error.message;
+    }
+  } else {
+    row.pending = null;
+    reportInit(row, 'done', '配置成功 · 已回读并核对运行中的像素数');
+  }
+}
+
+async function verifyRestart(row, attempts) {
+  const pending = row.pending;
+  let message = '设备尚未恢复连接';
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const location = await locateDevice(row, pending.id);
+      if (!rebootObserved(location, pending)) {
+        throw new Error('尚未观察到重启' + (pending.rebootError ? ' · ' + pending.rebootError : ''));
+      }
+      const current = await confirmSaved(row, location, pending);
+      if (current.info.wifi?.ap !== true) {
+        message = '配置已回读 · 等待设备报告 AP 已开启';
+      } else if (!hasStation(current)) {
+        message = '配置已回读 · 等待设备连入 Wi-Fi 并取得地址';
+      } else {
+        const station = current.address === current.info.ip ? current : await identityAt(current.info.ip);
+        if (deviceMac(station.info) !== row.mac || !rebootObserved(station, pending)) {
+          throw new Error('设备报告的新地址尚未通过 MAC 和重启核对');
+        }
+        const mayUseBackup = row.cfg.nw.ins.some(network => network.ssid && network.ssid !== pending.target.ssid);
+        if (pending.writePassword) row.writtenCredential = pending.target;
+        row.pending = null;
+        if (ipv4(current.info.ip)) await probeNode(current.info.ip);
+        reportInit(row, 'done', '配置成功 · 重启后回读一致 · ' + current.info.ip +
+          (mayUseBackup ? ' · 设备保留备用网络，当前连接的 SSID 待现场确认' : ''));
+        return;
+      }
+    } catch (error) {
+      if (error instanceof InitMismatch && attempt + 1 === attempts) {
+        row.pending = null;
+        reportInit(row, 'failed', error.message);
+        return;
+      }
+      message = error.message;
+    }
+    if (attempt + 1 < attempts) await initWait(1500);
+  }
+  reportInit(row, 'pending', '待验证 · ' + message);
+}
+
+async function runInit(retry = false) {
+  if (initBusy || !targets.size || byId('btnPushWifi').disabled) return;
+  const target = getInitTarget();
+  const selected = retry ? [...initRows.values()].filter(row => ['failed','pending'].includes(row.state))
+    : initSelection();
+  if (!selected.length) return;
+  try { validateTarget(target); } catch (error) { return toast(error.message); }
+  if (!retry && !confirm('将初始化已选的 ' + selected.length +
+      ' 台 WLED。网络配置变化会重启设备。\n\n请确认灯带编号和目标 Wi-Fi。')) return;
+  initBusy = true;
+  renderInit();
+  try {
+    if (!retry) await readKnownRows(selected);
+    // 写入逐台处理。重启后的回读可以并行，单台离线不会卡住后续写入。
+    const waiting = [];
+    for (const row of selected) {
+      try {
+        const previous = row.pending;
+        const changedTarget = previous && (previous.id !== stripFor(row) ||
+          previous.target.ssid !== target.ssid || (target.password && previous.target.password !== target.password));
+        if (previous?.integrityChanged && changedTarget) {
+          const current = await locateDevice(row, previous.id);
+          checkPreservedConfig((await currentConfig(row, current)).cfg, previous);
+        }
+        if (previous?.rebootAt && !changedTarget) {
+          await verifyRestart(row, 2);
+          if (row.pending) {
+            const current = await locateDevice(row, row.pending.id);
+            if (!rebootObserved(current, row.pending)) await advanceInit(row, current);
+          } else if (row.state === 'failed') {
+            await writeInitRow(row, target, selected);
+          } else {
+            continue;
+          }
+        } else if (previous && !changedTarget) {
+          const current = await locateDevice(row, previous.id);
+          try {
+            await advanceInit(row, current);
+          } catch (error) {
+            if (!(error instanceof InitMismatch)) throw error;
+            row.pending = null;
+            await writeInitRow(row, target, selected);
+          }
+        } else {
+          row.pending = null;
+          await writeInitRow(row, target, selected);
+        }
+      } catch (error) {
+        reportInit(row, row.pending?.rebootAt ? 'pending' : 'failed', error.message);
+      }
+      if (row.pending?.rebootAt) waiting.push(row);
+    }
+    await Promise.all(waiting.map(row => verifyRestart(row, 7)));
+  } finally {
+    initBusy = false;
+    renderInit();
+  }
+}
+
+byId('hostLayout').addEventListener('change', event => loadHostLayout(event.target));
+for (const id of ['initSsid','initPassword']) byId(id).addEventListener('input', renderInit);
+
+// ===== Init =====
+document.getElementById('manualIp').addEventListener('keydown', e => { if(e.key==='Enter') addManual(); });
+document.getElementById('subnet').addEventListener('keydown', e => { if(e.key==='Enter') scanSubnet(); });
+window.addEventListener('DOMContentLoaded', () => {
+  loadNodes();
+  setInterval(() => { Object.keys(nodes).forEach(ip => probeNode(ip)); }, 30000);
+});
+</script>
+</body>
+</html>

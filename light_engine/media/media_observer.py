@@ -85,7 +85,7 @@ class MediaObserver:
             raise
 
     def configure(self, command):
-        video = command["role"] == "show" or (
+        video = (command["role"] == "show" and not (command.get("show") or {}).get("_show_clock")) or (
             command["role"] == "auto" and command.get("auto_media", False)
         )
         wanted = video or command.get("target", {}).get("kind") == "file"

@@ -15,7 +15,6 @@ ORIGINAL = REPO / 'assets/energy-wakeup/energy-wakeup.yaml'
 CANDIDATE = ORIGINAL.parent / 'variants/energy-wakeup-redesign.yaml'
 MEDIA = ORIGINAL.with_suffix('.mp4')
 PROFILE = REPO / 'config/profiles/rk3588-host-service.yaml'
-STRIP_COUNTS = {11: 10, 12: 75, 21: 10, 22: 75, 31: 10, 32: 19, 41: 10, 43: 35, 44: 35}
 
 
 def test_host_keeps_original_and_explicitly_selects_candidate(tmp_path):
@@ -49,11 +48,10 @@ def test_host_keeps_original_and_explicitly_selects_candidate(tmp_path):
     assert candidate.id == 'energy-wakeup-redesign'
     assert candidate.id != original.id
     assert candidate.duration == original.duration == 305
-    assert {strip.id: strip.pixel_count for strip in layout.strips} == {
-        f'strip_{number}': count for number, count in STRIP_COUNTS.items()
-    }
+    counts = {item["id"]: item["pixel_count"] for item in config.get("layout.strips")}
     by_strip = {strip.strip_id: strip for strip in opening_frame.strips}
-    assert set(by_strip) == {strip.id for strip in layout.strips}
+    assert {strip.id: strip.pixel_count for strip in layout.strips} == counts
+    assert {key: len(strip.pixels) for key, strip in by_strip.items()} == counts
     assert any(max(color) > 0 for color in by_strip['strip_22'].pixels)
     assert all(max(color) == 0 for color in by_strip['strip_12'].pixels)
     sample.state = MpvState(305, False, False, 305)

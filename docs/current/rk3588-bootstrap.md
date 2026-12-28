@@ -37,6 +37,33 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
 
 统一版本发布分支为 `1130-1201-forFriday`，远端仓库为 `https://github.com/Vaecyotr/LIGHT-BELT.git`。从现场批准的发布记录取得完整提交号，按以下步骤核对后再安装或更新。
 
+#### 首次取代码前与断电后的维护检查
+
+镜像须自带 Git 和可用的 CA 信任。仓库内的 `preflight.sh` 要求 checkout 已存在，只核对平台、账号、目录、工具及音频栈。以下检查供交付和维护人员逐项执行，日常离线开舱无需等待公网或 NTP。
+
+在维护窗口正常关机、断电并断开外网，冷启动后先记录以下读数，与可信 UTC 比较。已有部署还要在接回维护网络前验证本地播放和灯光。恢复网络后重复记录，区分断电丢时与联网后校正。
+
+```bash
+date -u --iso-8601=seconds
+timedatectl status
+for rtc in /sys/class/rtc/rtc*; do
+  [ -d "$rtc" ] || continue
+  printf '%s\n' "$rtc"
+  cat "$rtc/name" "$rtc/date" "$rtc/time"
+done
+systemctl is-active systemd-timesyncd.service chrony.service
+```
+
+按镜像已有方案查看 `timedatectl timesync-status`、`chronyc tracking` 或厂商同步日志。服务启动不证明已对准。若 UTC 正确而本地显示有差异，核对时区和 RTC 解释方式，不自动改时区。断电后退时要查 RTC 供电、读时设备与镜像配置。联网时按现场策略用已有可信时源校准，隔离网可用内网时源，复读 UTC 后再取代码。不要并装对时服务或关闭证书验证。
+
+```bash
+git --version
+getent ahosts github.com
+git ls-remote --exit-code https://github.com/Vaecyotr/LIGHT-BELT.git refs/heads/1130-1201-forFriday
+```
+
+解析失败先查 DNS 与网络。解析成功但查询失败时按原始错误检查代理、TLS 信任、仓库权限和分支。另查实际 APT 与 Python 下载源。维护前保留旧提交和恢复资料，资料放在生产工作树外。
+
 新设备直接克隆并安装：
 
 ```bash
@@ -123,10 +150,19 @@ cd /home/pi/LIGHT-BELT && bash scripts/bootstrap-rk3588.sh
   [[ "$ApprovedCommit" =~ ^[0-9a-f]{40}$ ]]
   RemoteCommit=$(git ls-remote --exit-code "$ReleaseRemote" refs/heads/1130-1201-forFriday | cut -f1)
   test "$RemoteCommit" = "$ApprovedCommit" || { echo '发布提交不匹配，停止更新' >&2; exit 1; }
+  # 有变更时，在当前终端取得本次授权，避免冷启动后凭据缓存失效。
+  if [[ "$(git rev-parse HEAD)" != "$ApprovedCommit" ]]; then
+    sudo -v
+    sudo -n true
+  fi
   LIGHT_BELT_APPROVED_COMMIT="$ApprovedCommit" bash scripts/maintenance/update.sh
   test "$(git rev-parse HEAD)" = "$ApprovedCommit" || { echo '未更新到批准提交，检查更新日志' >&2; exit 1; }
 )
 ```
+
+人工指定批准提交时，获取失败会在停服前退出 1。未指定批准提交的后台检查遇到获取失败仍返回 0，日志中的 `Fetch unavailable; unchanged` 表示无法确认远端。只有成功获取并核对相同提交才记录 `Already current`。维护授权过期时重新在同一终端取得授权，无需永久免密。
+
+更新后或失败恢复后，在仓库执行 `git rev-parse HEAD`、`systemctl --user status light-belt-host.service` 和 `bash scripts/deploy/rk3588/verify-install.sh`，对照 `~/lb-update.log` 核实运行提交与批准版本或回退版本一致，再复播原节目、确认扬声器与灯光。回滚失败时保留日志指定的恢复目录，先核实可恢复的代码、依赖和配置，再安排受控修复。
 
 仍跟踪旧分支的设备先按上面的旧系统迁移步骤切换到 Friday。更新器默认使用当前分支配置的 upstream。手动更新命令在获取代码后、停止服务前再次核对批准提交。显式指定时，命令会核对 `light-belt-release/1130-1201-forFriday` 的仓库 URL 和批准提交。三条路径保留设备数据、证书及有效本地配置。
 

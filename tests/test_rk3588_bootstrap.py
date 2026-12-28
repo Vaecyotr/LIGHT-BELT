@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from tests.test_update_transaction import BASH, posix
+from tests.test_rk3588_bluetooth_deployment import prepare_pairing_check
 
 
 STAGES = ["preflight.sh", "setup-python.sh", "setup-update-policy.sh", "setup-system.sh",
@@ -245,6 +246,7 @@ def test_verifier_accepts_headless_software_and_can_require_graphical_output(tmp
     source = Path("scripts/deploy/rk3588")
     shutil.copytree(source / "lib", deploy / "lib")
     shutil.copy2(source / "verify-install.sh", deploy / "verify-install.sh")
+    pairing_config = prepare_pairing_check(deploy)
     scripts = {
         "scripts/deploy/rk3588/setup-update-policy.sh": '[[ "$*" == --check ]]',
         ".venv/bin/python": 'exec "' + sys.executable.replace("\\", "/") + '" "$@"',
@@ -294,6 +296,7 @@ elif [[ "$*" == "list short modules" ]]; then printf '%s\\n' "1 module-bluetooth
         path.write_text("#!/usr/bin/env bash\n" + script + "\n", encoding="utf-8", newline="\n")
         path.chmod(0o755)
     env = {**os.environ, "LIGHT_BELT_HOME": posix(tmp_path), "LIGHT_BELT_REPO": posix(tmp_path),
+           "LIGHT_BELT_BLUEZ_CONFIG": pairing_config,
            "LIGHT_BELT_USER": "pi", "AUDIO_POLICY": "true" if audio_policy == "true" else "false",
            "FFPROBE_BROKEN": "1" if audio_policy == "broken-ffprobe" else "0"}
     command = f'export PATH="{posix(tmp_path / "bin")}:$PATH"; bash "{posix(deploy / "verify-install.sh")}" {flag}'

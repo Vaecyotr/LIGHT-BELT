@@ -46,6 +46,10 @@ class AudioInfrastructureUnavailable(BackendUnavailable):
     """PulseAudio or BlueZ infrastructure is temporarily unavailable."""
 
 
+class AudioObservationUnavailable(AudioInfrastructureUnavailable):
+    pass
+
+
 class BluetoothBackend(Protocol):
     async def start(self, callbacks: Any) -> None: ...
     async def close(self) -> None: ...
@@ -62,6 +66,7 @@ class BluetoothBackend(Protocol):
     async def set_pairing_window(self, enabled: bool) -> None: ...
     async def set_speaker_route(self, device_id: str) -> dict[str, Any] | None: ...
     async def close_speaker_route(self) -> None: ...
+    def retain_output_after_read_error(self, module_id: str | None) -> bool: ...
 
 
 class DisabledBackend:
@@ -528,7 +533,14 @@ class AudioSystem:
             if inspect_route is not None:
                 try:
                     route_ok = bool(await inspect_route(self._route))
-                except (BackendUnavailable, OSError, TimeoutError, ValueError):
+                except (AudioObservationUnavailable, OSError, TimeoutError) as exc:
+                    if (self._snapshot["speaker"].get("status") == "routed"
+                            and self.backend.retain_output_after_read_error(self._route["module_id"])):
+                        _log.warning("Bluetooth route observation unavailable: %s", exc)
+                        self._snapshot["digital_target"] = self._route.get("digital_target")
+                        return
+                    route_ok = False
+                except (BackendUnavailable, ValueError):
                     route_ok = False
             now = asyncio.get_running_loop().time()
             await self._gate_program(True)
@@ -584,7 +596,11 @@ class AudioSystem:
             if confirm is not None:
                 try:
                     await confirm()
-                except (BackendUnavailable, OSError, TimeoutError, ValueError):
+                except (BackendUnavailable, OSError, TimeoutError, ValueError) as exc:
+                    if (self._gate is False and isinstance(exc, (AudioObservationUnavailable, OSError, TimeoutError))
+                            and self.backend.retain_output_after_read_error(None)):
+                        _log.warning("PulseAudio competition observation unavailable: %s", exc)
+                        return
                     await self._gate_program(True)
                     self._snapshot["speaker"] = {
                         "device": self._selected, "status": "fault", "route": None,
@@ -929,9 +945,12 @@ def _device_active(device: dict[str, Any], facts: dict[str, Any]) -> bool:
     active = transport == "active" if transport is not None else (
         device.get("activity") in {"transmitting", "playing"}
     )
-    return bool(
-        active and device.get("source_available", facts.get("source_available", True))
-    )
+    source = device.get("source_available", facts.get("source_available", True))
+    if source is None:
+        # 枚举失察只允许复核同一条已建路由，不能据此新建或换到其他手机。
+        route = facts.get("speaker_route") or {}
+        source = route.get("verified") and route.get("device") == device["id"]
+    return bool(active and source)
 
 
 async def _noop_gate(_muted: bool) -> None:

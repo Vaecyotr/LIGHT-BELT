@@ -70,19 +70,24 @@ def independent_packet(pixels: list[tuple[int, int, int]], sequence: int) -> byt
     return header + payload
 
 
-def socket_routes(profile: dict) -> tuple[dict[int, socket.socket], dict[int, str], dict[int, int]]:
-    nodes = profile["layout"]["digital_nodes"]
-    outputs = profile["layout"]["digital_outputs"]
-    strip_pixels = {item["id"]: int(item["pixel_count"])
-                    for item in profile["layout"]["strips"]}
-    pixels = {int(node["node_id"]): strip_pixels[node["strip_id"]]
-              for node in outputs}
-    node_ids = sorted(int(node["node_id"]) for node in nodes)
-    if len(node_ids) != 9 or sorted(pixels) != node_ids:
-        raise AssertionError(f"DDP_ORACLE: expected nine one-output nodes, got {node_ids}, {pixels}")
-    if any(node["output_id"] != 1 for node in outputs):
-        raise AssertionError("DDP_ORACLE: profile contains a non-single-output node")
+def output_routes(profile):
+    layout = profile["layout"]
+    nodes = {node["node_id"]: node for node in layout["digital_nodes"]}
+    strips = {strip["id"]: strip["pixel_count"] for strip in layout["strips"]}
+    outputs = {item["node_id"]: item for item in layout["digital_outputs"]}
+    if (not nodes or nodes.keys() != outputs.keys()
+            or len(nodes) != len(layout["digital_nodes"]) or len(nodes) != len(layout["digital_outputs"])
+            or len(nodes) != len(layout["strips"]) or {item["strip_id"] for item in outputs.values()} != strips.keys()
+            or any(item["output_id"] != 1 for item in outputs.values())):
+        raise AssertionError("DDP_ORACLE: expected one independent output per WLED node")
+    pixels = {key: strips[item["strip_id"]] for key, item in outputs.items()}
+    reverse = {key for key, item in outputs.items() if item.get("direction") == "reverse"}
+    return nodes, outputs, pixels, reverse
 
+
+def socket_routes(profile: dict) -> tuple[dict[int, socket.socket], dict[int, str], dict[int, int]]:
+    nodes, _, pixels, _ = output_routes(profile)
+    node_ids = sorted(nodes)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -165,7 +170,7 @@ def peak_position(payload: bytes) -> int:
     return energies.index(maximum)
 
 
-def verify_trajectory(frames: dict[int, list[Datagram]], pixel_counts: dict[int, int], speed: float) -> dict[int, dict]:
+def verify_trajectory(frames: dict[int, list[Datagram]], pixel_counts: dict[int, int], speed: float, reverse=()) -> dict[int, dict]:
     evidence = {}
     for node_id, items in frames.items():
         if len(items) < 2:
@@ -173,6 +178,8 @@ def verify_trajectory(frames: dict[int, list[Datagram]], pixel_counts: dict[int,
         items = sorted(items, key=lambda frame: frame.received_at)
         positions = [peak_position(frame.payload) for frame in items]
         count = pixel_counts[node_id]
+        if node_id in reverse:
+            positions = [count - 1 - position for position in positions]
         origin = items[0].received_at
         first_position = positions[0]
         errors = []
@@ -350,10 +357,8 @@ def run():
     source = repository / "config"
     config = yaml.safe_load((source / "profiles/rk3588-host-service.yaml").read_text(encoding="utf-8"))
     output_fps = float(config["system"]["output_fps"])
-    STRIP_BY_NODE = {
-        int(output["node_id"]): output["strip_id"]
-        for output in config["layout"]["digital_outputs"]
-    }
+    _, outputs, _, reverse = output_routes(config)
+    STRIP_BY_NODE = {key: item["strip_id"] for key, item in outputs.items()}
     with tempfile.TemporaryDirectory(prefix="light-belt-ddp-motion-") as temp:
         root = Path(temp)
         local = root / "config"
@@ -389,7 +394,7 @@ def run():
                 drain(sockets)
                 motion_frames = capture(sockets, pixel_counts, MOTION_SECONDS)
                 require_complete_frames(motion_frames, "MOTION_ORACLE")
-                motion_result = verify_trajectory(motion_frames, pixel_counts, MOTION_SPEED)
+                motion_result = verify_trajectory(motion_frames, pixel_counts, MOTION_SPEED, reverse)
 
                 drain(sockets)
                 adapter.configure(manual_spec(manual_targets(

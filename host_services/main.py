@@ -271,9 +271,6 @@ async def _start_runtime():
     engine_adapter._route_gate = real
     await _run_in_thread(engine_adapter.startup)
     ws.bind_event_loop(asyncio.get_running_loop())
-    if real and engine_adapter._real_adapter is None:
-        _update_readiness()
-        return
 
     lighting_update = asyncio.Event()
     audio_update = asyncio.Event()

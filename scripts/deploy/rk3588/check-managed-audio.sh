@@ -25,6 +25,7 @@ for command in pactl parec bluetoothctl busctl systemctl; do
 done
 check "user PulseAudio session" pactl info
 check "BlueZ adapter" bluetoothctl show
+check "BlueZ pairing policy" bluetooth_pairing_policy
 for unit in bluetooth-auto-agent.service bluetooth-public-mode.service; do
     check "$unit inactive" inactive
 done

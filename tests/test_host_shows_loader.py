@@ -31,6 +31,14 @@ def test_discovers_show_with_media_and_yaml(tmp_path):
     assert s["show_yaml"] is not None and "demo.yaml" in s["show_yaml"]
 
 
+def test_standalone_duration_uses_selected_definition(tmp_path):
+    folder = tmp_path / "lighting"
+    folder.mkdir()
+    (folder / "scene.yaml").write_bytes(Path("assets/altitude-adapt/altitude-adapt.yaml").read_bytes())
+    show, = load_shows(tmp_path, tmp_path / "no-manifest")
+    assert show["duration_ms"] == 120000 and show["media_path"] is None
+
+
 def test_show_without_media_still_discovered_if_yaml_present(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()

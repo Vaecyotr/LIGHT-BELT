@@ -56,6 +56,7 @@ systemctl is-active avahi-daemon >/dev/null 2>&1 && pass "avahi active" || fail 
 
 systemctl is-enabled bluetooth.service >/dev/null 2>&1 && pass "bluetooth enabled" || fail "bluetooth not enabled"
 systemctl is-active bluetooth.service >/dev/null 2>&1 && pass "bluetooth active" || fail "bluetooth not active"
+bluetooth_pairing_policy && pass "BlueZ pairing policy" || fail "BlueZ pairing policy"
 for unit in bluetooth-auto-agent.service bluetooth-public-mode.service; do
     if systemctl is-enabled "$unit" >/dev/null 2>&1 || systemctl is-active "$unit" >/dev/null 2>&1; then
         fail "$unit must be disabled; Host owns pairing behavior"

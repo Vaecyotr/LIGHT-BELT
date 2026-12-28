@@ -14,6 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -45,11 +46,11 @@ def run(command: list[str], timeout: int = 10) -> str:
     raise RuntimeError(f"Avahi resolver failed ({result.returncode}): {error}")
 
 
-def mdns_name(strip_id: str) -> str:
-    """Return the required unique WLED hostname for one logical strip."""
-    if not strip_id.startswith("strip_") or not strip_id[6:]:
-        raise ValueError(f"expected logical strip_<label>, got {strip_id!r}")
-    return f"wled-strip-{strip_id[6:]}.local"
+def mdns_name(node: dict) -> str:
+    host = node.get("host")
+    if not isinstance(host, str) or not re.fullmatch(r"wled-strip-[a-zA-Z0-9][a-zA-Z0-9-]*\.local", host):
+        raise ValueError(f"expected a WLED mDNS hostname, got {host!r}")
+    return host
 
 
 def resolve_avahi(hostname: str, runner: Runner = run) -> str | None:
@@ -88,22 +89,19 @@ def resolve_profile(
         strip_id = strip_by_node.get(node.get("node_id"))
         if strip_id is None:
             raise ValueError(f"node {node.get('node_id')!r} has no logical strip")
-        hostname = mdns_name(strip_id)
+        hostname = mdns_name(node)
         resolution_requests.append((node, strip_id, hostname))
 
     addresses = [None] * len(resolution_requests)
     if discover:
         with ThreadPoolExecutor(max_workers=min(32, len(resolution_requests))) as executor:
             queries = [executor.submit(resolve_avahi, name, runner) for _, _, name in resolution_requests]
-            timeouts = 0
             for index, query in enumerate(queries):
                 try:
                     addresses[index] = query.result()
-                except subprocess.TimeoutExpired:
-                    timeouts += 1
-                    if timeouts == len(queries):
-                        raise
-                    log(f"{resolution_requests[index][2]}: Avahi query timed out")
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    # 本轮其他节点可能已换址，不能让一次错误保留整张旧表。
+                    log(f"{resolution_requests[index][2]}: {exc}")
 
     address_counts = Counter(address for address in addresses if address is not None)
     disabled = 0
@@ -171,8 +169,9 @@ def main() -> int:
     if args.check:
         profile = yaml.safe_load(args.template.read_text(encoding="utf-8"))
         outputs = profile["layout"]["digital_outputs"]
+        hosts = {node["node_id"]: mdns_name(node) for node in profile["layout"]["digital_nodes"]}
         for item in outputs:
-            hostname = mdns_name(item["strip_id"])
+            hostname = hosts[item["node_id"]]
             address = resolve_avahi(hostname)
             state = address if address is not None else "disabled (mDNS unresolved)"
             print(f"node {item['node_id']} {item['strip_id']}: {state}")

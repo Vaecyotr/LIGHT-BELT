@@ -20,6 +20,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import yaml
+
 _log = logging.getLogger(__name__)
 
 _VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov"}
@@ -79,13 +81,15 @@ def probe_media(media_path: str) -> tuple[int, bool]:
     return duration_ms, audio and not video
 
 
-def _discover_assets(assets_dir: Path) -> dict[str, dict]:
+def _discover_assets(assets_dir: Path, only_id: str | None = None) -> dict[str, dict]:
     """Return {show_id: show_dict} for each valid subdir in assets_dir."""
     shows: dict[str, dict] = {}
     if not assets_dir.is_dir():
         return shows
 
     for entry in sorted(assets_dir.iterdir()):
+        if only_id is not None and entry.name != only_id:
+            continue
         if not entry.is_dir():
             continue
         show_id = entry.name
@@ -138,7 +142,7 @@ def _discover_assets(assets_dir: Path) -> dict[str, dict]:
             show_yaml = str(yaml_files[0])
 
         duration_ms = 0
-        if media_path:
+        if media_path and only_id is None:
             try:
                 duration_ms, _ = probe_media(media_path)
             except MediaProbeError as exc:
@@ -193,6 +197,7 @@ def _load_manifest_overlay(manifest_path: Path) -> dict[str, dict]:
 def load_shows(
     assets_dir: str | Path | None = None,
     manifest_path: str | Path | None = None,
+    *, only_id: str | None = None,
 ) -> list[dict]:
     """Discover shows and apply manifest overlay. Returns list of show dicts.
 
@@ -203,11 +208,13 @@ def load_shows(
     ad = Path(assets_dir) if assets_dir is not None else _default_assets_dir()
     mp = Path(manifest_path) if manifest_path is not None else _default_manifest_path()
 
-    discovered = _discover_assets(ad)
+    discovered = _discover_assets(ad, only_id)
     overlay = _load_manifest_overlay(mp)
 
     # Merge: overlay fields win over auto-discovered ones.
     for show_id, ovr in overlay.items():
+        if only_id is not None and show_id != only_id:
+            continue
         if show_id in discovered:
             if "audio_path" in ovr:
                 discovered[show_id].pop("audio_selection_error", None)
@@ -225,6 +232,14 @@ def load_shows(
         if not show.get("show_id") or not show.get("name"):
             _log.warning("shows_loader: entry missing show_id or name; skipped: %r", show)
             continue
+        if only_id is None and not show.get("media_path") and show.get("show_yaml") and not show.get("duration_ms"):
+            # 目录只需编排时长。设备目标和效果由开播入口按当前布局校验。
+            try:
+                with Path(show["show_yaml"]).open(encoding="utf-8") as source:
+                    duration = yaml.safe_load(source)["show"]["duration"]
+                show["duration_ms"] = int(float(duration) * 1000)
+            except (OSError, yaml.YAMLError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                _log.warning("编排时长不可用 %s: %s", show["show_id"], exc)
         result.append(show)
 
     return result

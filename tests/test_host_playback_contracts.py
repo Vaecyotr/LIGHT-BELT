@@ -538,7 +538,7 @@ def test_media_play_does_not_wait_for_an_unrequested_show(monkeypatch, intent, s
     ready.set()
     observer = {"loaded": ready, "load_error": None, "stop": threading.Event(), "socket": MagicMock()}
     monkeypatch.setattr(host, "_start_mpv_observer", lambda *_: observer)
-    assert host.playback_play("new", None, preserve_controls=True)[1] is None
+    assert host.playback_play("new", None)[1] is None
     player.resume.assert_called_once()
     adapter.wait_applied.assert_not_called()
 

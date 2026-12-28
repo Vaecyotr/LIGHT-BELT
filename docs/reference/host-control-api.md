@@ -35,7 +35,7 @@ Bluetooth is `503 BLUETOOTH_UNAVAILABLE`.
 | `GET /control/state` | none | Read shared control state. |
 | `PUT /control/analysis` | `{"mode":"auto"}` or `{"mode":"mic"}` | Use eligible digital audio or the explicitly selected microphone. |
 | `PUT /control/lighting` | `{"intent":"follow"}` / `music` / `off`, optional `if_intent` | Set lighting intent. To leave `off`, send the current state version as `if_intent`. A stale version returns `409 STALE_INTENT`. |
-| `POST /control/play` | `{"show_id":"…","start_position_ms":0}` | Start a show and retain user lighting preferences. The V1 playback entry applies its documented playback reset. |
+| `POST /control/play` | `{"show_id":"…","start_position_ms":0}` | Start a show and retain user lighting preferences. Both playback entries retain brightness, manual targets and the off intent. |
 | `POST /control/bluetooth/scan` | none | Start discovery; it stops on its timer or when the add window closes. |
 | `POST /control/bluetooth/add` | none | Open inbound pairing window and discovery (default 60 seconds). |
 | `DELETE /control/bluetooth/add` | none | Close window/discovery and invalidate its outstanding challenges. |
@@ -320,9 +320,11 @@ curl.exe -sS -X PUT "$HostUrl/control/speaker" `
   is open or whether active outbound Pair is being used, then inspect the exact
   challenge device, kind and expiry. Do not approve a challenge for another
   address.
-- If a previously paired phone will not reconnect, verify BlueZ `paired` state,
-  run the explicit `connect` action, and inspect `connected` and transport/player
-  status. Re-pair only if the system no longer reports the phone paired.
+- BlueZ `paired` describes only the cabin's record. A phone with the matching
+  bond can reconnect without an add window. If the phone forgot the cabin,
+  open the normal add window and select the cabin on the phone. Check
+  `JustWorksRepairing=confirm`, the inbound Agent request and the resulting
+  connection and media transport. Do not clear other phones' bonds.
 - If phone audio is not heard, verify the selected device is connected and active,
   `speaker.status` is `routed`, route details are verified, and output sink/port
   observations are available. Keep user mute distinct from speaker arbitration

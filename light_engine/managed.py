@@ -18,7 +18,7 @@ from light_engine.effects import create_effect
 from light_engine.effects.base import apply_common_intensity
 from light_engine.engine import Engine, RenderContext
 from light_engine.media.latest_work import LatestWorker
-from light_engine.media.mpv_adapter import MpvIPCError
+from light_engine.media.mpv_adapter import MpvIPCError, MpvState
 from light_engine.media.video_presentation import VideoPresentation
 from light_engine.media.media_observer import MediaObserver
 from light_engine.media.video_worker import VideoWorker
@@ -444,8 +444,8 @@ class Content:
                 raise ValueError("Show rendering requires a prepared definition")
             self.show = definition
             self.duration = definition.duration
-            path = command["show"]["media_path"]
-            if Path(path).suffix.lower() in (".mp4", ".mkv", ".mov"):
+            path = command["show"].get("media_path")
+            if path and Path(path).suffix.lower() in (".mp4", ".mkv", ".mov"):
                 self.video_path = path
         elif self.role == "manual":
             self.manual_effects = ManualEffects(layout)
@@ -577,6 +577,13 @@ class Content:
         media = observation.state if observation is not None and observation.timeline == timeline else None
         if self.role == "auto":
             return self._render_auto(audio, command, observation, media)
+        clock = (command.get("show") or {}).get("_show_clock")
+        if self.role == "show" and clock:
+            # Host 和引擎共享系统单调时钟，发送进程重启也不会让节目从头开始。
+            offset_ms, started = clock
+            now = time.monotonic()
+            elapsed = 0.0 if started is None else now - started
+            media = MpvState(offset_ms / 1000 + elapsed, started is None, False, now)
         if self.role == "show" and media is None:
             raise MpvIPCError(observation.reason if observation and observation.reason
                               else "current media observation is unavailable")
@@ -688,6 +695,7 @@ class Content:
                         and getattr(observation, "quality", None) != "seeking")
         batch = audio.poll(position, accept_events=eligible, content_started_ns=self.audio_started_ns)
         active = eligible and batch.features is not None
+        self.auto_has_content = active or self.video.features is not None
         self.live_phone = command["target"] if active and kind == "phone_pcm" else None
         if not eligible:
             batch = AudioInputFrame(polled_ns=batch.polled_ns, events_eligible=False)
@@ -706,6 +714,7 @@ class Content:
             self.gain = max(0.0, self.gain - dt / AUTO_FADE_SECONDS) if self.fade_base else 0.0
             self.release_done = releasing and self.gain == 0
             if self.fade_base is not None:
+                self.auto_has_content = self.gain > 0
                 self.frame = apply_common_intensity(self.fade_base, self.gain)
                 return self.frame
         elif active or self.video.features is not None:
@@ -961,6 +970,8 @@ def serve(config, commands, report):
                             source = dict(active.audio_status(audio.status()), runtime=dict(
                                 active.runtime_status(), video_generation=timeline[0],
                                 seek_generation=timeline[1]))
+                            if active.role == "auto":
+                                source["auto_has_content"] = active.auto_has_content
                             if active.role == "auto" and active.release_done:
                                 source["auto_release_completed"] = cfg["auto_release"]
                             slot.publish(cfg, active.role, frame, source, time.monotonic())
@@ -1052,13 +1063,15 @@ def serve(config, commands, report):
                             last_rendered, last_committed_at = rendered, submitted
                         if media_loss is not None:
                             runtime = _without_media(runtime, media_loss)
+                        # 无有效输入时只提交黑帧并保留采集，来源恢复后照常接续。
+                        effective = item.role if source.pop("auto_has_content", True) else "none"
                         source = _current_audio(source, current, media_loss)
-                        identity = (current.get("n"), item.role, source.get("phase"), source.get("quality"),
+                        identity = (current.get("n"), effective, source.get("phase"), source.get("quality"),
                                     source.get("effective"), source.get("silent"), source.get("reason"),
                                     runtime.get("media_phase"), runtime.get("video_phase"), applied_routes, completed)
                         if identity != last_report or now-last_report_at >= 1:
                             network_at = submitted if any(value["submitted"] for value in submissions.values()) else None
-                            report(message(current, role_phase="applied", effective_role=item.role, audio=source,
+                            report(message(current, role_phase="applied", effective_role=effective, audio=source,
                                            **({"auto_release_completed": completed} if completed is not None else {}),
                                            runtime=dict(runtime, committed_at=last_committed_at,
                                                         ddp_submitted_at=network_at),

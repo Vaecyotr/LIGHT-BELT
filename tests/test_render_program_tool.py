@@ -7,7 +7,7 @@ import soundfile as sf
 import gzip
 from pathlib import Path
 
-from scripts.acceptance.render_program import ZeroOriginClock, strip_panel, STRIP_ORDER
+from scripts.acceptance.render_program import ZeroOriginClock, strip_panel
 from scripts.acceptance.assemble_program import compare
 from scripts.acceptance.offline_program_pcm import OfflineCapture, OfflineProgramPCM
 from light_engine.config import Config
@@ -94,14 +94,17 @@ def test_offline_sample_grid_starts_at_zero_and_has_exact_305_seconds():
 
 
 def test_preview_uses_same_cell_width_without_color_interpolation():
-    counts = [10, 75, 10, 75, 10, 19, 10, 35, 35]
-    strips = {sid: np.tile([255, 0, 0], (count, 1)).astype(np.uint8)
-              for sid, count in zip(STRIP_ORDER, counts)}
-    panel = strip_panel(strips, 0, "C", None, None)
-    # BGR red cells retain one flat RGB value at every control-unit position.
-    assert np.all(panel[433, 210:330] == [0, 0, 255])
-    assert np.all(panel[462, 210:1110] == [0, 0, 255])
-    assert np.all(panel[433, 330:1110] == [8, 8, 8])
+    for counts in ([3, 103], [11] * 13 + [86]):
+        strips = {str(i): np.tile([255, 0, 0], (count, 1)).astype(np.uint8)
+                  for i, count in enumerate(counts)}
+        strips[str(len(counts)-1)][-1] = [0, 255, 0]
+        panel = strip_panel(strips, 0, "C", None, None)
+        width = (panel.shape[1] - 210) // max(counts)
+        for i, count in enumerate(counts):
+            y = 425 + i * min(29, (panel.shape[0] - 425) // len(counts))
+            ribbon = np.repeat(strips[str(i)][:, ::-1], width, axis=0)
+            np.testing.assert_array_equal(panel[y, 210:210 + count * width], ribbon)
+            assert np.all(panel[y, 210 + count * width:] == 8)
 
 
 def test_comparison_rejects_different_source_video_before_encoding(tmp_path):

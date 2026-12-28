@@ -1,4 +1,4 @@
-"""Record the original 305-second Show through the Host, mpv and nine UDP receivers."""
+"""Record the original 305-second Show through the Host, mpv and the configured UDP receivers."""
 
 import argparse
 import asyncio
@@ -58,7 +58,11 @@ def receivers(stack, fault_node):
     poller = stack.enter_context(selectors.DefaultSelector())
     addresses = {}
     port = 0
-    for node in range(1, 10):
+    nodes = yaml.safe_load(config.WLED_TEMPLATE_PROFILE.read_text(encoding="utf-8"))["layout"]["digital_nodes"]
+    if fault_node is not None and fault_node not in {item["node_id"] for item in nodes}:
+        raise ValueError(f"unknown fault node: {fault_node}")
+    for item in nodes:
+        node = item["node_id"]
         address = FAULT_TARGET if node == fault_node else f"127.0.0.{node}"
         wire = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
@@ -114,7 +118,7 @@ def run(args):
         root = Path(temporary)
         endpoint = str(root / "mpv.sock")
         poller, port, addresses = receivers(stack, args.fault_node)
-        profile = local_profile(root, port)
+        profile = local_profile(root, port, addresses)
         layout = yaml.safe_load(profile.read_text())["layout"]
         strips = {strip["id"]: strip["pixel_count"] for strip in layout["strips"]}
         pixels = {item["node_id"]: strips[item["strip_id"]] for item in layout["digital_outputs"]}
@@ -258,7 +262,7 @@ def run(args):
                             max_position, playback,
                         )
                     expected_packets = int(20 * args.seconds)
-                    assert min(counts.values(), default=0) >= expected_packets and len(counts) == 9, counts
+                    assert min(counts.values(), default=0) >= expected_packets and counts.keys() == addresses.keys(), counts
                     if args.fault_node:
                         assert saw_failure and saw_recovery, status
                         assert counts[args.fault_node] > recovered_from + 30, counts
@@ -283,7 +287,7 @@ def main():
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=305)
     parser.add_argument("--start-ms", type=int, default=0)
-    parser.add_argument("--fault-node", type=int, choices=range(1, 10))
+    parser.add_argument("--fault-node", type=int)
     args = parser.parse_args()
     if (args.seconds < (20 if args.fault_node else 6) or args.start_ms < 0
             or args.start_ms + args.seconds * 1000 > 305000):

@@ -22,24 +22,20 @@ def test_status_exposes_frozen_running_identity(monkeypatch):
         assert after['commit'] == before['commit']
 
 
-def test_real_adapter_initialization_failure_blocks_readiness(monkeypatch):
-    from host_services import config, engine_adapter, managed_adapter
-    attempts = []
+def test_real_adapter_initialization_failure_blocks_readiness(monkeypatch, tmp_path):
+    from host_services import engine_adapter, main
 
-    def fail_adapter(**_kwargs):
-        attempts.append(True)
-        raise RuntimeError('adapter initialization failed')
-
+    # 缺少输出配置时检查真实初始化与公开状态，不在 Windows 上启动 Linux 蓝牙服务。
     monkeypatch.setattr(engine_adapter, 'ENGINE_ADAPTER', 'real')
     monkeypatch.setattr(engine_adapter, '_real_adapter', None)
-    monkeypatch.setattr(engine_adapter, 'ENGINE_PROFILE_PATH', str(config.WLED_TEMPLATE_PROFILE))
-    monkeypatch.setattr(engine_adapter, '_refresh_wled_profile', lambda **_kwargs: set())
-    monkeypatch.setattr(managed_adapter, 'ManagedAdapter', fail_adapter)
-    with TestClient(app) as client:
-        data = client.get('/api/v1/status').json()['data']
-        assert data['ready'] is False
-        assert attempts == [True]
-        assert app.state.device_probe_task is None
+    monkeypatch.setattr(engine_adapter, 'ENGINE_PROFILE_PATH', str(tmp_path / "missing.yaml"))
+    monkeypatch.setattr(app.state, "ready", True)
+    monkeypatch.setattr(app.state, "software_health", {})
+    engine_adapter._init_real_adapter()
+    main._update_readiness()
+    data = TestClient(app).get('/api/v1/status').json()['data']
+    assert data['ready'] is False
+    assert data['software_health']['lighting_error'] == "managed adapter unavailable"
 
 
 def test_status_identity_is_captured_from_a_clean_checkout(tmp_path):

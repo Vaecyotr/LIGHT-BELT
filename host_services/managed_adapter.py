@@ -11,6 +11,7 @@ import threading
 import time
 
 _log = logging.getLogger(__name__)
+PREPARATION_TIMEOUT = 10
 
 
 class EnginePreparationError(RuntimeError):
@@ -66,6 +67,7 @@ class ManagedAdapter:
         self._operation_status = None
         self.last_applied = None
         self.last_recovery = 0.0
+        self._startup_deadline = 0.0
         self.seek_generation = 0
         self._seek_transition = None
         self.command = None
@@ -163,7 +165,7 @@ class ManagedAdapter:
             self.wait_applied(request)
         return request
 
-    def wait_applied(self, request, timeout=10):
+    def wait_applied(self, request, timeout=PREPARATION_TIMEOUT):
         number, operation, role = request
 
         def current():
@@ -224,6 +226,7 @@ class ManagedAdapter:
         )
         with self.changed:
             self.sender = process
+            self._startup_deadline = time.monotonic() + PREPARATION_TIMEOUT
         _drain_stderr(process, "managed-engine")
         threading.Thread(target=self._read, args=(process,), name="managed-status", daemon=True).start()
         return process
@@ -315,6 +318,7 @@ class ManagedAdapter:
                 with self.changed:
                     if process is not self.sender:
                         continue
+                    self._startup_deadline = 0.0
                     operation = (self.command or {}).get("operation_id")
                     phase = msg.get("role_phase")
                     if (operation is not None and msg.get("operation_id") == operation
@@ -386,7 +390,8 @@ class ManagedAdapter:
 
     def _reap_sender(self, process):
         try:
-            exit_code = process.wait(timeout=3)
+            # 冷启动时关灯命令已进管道，但子进程要完成导入才能读取，沿用剩余启动预算。
+            exit_code = process.wait(timeout=max(3, self._startup_deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             _kill_proc(process, "managed sender")
             exit_code = process.poll()
@@ -491,7 +496,8 @@ class ManagedAdapter:
 
     def recover_sender(self):
         with self.changed:
-            if not (not self._stopping and self.sender and self.sender.poll() is not None
+            if not (not self._stopping and self.command and self.command["role"] != "none"
+                    and (self.sender is None or self.sender.poll() is not None)
                     and self.status["role_phase"] == "fault"
                     and time.monotonic() - self.last_recovery >= 5):
                 return

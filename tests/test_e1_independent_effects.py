@@ -42,7 +42,7 @@ def test_direct_music_effect_motion_advances_for_180_frames_without_media(indepe
     content.renderer.set_effect("single_dot")
     frames = [_strip(render(index / 30)) for index in range(180)]
     positions = [max(range(len(strip)), key=strip.__getitem__) for strip in frames]
-    assert positions == [(index // 6) % 75 for index in range(180)]
+    assert positions == [(index // 6) % len(frames[0]) for index in range(180)]
 
 
 def test_inactive_digital_pixels_stay_exact_black_in_logical_rgb_and_ddp(independent):
@@ -50,16 +50,22 @@ def test_inactive_digital_pixels_stay_exact_black_in_logical_rgb_and_ddp(indepen
     content.renderer.set_effect("single_dot")
     frame = render(0.0)
     assert _strip(frame)[0] != (0.0, 0.0, 0.0)
-    assert _strip(frame)[1:] == [(0.0, 0.0, 0.0)] * 74
+    layout = content.renderer._layout
+    route = next(r for r in layout.digital_outputs if r.strip_id == "strip_12")
+    count = next(strip.pixel_count for strip in layout.strips if strip.id == route.strip_id)
+    assert _strip(frame)[1:] == [(0.0, 0.0, 0.0)] * (count - 1)
     mapping = PhysicalMapping(content.renderer._layout)
     physical = mapping.map(OutputTransform(global_brightness=.65, gamma=1.3).apply_to_frame(frame))
     ddp = DdpOutput(mode="memory")
     ddp.open()
-    ddp.set_destinations({4: "127.0.0.1"})
+    ddp.set_destinations({route.node_id: "127.0.0.1"})
     ddp.send_frame(physical)
     (packet, _), = ddp.get_sent_datagrams()
-    assert packet[10:13] != bytes(3)
-    assert packet[13:] == bytes(74 * 3)
+    payload = packet[10:]
+    if route.direction == "reverse":
+        payload = payload[-3:] + payload[:-3]
+    assert payload[:3] != bytes(3)
+    assert payload[3:] == bytes((count - 1) * 3)
 
 
 def test_manual_speed_color_and_source_updates_keep_motion_instead_of_restarting(independent):
@@ -126,14 +132,16 @@ def test_manual_rate_update_keeps_the_current_output_at_application(
 
 
 def test_flowing_bands_relay_keeps_fixed_gaps_and_wraps_across_actual_strip_lengths(independent):
-    lengths = {"strip_21": 10, "strip_32": 19, "strip_44": 35, "strip_12": 75}
+    targets = ("strip_21", "strip_32", "strip_44", "strip_12")
     entries = [{"target_id": strip, "effect_type": "flowing_bands", "color": [1, 0, 0],
                 "effect_params": {"band_width_px": 3, "gap_width_px": 2, "steps_per_second": 4,
                                   "base_gain": .03, "highlight_gain": .7, "direction": "forward"}}
-               for strip in lengths]
+               for strip in targets]
     entries[1]["effect_params"]["direction"] = "reverse"
-    _, render = independent({"role": "manual", "target": {"kind": "none"}, "targets": entries})
-    for step in range(1, 17):
+    content, render = independent({"role": "manual", "target": {"kind": "none"}, "targets": entries})
+    lengths = {s.id: s.pixel_count for s in content.renderer._layout.strips if s.id in targets}
+    assert lengths.keys() == set(targets)
+    for step in range(1, (max(lengths.values()) + 4) // 5 + 2):
         if step == 1:
             render(0.0)
         frame = render(step / 4)
@@ -152,7 +160,7 @@ def test_independent_theater_phase_drives_each_of_the_three_masks(independent):
     content.renderer.set_effect("theater_phase")
     for phase in range(3):
         output = _strip(render(.4 * phase))
-        assert [i for i, pixel in enumerate(output) if any(pixel)] == list(range(phase, 75, 3))
+        assert [i for i, pixel in enumerate(output) if any(pixel)] == list(range(phase, len(output), 3))
 
 
 def test_cli_engine_independent_single_dot_advances_through_real_run_entry(monkeypatch):
@@ -169,11 +177,15 @@ def test_cli_engine_independent_single_dot_advances_through_real_run_entry(monke
     engine._outputs = {"memory": output}
     monkeypatch.setattr("light_engine.engine.time.sleep", lambda _seconds: None)
     engine.run(max_frames=180)
-    pixels = [next(node.outputs[0].pixels for node in frame.digital_frames if node.node_id == 4)
+    pixels = [next(o.pixels for node in frame.digital_frames for o in node.outputs if o.strip_id == "strip_12")
               for frame in frames if not frame.metadata.get("SAFE_STATE")]
-    positions = [max(range(75), key=strip.__getitem__) for strip in pixels]
+    positions = [max(range(len(strip)), key=strip.__getitem__) for strip in pixels]
     assert len(positions) == 180
-    assert positions == [(index + 1) // 6 for index in range(180)]
+    route = next(r for r in engine._layout.digital_outputs if r.strip_id == "strip_12")
+    expected = [((index + 1) // 6) % len(pixels[0]) for index in range(180)]
+    if route.direction == "reverse":
+        expected = [len(pixels[0]) - 1 - i for i in expected]
+    assert positions == expected
 
 
 def test_managed_heat_fire_seek_simulates_only_observed_interval(monkeypatch):
@@ -202,7 +214,8 @@ def test_managed_heat_fire_seek_simulates_only_observed_interval(monkeypatch):
     monkeypatch.setattr(HeatFireEffect, "_step", staticmethod(counted))
     content = managed.Content(config, command, layout, definition=definition, media_observer=observation)
     frame = content.render(SimpleNamespace(poll=lambda *_args, **_opts: AudioInputFrame()), command)
-    assert frame.timestamp == 3600.0 and len(_strip(frame)) == 75
+    assert frame.timestamp == 3600.0
+    assert len(_strip(frame)) == next(s.pixel_count for s in layout.strips if s.id == "strip_12")
     assert len(ticks) == 2
 
 

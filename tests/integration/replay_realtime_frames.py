@@ -23,20 +23,22 @@ from light_engine.show.loader import TargetCatalog, load_show
 
 
 FPS = 30
-SIZES = (200, 107, 279)
+# 仅用于同历史归档逐帧比较，默认回放使用 Host 的实际布局。
 SCALED_STRIPS = ("strip_12", "strip_22", "strip_32", "strip_43", "strip_44")
 LENGTHS = {200: (40, 40, 40, 20, 20), 107: (17, 20, 10, 10, 10),
            279: (75, 75, 19, 35, 35)}
 
 
-def layout_for(size):
+def layout_for(size=None):
     profile = Config(Path("config/profiles/rk3588-host-service.yaml").resolve())
-    counts = dict(zip(SCALED_STRIPS, LENGTHS[size]))
-    for strip in profile.get("layout.strips"):
-        strip["pixel_count"] = counts.get(strip["id"], 10)
+    if size is not None:
+        counts = dict(zip(SCALED_STRIPS, LENGTHS[size]))
+        for strip in profile.get("layout.strips"):
+            strip["pixel_count"] = counts.get(strip["id"], 10)
     Config._instance = profile
     layout = Layout.from_config(profile)
-    assert sum(strip.pixel_count for strip in layout.strips) == size
+    if size is not None:
+        assert sum(strip.pixel_count for strip in layout.strips) == size
     return profile, layout
 
 
@@ -75,6 +77,17 @@ def payloads(physical):
     return {node.node_id: bytes_for(node) for node in physical.digital_frames}
 
 
+def packet_rgb(wire):
+    rgb = bytearray()
+    while wire:
+        assert len(wire) >= 10 and int.from_bytes(wire[4:8], "big") == len(rgb)
+        length = int.from_bytes(wire[8:10], "big")
+        assert 0 < length <= len(wire) - 10
+        rgb.extend(wire[10:10 + length])
+        wire = wire[10 + length:]
+    return bytes(rgb)
+
+
 def measure(produced, mapper, transform):
     assert produced.all_pixels_valid(), produced.timestamp
     rgb = np.array([color for strip in produced.strips for color in strip.pixels],
@@ -84,30 +97,35 @@ def measure(produced, mapper, transform):
     return {
         "t": produced.timestamp, "logical": digest(rgb.tobytes()),
         "physical": digest(b"".join(wire.values())),
-        "node_payloads": {node: digest(packet[10:]) for node, packet in wire.items()},
+        "node_payloads": {node: digest(packet_rgb(packet)) for node, packet in wire.items()},
     }
 
 
 def direction_oracle(profile, layout, transform):
     frame = black_base_frame(timestamp=0, sequence=1, analog_zones=layout.zones,
                              digital_strips=layout.strips)
-    strip = next(strip for strip in frame.strips if strip.strip_id == "strip_44")
-    strip.pixels = [(index / (strip.pixel_count - 1), 0.25, 0)
+    strip = max(frame.strips, key=lambda item: item.pixel_count)
+    strip.pixels = [(index / max(1, strip.pixel_count - 1), 0.25, 0)
                     for index in range(strip.pixel_count)]
     transformed = transform.apply_to_frame(frame)
-    forward = payloads(PhysicalMapping(layout).map(transformed))
-    output = next(output for output in profile.get("layout.digital_outputs")
-                  if output["strip_id"] == "strip_44")
-    assert output["direction"] == "forward"
-    output["direction"] = "reverse"
+    output = next(route for route in profile.get("layout.digital_outputs")
+                  if route["strip_id"] == strip.strip_id)
+    node = output["node_id"]
+    original = output.get("direction")
     try:
+        output["direction"] = "forward"
+        forward = payloads(PhysicalMapping(Layout.from_config(profile)).map(transformed))
+        output["direction"] = "reverse"
         reverse = payloads(PhysicalMapping(Layout.from_config(profile)).map(transformed))
     finally:
-        output["direction"] = "forward"
-    node = output["node_id"]
-    forward_pixels = [forward[node][index:index + 3]
-                      for index in range(10, len(forward[node]), 3)]
-    assert reverse[node][10:] == b"".join(reversed(forward_pixels))
+        if original is None:
+            del output["direction"]
+        else:
+            output["direction"] = original
+    logical = next(item for item in transformed.strips if item.strip_id == strip.strip_id)
+    colors = [bytes(round(value * 255) for value in pixel) for pixel in logical.pixels]
+    assert packet_rgb(forward[node]) == b"".join(colors)
+    assert packet_rgb(reverse[node]) == b"".join(reversed(colors))
     assert all(reverse[other] == value for other, value in forward.items() if other != node)
     return {"node": node, "forward": forward[node].hex(), "reverse": reverse[node].hex()}
 
@@ -136,7 +154,7 @@ def replay_show(profile, layout, show_path, managed):
     def render(at, dt, index):
         base = black_base_frame(timestamp=at, sequence=0, analog_zones=layout.zones,
                                  digital_strips=layout.strips)
-        context = EffectContext(at, dt, 0, video_at(at), audio_at(at))
+        context = EffectContext(at, dt, 0, video_at(at), audio_input=AudioInputFrame(features=audio_at(at)))
         return runtime.render(context, base)
     return render, lambda: None
 
@@ -151,7 +169,7 @@ def run(args):
               "managed": args.managed, "stride": args.stride,
               "show_sha256": digest(show_path.read_bytes().replace(b"\r\n", b"\n")),
               "layouts": {}}
-    for size in SIZES:
+    for size in (LENGTHS if args.historical else (None,)):
         random.seed(17)
         profile, layout = layout_for(size)
         mapper = PhysicalMapping(layout)
@@ -171,10 +189,10 @@ def run(args):
             effects[name] = []
             for index in range(60):
                 at = index / FPS
-                context = EffectContext(at, 1 / FPS, 0, video_at(at), audio_at(at),
+                context = EffectContext(at, 1 / FPS, 0, video_at(at), audio_input=AudioInputFrame(features=audio_at(at)),
                                         mode_parameters=definitions)
                 effects[name].append(measure(effect.process(context), mapper, transform))
-        output["layouts"][size] = {"show": frames, "effects": effects,
+        output["layouts"][sum(strip.pixel_count for strip in layout.strips)] = {"show": frames, "effects": effects,
                                    "direction": direction_oracle(profile, layout, transform)}
     output["elapsed_s"] = time.perf_counter() - started
     args.output.write_text(json.dumps(output, separators=(",", ":")), encoding="utf-8")
@@ -186,6 +204,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stride", type=int, default=6)
+    parser.add_argument("--historical", action="store_true", help="Replay archived fixture sizes only")
     parser.add_argument("--managed", action="store_true")
     parser.add_argument("--archive-revision", help="Commit recorded when extracting a Git archive")
     options = parser.parse_args()

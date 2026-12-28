@@ -33,9 +33,6 @@ from scripts.acceptance.offline_program_pcm import OfflineProgramPCM
 from scripts.acceptance.replay_program_features import AUDIO_ANALYSIS, StoredProgramFeatures
 
 
-STRIP_ORDER = ("strip_11", "strip_12", "strip_21", "strip_22", "strip_31",
-               "strip_32", "strip_41", "strip_43", "strip_44")
-CELL_WIDTH = 12
 WIDTH, HEIGHT = 1280, 720
 SAMPLING = "t=n/30, replay from zero; Engine production analysis schedules and context dt"
 PCM_MODEL = "48kHz stereo signed16; complete20ms blocks end<=media_time; unity gain/no drops/no PA latency"
@@ -58,6 +55,14 @@ class ZeroOriginClock(OfflineRenderClock):
         self._index = -1
 
 
+def preview_scale(counts):
+    cell_width = (WIDTH - 210) // max(counts)
+    row_height = min(29, (HEIGHT - 425) // len(counts))
+    if not cell_width or row_height < 1:
+        raise ValueError("Layout exceeds preview resolution")
+    return cell_width, row_height
+
+
 def strip_panel(strips, timestamp, label, audio, video):
     """All units are equally wide; one unit is flat color, never interpolated."""
     canvas = np.full((HEIGHT, WIDTH, 3), 8, dtype=np.uint8)
@@ -68,9 +73,9 @@ def strip_panel(strips, timestamp, label, audio, video):
 
     text(f"{label} | media {timestamp:07.3f} s | 30 fps", 695, 55, 0.65)
     text("PHYSICAL OUTPUT / actual DDP RGB8", 695, 100)
-    text("1 unit = 5 cm = 12 screen px", 695, 135)
-    text("75 units = 3.75 m; 10 units = 0.50 m", 695, 165)
-    text("43/44 shown after physical mapping", 695, 195)
+    cell_width, row_height = preview_scale([len(pixels) for pixels in strips.values()])
+    text(f"1 unit = {cell_width} screen px", 695, 135)
+    text(f"{len(strips)} strips after physical mapping", 695, 165)
     text("No preview brightness / saturation boost", 695, 225)
     text("2D scale diagram; NOT HARDWARE VERIFIED", 695, 275)
     text("COB optics, room reflections and camera", 695, 305)
@@ -79,12 +84,13 @@ def strip_panel(strips, timestamp, label, audio, video):
         text(f"AUDIO rms {audio.rms:.3f} onset {audio.onset:.3f}", 20, 390)
     if video is not None:
         text(f"VIDEO analysis t={video.timestamp:.3f}s", 680, 390)
-    for index, sid in enumerate(STRIP_ORDER):
+    for index, sid in enumerate(strips):
         pixels = strips[sid]
-        y = 425 + 29 * index
-        text(f"{sid}  {len(pixels):2d}u", 22, y + 14)
-        ribbon = np.repeat(pixels[None, :, ::-1], CELL_WIDTH, axis=1)
-        canvas[y:y + 18, 210:210 + len(pixels) * CELL_WIDTH] = ribbon
+        y = 425 + row_height * index
+        if row_height >= 15:
+            text(f"{sid}  {len(pixels):2d}u", 22, y + 14)
+        ribbon = np.repeat(pixels[None, :, ::-1], cell_width, axis=1)
+        canvas[y:y + min(18, row_height), 210:210 + len(pixels) * cell_width] = ribbon
     return canvas
 
 
@@ -126,15 +132,21 @@ def render(args):
     cpu_started = time.process_time()
     random.seed(args.seed)
     np.random.seed(args.seed)
-    out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    if any((out / name).exists() for name in ("frames.npz", "features.jsonl.gz", "preview.mp4")):
-        raise FileExistsError(f"Use a new output directory to preserve render evidence: {out}")
     config = Config(args.profile)
     fps = config.get("system.output_fps")
     if fps != 30:
         raise ValueError(f"This acceptance render requires the production 30Hz profile, got {fps}")
     engine = Engine(config, clock=ZeroOriginClock(fps))
+    strip_order = [strip.id for strip in engine._layout.strips]
+    counts = [strip.pixel_count for strip in engine._layout.strips]
+    if not counts:
+        raise ValueError("Expected mapped digital strips")
+    cell_width, _ = preview_scale(counts)
+    offsets = np.cumsum([0] + counts)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if any((out / name).exists() for name in ("frames.npz", "features.jsonl.gz", "preview.mp4")):
+        raise FileExistsError(f"Use a new output directory to preserve render evidence: {out}")
     # Parse a byte-for-byte snapshot, so concurrent artwork revisions cannot
     # change the provenance of a render already in progress.
     show_snapshot = out / "show.yaml"
@@ -168,13 +180,6 @@ def render(args):
     else:
         pcm = OfflineProgramPCM(config, audio, lambda: engine.timestamp)
     engine._read_audio_input = pcm.read_frame
-    strips = {strip.id: strip for strip in engine._layout.strips}
-    if set(strips) != set(STRIP_ORDER):
-        raise ValueError("Expected the production nine-strip layout")
-    counts = [strips[sid].pixel_count for sid in STRIP_ORDER]
-    if counts != [10, 75, 10, 75, 10, 19, 10, 35, 35]:
-        raise ValueError(f"Expected the real279-unit production topology, got {counts}")
-    offsets = np.cumsum([0] + counts)
     expected_frames = round((end - start) * fps)
     stamps, sequences = [], []
     shape = (expected_frames, sum(counts), 3)
@@ -218,15 +223,16 @@ def render(args):
                     mapped[output.strip_id] = output.pixels
                     quantized[output.strip_id] = np.asarray(node_pixels[cursor:cursor+n], dtype=np.uint8)
                     cursor += n
-            if any(len(mapped[sid]) != counts[i] or len(logical[sid]) != counts[i]
-                   for i, sid in enumerate(STRIP_ORDER)):
+            if (mapped.keys() != logical.keys() or mapped.keys() != set(strip_order) or
+                    any(len(mapped[sid]) != count or len(logical[sid]) != count or
+                        len(quantized[sid]) != count for sid, count in zip(strip_order, counts))):
                 raise ValueError("Renderer output length disagrees with physical layout")
             stamps.append(frame.timestamp)
             sequences.append(frame.sequence)
             row = len(stamps) - 1
-            logical_rows[row] = np.concatenate([logical[sid] for sid in STRIP_ORDER])
-            mapped_rows[row] = np.concatenate([mapped[sid] for sid in STRIP_ORDER])
-            codes[row] = np.concatenate([quantized[sid] for sid in STRIP_ORDER])
+            logical_rows[row] = np.concatenate([logical[sid] for sid in strip_order])
+            mapped_rows[row] = np.concatenate([mapped[sid] for sid in strip_order])
+            codes[row] = np.concatenate([quantized[sid] for sid in strip_order])
             trace.write(json.dumps({
                 "timestamp": frame.timestamp, "sequence": frame.sequence,
                 "composition": current.get("composition", []),
@@ -255,13 +261,13 @@ def render(args):
         raise RuntimeError(f"Expected {expected_frames} frames, recorded {len(stamps)}")
     np.savez_compressed(out / "frames.npz", timestamps=np.asarray(stamps),
                         sequences=np.asarray(sequences, dtype=np.uint32),
-                        strip_ids=np.asarray(STRIP_ORDER), strip_offsets=offsets,
+                        strip_ids=np.asarray(strip_order), strip_offsets=offsets,
                         logical_rgb=np.asarray(logical_rows), mapped_rgb=np.asarray(mapped_rows),
                         ddp_rgb8=np.asarray(codes))
     manifest = {
         "label": args.label, "start": start, "end_exclusive": end, "fps": fps,
-        "frames": len(stamps), "units": sum(counts), "strip_ids": STRIP_ORDER,
-        "strip_offsets": offsets.tolist(), "unit_metres": 0.05, "display_px_per_unit": CELL_WIDTH,
+        "frames": len(stamps), "units": sum(counts), "strip_ids": strip_order,
+        "strip_offsets": offsets.tolist(), "unit_metres": 0.05, "display_px_per_unit": cell_width,
         "show": str(args.show.resolve()), "show_sha256": show_hash,
         "show_snapshot": str(show_snapshot),
         "video": str(args.video.resolve()), "video_sha256": video_hash,

@@ -232,6 +232,21 @@ def exercise(root, endpoint, shows, adapter, receiver):
     audio_pid = host.program_mpv_pid()
     assert inspect(endpoint, "vo-configured") is False
     print("HEADLESS_AUDIO_RMS", hear_program(), flush=True)
+    assert host.playback_seek(3500)[1] is None
+    assert host.playback_pause()[1] is None
+    host.observe_media(probe_program_audio=audio_facts)
+    saved = host.get_playback_state()["position_ms"] / 1000
+    assert saved >= 3.4
+    host._mpv_proc.kill()
+    host._mpv_proc.wait(timeout=3)
+    wait_for(lambda: host.program_mpv_pid() not in (audio_pid, None)
+             and host._media_output_phase == (host._session_generation, "ready")
+             and not host._playback_operation.pending, "paused audio recovery failed")
+    assert inspect(endpoint, "pause") is True
+    assert abs(inspect(endpoint, "time-pos") - saved) < 0.3
+    assert host.playback_resume()[1] is None
+    print("RECOVERED_PAUSED_AUDIO", saved, hear_program(), flush=True)
+    audio_pid = host.program_mpv_pid()
     assert host.playback_play("first", None)[1] == "MPV_UNAVAILABLE"
     assert host.program_mpv_pid() == audio_pid
     assert inspect(endpoint, "idle-active") is False
@@ -407,17 +422,25 @@ show:
         assert inspect(endpoint, "idle-active") is True
         invoke_play("first")
         assert window_snapshot(endpoint, root / "new-session.png") == (960, 540)
+        assert host.playback_seek(4000)[1] is None
+        host.observe_media(probe_program_audio=audio_facts)
+        expected_position = host.get_playback_state()["position_ms"] / 1000
+        assert expected_position >= 3.9
         same_session_player = host._mpv_proc
         print("WESTON_SESSION_REPLACED new_window=960x540")
 
     with compositor(root, 960, 540):
         wait_for(lambda: same_session_player.poll() is not None, "mpv survived compositor exit")
-        wait_for(lambda: host.get_playback_state()["playback_state"] == "error", "mpv exit was not reported")
-        host.observe_media(probe_program_audio=audio_facts)
-        assert inspect(endpoint, "idle-active") is True
+        wait_for(lambda: host.program_mpv_pid() not in (None, same_session_player.pid)
+                 and host._media_output_phase == (host._session_generation, "ready")
+                 and not host._playback_operation.pending, "mpv clock recovery failed")
+        assert host.get_playback_state()["show"]["show_id"] == "first"
+        assert inspect(endpoint, "idle-active") is False
+        assert inspect(endpoint, "time-pos") >= expected_position - 0.3
         assert runtime_health.check_mpv(endpoint)["mpv_ready"]
+        print("WESTON_SAME_SESSION_RECOVERED", expected_position, hear_program(), flush=True)
+        assert host.playback_stop()[1] is None
         host.shutdown()
-        print("WESTON_SAME_SESSION_RESTART_REBUILT_IDLE_PLAYER")
 
     with compositor(root, 1, 1):
         try:

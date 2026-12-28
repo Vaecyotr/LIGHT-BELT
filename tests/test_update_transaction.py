@@ -327,6 +327,19 @@ def test_preflight_does_not_mutate_service_or_environment(tmp_path, mode):
     assert (tmp_path / "head").read_text().strip() == OLD
 
 
+def test_approved_fetch_failure_keeps_running_release(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIGHT_BELT_APPROVED_COMMIT", NEW)
+    result, events, log = run_case(tmp_path, "offline")
+    assert result.returncode == 1, result.stderr
+    assert "git fetch " in events
+    assert "Fetch unavailable" in log
+    assert "systemctl --user stop " not in events
+    assert "git merge " not in events
+    assert "uv sync " not in events
+    assert (tmp_path / "head").read_text().strip() == OLD
+    assert (tmp_path / "active").read_text().strip() == "1"
+
+
 def test_lock_only_update_syncs_stopped_host_and_preserves_disabled_units(tmp_path):
     result, events, log = run_case(tmp_path, "lock-only")
     assert result.returncode == 0, (result.stderr, log, events)

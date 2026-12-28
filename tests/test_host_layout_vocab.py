@@ -6,25 +6,32 @@ from light_engine.mapping.physical import DigitalNodeMapping
 
 
 def test_production_targets_match_the_cabin_and_app_controls():
-    layout = Layout.from_config(Config(WLED_TEMPLATE_PROFILE))
+    config = Config(WLED_TEMPLATE_PROFILE)
+    layout = Layout.from_config(config)
     targets = derive_capabilities_targets(layout)
     names = {target["target_id"]: target["name"] for target in targets}
     assert derive_target_ids(layout) == names.keys()
     assert targets[0] == {"target_id": "all", "name": "全部灯带"}
     assert targets[-1] == {"target_id": "starry_sky", "name": "星空灯", "supported_effects": ["twinkle"]}
-    assert names["strip_11"] == "屏幕上方"
-    assert names["strip_22"] == "地面边缘"
+    assert set(names) == {"all", "starry_sky", *(strip.id for strip in layout.strips)}
     assert all(names.values())
 
     devices = derive_device_list(layout)
     assert {device["device_id"]: device["_targets"] for device in devices} == {
-        f"node_{index}": [f"strip_{strip}"]
-        for index, strip in enumerate((32, 41, 44, 12, 22, 31, 43, 11, 21), start=1)
+        f"node_{route['node_id']}": [route["strip_id"]]
+        for route in config.get("layout.digital_outputs")
     }
     for device in devices:
         assert device["device_type"] == "wled_board"
         assert device["status"] == "offline"
         assert not device["connection_confirmed"]
+
+
+def test_known_targets_keep_app_names():
+    layout = Layout(strips=[ZoneDef("strip_11", pixel_count=3), ZoneDef("strip_22", pixel_count=4)])
+    names = {item["target_id"]: item["name"] for item in derive_capabilities_targets(layout)}
+    assert names["strip_11"] == "屏幕上方"
+    assert names["strip_22"] == "地面边缘"
 
 
 def test_unresolved_node_keeps_its_logical_target():

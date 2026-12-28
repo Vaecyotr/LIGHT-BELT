@@ -1421,7 +1421,7 @@ Response 字段解释：
 
 ### POST /api/v1/brightness/set
 
-用途：设置亮度乘数并立即推送到所有 ESP32 节点。每次调用 `/playback/play` 时亮度乘数自动重置为默认值 `0.5`。
+用途：设置亮度乘数并立即推送到所有 ESP32 节点。两个播放入口均保留当前亮度乘数、手动灯光和关闭意图。默认亮度 0.5 仅用于没有已保存设置的情况。
 
 | 项目 | 值 |
 |---|---|
@@ -1729,7 +1729,7 @@ data 字段解释：
 | `position_ms` | number | state/playback response | 播放位置，单位毫秒。 |
 | `duration_ms` | number | state/playback response | 总时长，单位毫秒。 |
 | `brightness` | number | state/lights | 亮度，范围 `0.0~1.0`。 |
-| `brightness_scale` | number | state/brightness | 亮度乘数，范围 `0.0~1.0`；独立于 `brightness`，每次播放时自动重置为 `0.5`。 |
+| `brightness_scale` | number | state/brightness | 亮度乘数，范围 `0.0~1.0`；独立于 `brightness`，换曲时保留当前值，包括零。 |
 | `color_temperature` | number | state/lights | 色温，范围 `2700~6500`。 |
 | `audio_available` | boolean | state/runtime response | 最近观测是否有选中的节目音轨或已核验的数字输入。 |
 | `video_available` | boolean | state/runtime response | 最近观测是否有选中的节目视频轨。图形会话和 mpv IPC 状态见 `/status` 的 `display`。 |

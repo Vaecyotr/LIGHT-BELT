@@ -242,7 +242,7 @@ def test_phone_initiated_pairing_from_tablet_without_an_answer_endpoint(tmp_path
 
         backend._dbus = (None, lambda sig, val: val, RuntimeError)
         backend._interface = AsyncMock(return_value=Properties())
-        backend._read_objects = AsyncMock()
+        backend._read_objects = backend._read_bluez_objects = AsyncMock()
         backend.router.assert_exclusive_policy = AsyncMock()
         backend.program_audio_facts = AsyncMock(return_value={"audio_output": {"available": False}})
         service = AudioSystem(backend)

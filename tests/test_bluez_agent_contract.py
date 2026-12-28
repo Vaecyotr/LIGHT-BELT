@@ -98,7 +98,7 @@ def test_idle_phone_connects_without_an_active_pa_source():
             return None
 
         backend._call = call
-        backend._read_objects = refresh
+        backend._read_bluez_objects = refresh
         await backend.connect(device_id)
         assert backend._device_props(device_id)["Connected"]
         assert backend._source_for(device_id) is None

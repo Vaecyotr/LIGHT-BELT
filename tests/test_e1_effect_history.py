@@ -333,12 +333,18 @@ def test_managed_paused_video_refresh_keeps_motion_waves_and_history_in_final_dd
     physical = mapping.map(OutputTransform(global_brightness=.65, gamma=1.3).apply_to_frame(refreshed))
     ddp = DdpOutput(mode="memory")
     ddp.open()
-    ddp.set_destinations({7: "127.0.0.7", 4: "127.0.0.4"})
+    routes = {item.strip_id: item for item in layout.digital_outputs}
+    counts = {item.id: item.pixel_count for item in layout.strips}
+    ddp.set_destinations({routes["strip_43"].node_id: "127.0.0.1", routes["strip_12"].node_id: "127.0.0.2"})
     ddp.send_frame(physical)
     payloads = {address[0]: packet[10:] for packet, address in ddp.get_sent_datagrams()}
+    ddp.close()
     level = round(.65 ** 1.3 * 255)
-    assert payloads["127.0.0.7"] == bytes((level, 0, 0)) * 35
-    assert payloads["127.0.0.4"][:9] == bytes((0, 0, level, level, level, 0, level, 0, 0))
+    assert payloads["127.0.0.1"] == bytes((level, 0, 0)) * counts["strip_43"]
+    history = np.frombuffer(payloads["127.0.0.2"], dtype=np.uint8).reshape(counts["strip_12"], 3)
+    if routes["strip_12"].direction == "reverse":
+        history = history[::-1]
+    assert history[:3].tobytes() == bytes((0, 0, level, level, level, 0, level, 0, 0))
 
     paused, position = False, 0.4
     after = content.render(source, command)
