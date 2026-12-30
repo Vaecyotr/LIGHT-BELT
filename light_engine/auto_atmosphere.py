@@ -44,12 +44,14 @@ class AutoAtmosphere:
         self._phase = 0.0
         self._energy = 0.0
         self._balance = 0.0
+        self._music_color = (0.36, 0.39, 0.46)
 
     def continue_motion_from(self, previous):
         """Carry only continuous phone motion across a new video timeline."""
         self._phase = previous._phase
         self._energy = previous._energy
         self._balance = previous._balance
+        self._music_color = previous._music_color
 
     def render(self, ctx: EffectContext, *, video_paused: bool, audio_active: bool) -> PixelFrame:
         audio = ctx.audio_features if audio_active else None
@@ -69,8 +71,15 @@ class AutoAtmosphere:
         if audio_active:
             bass, mid, treble = (audio.bass, audio.mid, audio.treble) if audible else (0.0, 0.0, 0.0)
             level = 0.40 + 0.20 * self._energy
-            music_rgb = (level * (0.22 + 0.56 * bass), level * (0.24 + 0.48 * mid),
-                         level * (0.48 + 0.43 * treble))
+            target_color = (0.36 + 0.03 * bass,
+                            0.39 + 0.03 * mid,
+                            0.46 + 0.03 * treble)
+            color_response = 1.0 - exp(-ctx.delta_time / 1.5)
+            self._music_color = tuple(
+                current + (target - current) * color_response
+                for current, target in zip(self._music_color, target_color)
+            )
+            music_rgb = tuple(level * channel for channel in self._music_color)
 
         def color_for(rgb):
             return tuple(music + weight * (picture - music) for music, picture in zip(music_rgb, rgb))
