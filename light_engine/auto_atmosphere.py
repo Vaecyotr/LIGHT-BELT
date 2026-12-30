@@ -55,7 +55,7 @@ class AutoAtmosphere:
         audio = ctx.audio_features if audio_active else None
         audible = audio is not None and not audio.silence
         energy_target = audio.rms if audible else 0.0
-        response = 1.0 - exp(-ctx.delta_time / 0.18)
+        response = 1.0 - exp(-ctx.delta_time / 0.5)
         self._energy += (energy_target - self._energy) * response
         balance = audio.treble - audio.bass if audible else 0.0
         self._balance += (balance - self._balance) * response
@@ -68,7 +68,7 @@ class AutoAtmosphere:
         music_rgb = _BLACK
         if audio_active:
             bass, mid, treble = (audio.bass, audio.mid, audio.treble) if audible else (0.0, 0.0, 0.0)
-            level = 0.24 + 0.76 * self._energy
+            level = 0.40 + 0.20 * self._energy
             music_rgb = (level * (0.22 + 0.56 * bass), level * (0.24 + 0.48 * mid),
                          level * (0.48 + 0.43 * treble))
 
@@ -86,7 +86,7 @@ class AutoAtmosphere:
             else:
                 rgb = color_for(region)
                 offset = _CABIN_PHASE.get(strip.id, 0.0)
-                depth = (0.045 + 0.14 * self._energy) if moving else 0.0
+                depth = (0.02 + 0.05 * self._energy) if moving else 0.0
                 if strip.id == "strip_12":
                     depth *= 1 + 0.5 * self._balance
                 elif strip.id == "strip_22":
@@ -137,7 +137,7 @@ class AutoAtmosphere:
         ))
         contribution = FrameContribution(
             "auto-atmosphere-ripple", 0, 0, "add", ctx.timestamp, ctx.sequence,
-            weight=0.65,
+            weight=0.20,
             digital=tuple(
                 DigitalContribution(strip.strip_id, 0, tuple(strip.pixels))
                 for strip in accent.strips
